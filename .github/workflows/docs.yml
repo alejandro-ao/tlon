@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Build the site (fails on broken links)
-        run: uv run --only-group docs mkdocs build --strict
+        run: uv run --only-group docs zensical build --strict --clean
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

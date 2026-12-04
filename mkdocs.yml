@@ -1,3 +1,4 @@
+# Built with Zensical (https://zensical.org), which reads this mkdocs.yml as-is.
 site_name: agents
 site_description: Run your own team of AI agents from the terminal.
 site_url: https://alejandro-ao.github.io/agents/
@@ -59,8 +60,3 @@ markdown_extensions:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
-
-validation:
-  links:
-    not_found: warn
-    anchors: warn

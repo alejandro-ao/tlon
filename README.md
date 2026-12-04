@@ -84,7 +84,7 @@ Later: [ephemeral agents](https://github.com/alejandro-ao/agents/issues/1), [eva
 ```bash
 uv sync                                   # install dev dependencies
 uv run ruff check . && uv run pytest      # checks
-uv run --group docs mkdocs serve          # preview the docs at http://127.0.0.1:8000
+uv run --group docs zensical serve        # preview the docs at http://localhost:8000
 ```
 
 Contributor notes are in [`AGENTS.md`](AGENTS.md).
