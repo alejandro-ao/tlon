@@ -48,6 +48,10 @@ The **tlon home** is the folder where your agents live: `~/.tlon` by default, or
 
 The whole home is **one git repository**. Each agent commits only its own folder, with its name as the message prefix (`reading-buddy: add two links`), so `git log -- agents/reading-buddy` is that agent's history. `USER.md` and the dreaming skill are symlinks into the shared files, so a change to them reaches every agent.
 
+**Back it up** by giving the home a private remote, for example `gh repo create <you>/tlon-home --private --source ~/.tlon --push`. Agents push after every commit once a remote exists.
+
+**Bring in an existing agent** with its history: `tlon remove <name>` if it was registered, then `git -C ~/.tlon subtree add --prefix=agents/<name> <its repo> main`, then `tlon schedule`. Update its git rules to commit only its own folder.
+
 Daily dreams are **staggered** (07:00, 07:15, 07:30, …) so two agents never commit to the shared repository at the same moment.
 
 **Agents can also live elsewhere.** `tlon new --path <folder>` creates one in its own git repository, and `tlon add <folder>` registers an existing one. Both are listed in `config.toml`. Since a symlink can't point into another repository and stay meaningful in git, such an agent gets its own **copy** of the dreaming skill; it won't see later changes to the shared one. Its `USER.md` still links to the shared file.
