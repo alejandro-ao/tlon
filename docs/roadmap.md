@@ -6,10 +6,12 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 
 - **Step 1: conversations.** `add`, `remove`, `ls`, `chat`, `run`, `runs` and `resume` with the Tau adapter. content-bot launches through it.
 - **Step 2: scheduled jobs.** `jobs` and `schedule`, using launchd. content-bot dreams daily at 07:00.
+- **Step 3: the agents home and `agents new`.** One git repository at `~/.custom-agents` for all agents, a shared `USER.md` and dreaming skill, templates that interview you when no mission is given, and a staggered daily dream for every new agent.
 
 ## Next
 
-- **Step 3: `agents new <name>`.** Create an agent from a template: identity files, the dreaming skill, `.gitignore` and `agent.toml`, with a shared `USER.md`. The first agent built this way will be impact-bot.
+- **Move content-bot into the home.** Bring its folder and git history into `~/.custom-agents/agents/content-bot`.
+- **impact-bot**, the first agent made with `agents new`.
 - **Step 4: more harnesses.** Adapters for pi and Claude Code, each checked with one headless dream.
 
 ## Later

@@ -2,6 +2,10 @@
 
 A job runs an agent with a fixed prompt at set times, such as a daily dream or a Monday planning pass. It runs even when no terminal is open.
 
+## The daily dream
+
+Every agent made with `agents new` gets a `dream` job and is scheduled right away. Dream times are staggered by 15 minutes (07:00, 07:15, …) so agents sharing the home repository don't commit at once. Change the time in `agent.toml` like any other job, or skip it with `agents new --no-dream`.
+
 ## Add a job
 
 Jobs live in the agent's `agent.toml`, one `[jobs.<name>]` table each:
@@ -60,7 +64,7 @@ content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0 
 
 ## Change or remove a job
 
-Edit or delete the `[jobs.<name>]` table, then run `agents schedule` again. It updates changed jobs and removes deleted ones. Unregistering an agent with `agents remove` and then running `agents schedule` removes all of its jobs.
+Edit or delete the `[jobs.<name>]` table, then run `agents schedule` again. It updates changed jobs and removes deleted ones. Deleting an agent's folder (or `agents remove` for one outside the home) and then running `agents schedule` removes all of its jobs.
 
 ## Run a job now
 
@@ -80,7 +84,7 @@ agents run content-bot --job dream -p "…the same prompt…"
 
 1. launchd starts `agents run <agent> --job <job> -p "<prompt>"` in the agent's folder.
 2. It's a normal headless run: recorded in `agents runs` with the job's name, with its transcript saved as a log.
-3. Output from the `agents` command itself goes to `~/.local/state/agents/logs/<agent>/<job>.out.log` and `<job>.err.log`.
+3. Output from the `agents` command itself goes to `~/.custom-agents/logs/<agent>/<job>.out.log` and `<job>.err.log`.
 
 If the Mac is asleep at the scheduled time, launchd runs the job when it wakes. If the Mac is off, that run is skipped.
 

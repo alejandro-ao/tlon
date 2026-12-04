@@ -1,0 +1,124 @@
+"""`agents new`: create an agent's folder from the templates."""
+
+import json
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+from agents_cli import AgentError, home, manifest, paths, registry, schedule
+
+CONTEXT = ["MISSION.md", "USER.md", "MEMORY.md"]
+DREAM_START, DREAM_STEP = 7 * 60, 15
+DREAM_PROMPT = (
+    "Dream: follow the dreaming skill in .agents/skills/dreaming/SKILL.md. You are running "
+    "unattended, so don't ask questions; list open questions in the DREAM commit message."
+)
+
+
+def dream_schedule() -> str:
+    """`daily 07:00`, or the next 15-minute slot no other agent's dream uses (to keep
+    agents from committing to the shared repository at the same moment)."""
+    taken = set()
+    for name in registry.load():
+        try:
+            spec = registry.get(name).jobs.get("dream")
+        except AgentError:
+            continue
+        if spec:
+            when = schedule.parse(spec["schedule"])
+            taken.add(when.hour * 60 + when.minute)
+    minute = DREAM_START
+    while minute in taken:
+        minute = (minute + DREAM_STEP) % (24 * 60)
+    return f"daily {minute // 60:02d}:{minute % 60:02d}"
+
+
+def _manifest(name: str, description: str, dream: str | None) -> str:
+    defaults = registry.defaults()
+    lines = [
+        f"name = {json.dumps(name)}",
+        f"description = {json.dumps(description)}",
+        f"harness = {json.dumps(defaults.get('harness', 'tau'))}",
+        f"context = {json.dumps(CONTEXT)}",
+        'skills = ".agents/skills"',
+    ]
+    models = defaults.get("models", {})
+    if models:
+        lines += ["", "[models]"] + [f"{k} = {json.dumps(v)}" for k, v in models.items()]
+    if dream:
+        lines += ["", "[jobs.dream]", f"schedule = {json.dumps(dream)}",
+                  f"prompt = {json.dumps(DREAM_PROMPT)}"]
+    return "\n".join(lines) + "\n"
+
+
+def _render(text: str, values: dict[str, str]) -> str:
+    for key, value in values.items():
+        text = text.replace("{{" + key + "}}", value)
+    return text
+
+
+def _mission(text: str | None) -> str:
+    page = home.template("MISSION.md")
+    if text and text.strip():
+        return page.split("\n", 1)[1].replace("{{mission}}", text.strip())
+    return page.replace("{{mission}}", "Not defined yet.")
+
+
+def create(name: str, *, mission: str | None = None, description: str = "",
+           path: str | None = None, dream: bool = True, editor: str | None = None
+           ) -> tuple[manifest.Agent, str]:
+    """Create the agent; returns it and a note about how it was committed."""
+    if not manifest.NAME.match(name):
+        raise AgentError("names use lowercase letters, digits and hyphens, e.g. reading-buddy")
+    if name in registry.load():
+        raise AgentError(f"an agent named {name!r} already exists")
+    target = Path(path).expanduser().resolve() if path else paths.agents_dir() / name
+    if target.exists() and any(target.iterdir()):
+        raise AgentError(f"{target} already exists and isn't empty")
+    shared = paths.in_home(target)
+    root = str(paths.home())
+    values = {"name": name, "home": root}
+
+    target.mkdir(parents=True, exist_ok=True)
+    rules = _render(home.template("git-shared.md" if shared else "git-own.md"), values)
+    agents_md = _render(home.template("AGENTS.md"), values).replace("{{git}}", rules.strip())
+    (target / "AGENTS.md").write_text(agents_md, encoding="utf-8")
+    (target / "MISSION.md").write_text(_mission(mission), encoding="utf-8")
+    (target / "MEMORY.md").write_text(home.template("MEMORY.md"), encoding="utf-8")
+    skills = target / ".agents" / "skills"
+    skills.mkdir(parents=True)
+    if shared:  # links into the same repository, so git tracks them
+        (target / "USER.md").symlink_to("../../USER.md")
+        (skills / "dreaming").symlink_to("../../../../shared/skills/dreaming")
+    else:  # outside the shared repository: link to the shared USER.md, copy the skill
+        (target / "USER.md").symlink_to(paths.user_file())
+        shutil.copytree(paths.shared_skills() / "dreaming", skills / "dreaming")
+    (target / "agent.toml").write_text(
+        _manifest(name, description, dream_schedule() if dream else None), encoding="utf-8")
+
+    if editor:
+        subprocess.run([*shlex.split(editor), str(target / "MISSION.md")])
+    agent = manifest.load(target)
+    if not shared:
+        registry.add(target)
+    return agent, _commit(agent, shared)
+
+
+def _commit(agent: manifest.Agent, shared: bool) -> str:
+    message = f"{agent.name}: create agent"
+    if shared:
+        where = paths.home()
+        relative = str(agent.path.relative_to(where))
+        home.git("add", "-A", "--", relative, cwd=where)
+        result = home.git("commit", "-q", "-m", message, "--", relative, cwd=where)
+        return f"committed to {where}" if result and result.returncode == 0 else "not committed"
+    inside = home.git("rev-parse", "--show-toplevel", cwd=agent.path)
+    if inside and inside.returncode == 0:
+        return f"inside the git repository {inside.stdout.strip()}; commit it there yourself"
+    if not home.git("init", "-q", cwd=agent.path):
+        return "git isn't installed; not committed"
+    home.git("add", "-A", cwd=agent.path)
+    result = home.git("commit", "-q", "-m", message, cwd=agent.path)
+    return "committed to a new git repository" if result and result.returncode == 0 \
+        else "not committed"

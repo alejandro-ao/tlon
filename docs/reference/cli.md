@@ -8,17 +8,31 @@ Every command accepts `--help`. On `chat`, `run` and `resume`, anything after `-
 
 ## Agents
 
+### `agents new <name>`
+
+Create an agent from the template in `~/.custom-agents/agents/<name>`, commit it to the home repository, and schedule its daily dream (macOS). Names use lowercase letters, digits and hyphens.
+
+| Option | |
+| --- | --- |
+| `--mission <text>` | What the agent is for. Without it (or `--edit`), the agent asks you on the first chat. |
+| `--edit` | Open `MISSION.md` in `$VISUAL` or `$EDITOR` before finishing. |
+| `--description <text>` | One line shown in listings. |
+| `--path <folder>` | Create it in `<folder>`, in its own git repository, and register it. It gets a copy of the dreaming skill instead of a link. |
+| `--no-dream` | Don't add the daily `dream` job. |
+
+The dream time is the first free 15-minute slot from 07:00, so agents don't dream at the same moment.
+
 ### `agents add <folder>`
 
-Register the agent in `<folder>`. The folder must contain a valid `agent.toml`, and its `name` must not already be registered to a different folder. Registering the same folder again is harmless.
+Register an agent whose folder is outside the agents home. The folder must contain a valid `agent.toml`, and its `name` must not already be taken. Registering the same folder again is harmless. Agents inside `~/.custom-agents/agents/` are found automatically and need no registering.
 
 ### `agents remove <name>`
 
-Unregister an agent. Its folder and files are untouched. Run `agents schedule` afterwards to remove its jobs.
+Forget an agent added with `add` or `new --path`. Its folder and files are untouched. Run `agents schedule` afterwards to remove its jobs. For an agent inside the home, delete its folder instead.
 
 ### `agents ls`
 
-List registered agents with their harness, last git commit and folder. An agent whose manifest has a problem is shown as `invalid`, with the reason.
+List all agents (in the home and registered) with their harness, last git commit and folder. An agent whose manifest has a problem is shown as `invalid`, with the reason.
 
 ## Conversations
 
@@ -67,7 +81,7 @@ List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the 
 
 ### `agents jobs`
 
-List every registered agent's jobs: schedule, next run, last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
+List every agent's jobs: schedule, next run, last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
 
 ### `agents schedule`
 

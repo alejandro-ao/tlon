@@ -1,14 +1,37 @@
-"""Where the CLI keeps its own files (XDG locations, overridable for tests)."""
+"""Where everything lives: one home folder, `~/.custom-agents` unless AGENTS_HOME is set."""
 
 import os
 from pathlib import Path
 
 
-def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "agents"
+def home() -> Path:
+    return Path(os.environ.get("AGENTS_HOME") or Path.home() / ".custom-agents").expanduser()
 
 
-def state_dir() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(base) / "agents"
+def agents_dir() -> Path:
+    return home() / "agents"
+
+
+def config_file() -> Path:
+    return home() / "config.toml"
+
+
+def user_file() -> Path:
+    return home() / "USER.md"
+
+
+def shared_skills() -> Path:
+    return home() / "shared" / "skills"
+
+
+def runs_file() -> Path:
+    return home() / "runs.jsonl"
+
+
+def logs_dir() -> Path:
+    return home() / "logs"
+
+
+def in_home(path: Path) -> bool:
+    """True if `path` is an agent folder directly under the home's agents/ folder."""
+    return path.resolve().parent == agents_dir().resolve()

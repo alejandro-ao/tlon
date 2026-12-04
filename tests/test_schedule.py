@@ -9,22 +9,6 @@ from tests.test_cli import make_agent
 DREAM = '[jobs.dream]\nschedule = "daily 07:00"\nprompt = "Dream."\n'
 
 
-@pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setenv("AGENTS_LAUNCH_AGENTS_DIR", str(tmp_path / "LaunchAgents"))
-    monkeypatch.setattr(launchd, "executable", lambda: "/opt/bin/agents")
-    calls: list[tuple[str, ...]] = []
-
-    def fake_launchctl(*args):
-        calls.append(args)
-        return launchd.subprocess.CompletedProcess(args, 0, "", "")
-
-    monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
-    return calls
-
-
 @pytest.mark.parametrize("text, days, hour, minute", [
     ("daily 07:00", schedule.DAYS, 7, 0),
     ("weekdays 9:30", schedule.DAYS[:5], 9, 30),

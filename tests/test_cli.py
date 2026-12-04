@@ -19,12 +19,6 @@ TAU_EVENTS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-
-
 def make_agent(root: Path, body: str | None = None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "MISSION.md").write_text("mission")
@@ -87,7 +81,7 @@ def test_registry_add_get_remove(tmp_path):
     registry.add(folder)
     assert registry.get("demo").path == folder.resolve()
     registry.add(folder)  # same path again is fine
-    with pytest.raises(AgentError, match="already registered"):
+    with pytest.raises(AgentError, match="already exists"):
         registry.add(make_agent(tmp_path / "b"))
     registry.remove("demo")
     with pytest.raises(AgentError, match="unknown agent"):

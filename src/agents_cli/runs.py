@@ -9,11 +9,11 @@ from agents_cli import AgentError, paths
 
 
 def _file() -> Path:
-    return paths.state_dir() / "runs.jsonl"
+    return paths.runs_file()
 
 
 def log_path(agent: str, run_id: str) -> Path:
-    return paths.state_dir() / "logs" / agent / f"{run_id}.jsonl"
+    return paths.logs_dir() / agent / f"{run_id}.jsonl"
 
 
 def now() -> str:

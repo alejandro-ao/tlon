@@ -28,7 +28,7 @@ def plist_path(agent: str, job: str) -> Path:
 
 
 def job_log(agent: str, job: str, stream: str) -> Path:
-    return paths.state_dir() / "logs" / agent / f"{job}.{stream}.log"
+    return paths.logs_dir() / agent / f"{job}.{stream}.log"
 
 
 def durable_path() -> str:

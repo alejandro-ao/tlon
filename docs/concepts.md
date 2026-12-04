@@ -1,6 +1,6 @@
 # Concepts
 
-Five ideas explain everything the CLI does.
+Six ideas explain everything the CLI does.
 
 ## Agent
 
@@ -27,6 +27,30 @@ Only `agent.toml` is required by the CLI. The Markdown files are a convention th
 | Skills | Procedures for specific tasks | When a procedure improves |
 
 Agents are meant to **edit their own files** and commit every change. Git is both the backup and the undo button: `git log` shows what an agent learned and when, and `git revert` takes it back.
+
+`agents new` creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
+
+## The agents home
+
+The **agents home** is the folder where your agents live: `~/.custom-agents` by default, or wherever `AGENTS_HOME` points. The CLI creates it the first time it runs.
+
+```text
+~/.custom-agents/
+├── config.toml          ← default harness and model; agents kept elsewhere
+├── USER.md              ← about you, shared by every agent
+├── shared/skills/       ← skills every agent can use, e.g. dreaming
+├── agents/
+│   ├── reading-buddy/   ← found automatically, no registering
+│   └── content-bot/
+├── runs.jsonl, logs/    ← run history (not in git)
+└── .git
+```
+
+The whole home is **one git repository**. Each agent commits only its own folder, with its name as the message prefix (`reading-buddy: add two links`), so `git log -- agents/reading-buddy` is that agent's history. `USER.md` and the dreaming skill are symlinks into the shared files, so a change to them reaches every agent.
+
+Daily dreams are **staggered** (07:00, 07:15, 07:30, …) so two agents never commit to the shared repository at the same moment.
+
+**Agents can also live elsewhere.** `agents new --path <folder>` creates one in its own git repository, and `agents add <folder>` registers an existing one. Both are listed in `config.toml`. Since a symlink can't point into another repository and stay meaningful in git, such an agent gets its own **copy** of the dreaming skill; it won't see later changes to the shared one. Its `USER.md` still links to the shared file.
 
 ## `agent.toml`
 
@@ -88,13 +112,13 @@ Headless runs save the harness's complete output (every message and tool call) a
 
 ## Job
 
-A **job** is a prompt on a schedule, defined in `agent.toml`. `agents schedule` turns jobs into launchd entries. At the scheduled time, macOS runs `agents run <agent> --job <job> -p "<prompt>"`, which is an ordinary headless run. It shows up in `agents runs`, and you can resume it.
+A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `agents new` starts with one: a daily `dream`. `agents schedule` turns jobs into launchd entries. At the scheduled time, macOS runs `agents run <agent> --job <job> -p "<prompt>"`, which is an ordinary headless run. It shows up in `agents runs`, and you can resume it.
 
 The jobs in the manifests are the only definition. Change a schedule, run `agents schedule`, and launchd is updated. `agents jobs` warns when the two are out of sync.
 
 ## Dreaming
 
-**Dreaming** is a job pattern, not a CLI feature. Once a day an agent reviews its own identity files. It removes duplicate rules, rewrites lessons concisely, prunes stale entries and learns from recent results, then makes one commit named `DREAM: <summary>`. Because agents edit their own instructions with no approval step, a daily cleanup keeps their context small and consistent. A future [eval step](https://github.com/alejandro-ao/agents/issues/2) will catch it if a dream makes an agent worse.
+**Dreaming** is a job pattern, not a CLI feature. Once a day an agent reviews its own identity files. It removes duplicate rules, rewrites lessons concisely, prunes stale entries and learns from recent results, then makes one commit named `DREAM(<agent>): <summary>`. Because agents edit their own instructions with no approval step, a daily cleanup keeps their context small and consistent. A future [eval step](https://github.com/alejandro-ao/agents/issues/2) will catch it if a dream makes an agent worse.
 
 ## What the CLI deliberately doesn't do
 

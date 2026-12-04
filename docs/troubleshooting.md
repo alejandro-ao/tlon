@@ -6,9 +6,13 @@ Errors from the CLI start with `agents:` and say what to do. Here are the common
 
 uv installs tools into `~/.local/bin`. Run `uv tool update-shell`, open a new terminal, and check with `which agents`.
 
-## `unknown agent 'x' (…); register it with agents add`
+## `unknown agent 'x' (…); create one with agents new or register a folder with agents add`
 
-The name isn't registered. `agents ls` shows what is; register the folder with `agents add <folder>`. The name comes from `name` in that folder's `agent.toml`, not from the folder's name.
+No agent has that name. `agents ls` shows what exists. Create one with `agents new x`, or register an existing folder with `agents add <folder>`. The name comes from `name` in that folder's `agent.toml`.
+
+## `…/agent.toml is named 'x', but its folder is 'y'; make them match`
+
+For agents in `~/.custom-agents/agents/`, the folder name is the agent's name, so it must match `name` in `agent.toml`. Rename one of them.
 
 ## `no agent.toml in /path`
 
@@ -41,13 +45,21 @@ Only Tau works today; pi and Claude Code are on the [roadmap](roadmap.md).
 ## A scheduled job didn't run
 
 1. `agents jobs`: is the state `scheduled`? If it says `not scheduled` or `out of date`, run `agents schedule`.
-2. Read the job's error log: `~/.local/state/agents/logs/<agent>/<job>.err.log`.
+2. Read the job's error log: `~/.custom-agents/logs/<agent>/<job>.err.log`.
 3. Ask launchd: `launchctl print gui/$(id -u)/com.alejandro.agents.<agent>.<job>` shows the last exit code and the number of runs.
 4. Was the Mac off? A job that's due while the Mac is asleep runs on wake, but one that's due while it's off is skipped.
 
 ## A job ran but failed
 
 `agents jobs` shows the run id and a non-zero `EXIT`. Open the conversation with `agents resume <run id>` to see what happened, or read the log file listed in `agents runs --json`.
+
+## The agent ignores its skills or `AGENTS.md`
+
+Tau only loads a folder's project files (`AGENTS.md`, `.agents/skills`) if you trust that folder; look for `project-trust: … untrusted` in the output. Anything under your home folder is usually trusted already. If you set `AGENTS_HOME` somewhere else, trust it once in Tau, or pass `-- --approve` to trust it for one run.
+
+## Two agents' commits got mixed up
+
+Agents share the home repository, so each one commits only its own folder (`git commit -- .`) and retries if git is busy. If you see `index.lock` errors, wait a moment and retry; if one stays behind after a crash, delete `~/.custom-agents/.git/index.lock`.
 
 ## Tau says `--session-id is only supported in print mode`
 

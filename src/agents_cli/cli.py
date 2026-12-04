@@ -1,7 +1,8 @@
-"""`agents`: run, resume, schedule and list autonomous agents."""
+"""`agents`: create, run, resume, schedule and list autonomous agents."""
 
 import argparse
 import json
+import os
 import plistlib
 import shlex
 import subprocess
@@ -9,7 +10,7 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 
-from agents_cli import AgentError, harnesses, launchd, registry, runs, schedule
+from agents_cli import AgentError, create, harnesses, home, launchd, registry, runs, schedule
 from agents_cli.manifest import Agent
 
 
@@ -77,6 +78,25 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
 
 def _show(cmd: list[str]) -> int:
     print(shlex.join(cmd))
+    return 0
+
+
+def cmd_new(args, extra) -> int:
+    editor = None
+    if args.edit:
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    agent, committed = create.create(
+        args.name, mission=args.mission, description=args.description or "", path=args.path,
+        dream=not args.no_dream, editor=editor)
+    print(f"created {agent.name} in {agent.path} ({committed})")
+    if agent.jobs:
+        print(f"dream job: {agent.jobs['dream']['schedule']}")
+        if sys.platform == "darwin" or os.environ.get("AGENTS_LAUNCH_AGENTS_DIR"):
+            cmd_schedule(argparse.Namespace(dry_run=False), [])
+        else:
+            print("jobs need launchd (macOS); skipped scheduling")
+    hint = "it will ask what it's for" if not args.mission and not args.edit else "say hi"
+    print(f"\nnext: `agents chat {agent.name}`; {hint}")
     return 0
 
 
@@ -264,11 +284,21 @@ def parser() -> argparse.ArgumentParser:
         epilog="Arguments after `--` go to the harness unchanged.")
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("add", help="register an agent folder that has an agent.toml")
+    s = sub.add_parser("new", help="create an agent from the template")
+    s.add_argument("name", help="lowercase letters, digits and hyphens")
+    mission = s.add_mutually_exclusive_group()
+    mission.add_argument("--mission", help="what the agent is for (default: it asks you)")
+    mission.add_argument("--edit", action="store_true", help="write MISSION.md in $EDITOR first")
+    s.add_argument("--description", help="one line shown in listings")
+    s.add_argument("--path", help="create it here instead of the home's agents/ folder")
+    s.add_argument("--no-dream", action="store_true", help="don't add the daily dream job")
+    s.set_defaults(func=cmd_new)
+
+    s = sub.add_parser("add", help="register an agent folder outside the home folder")
     s.add_argument("path")
     s.set_defaults(func=cmd_add)
 
-    s = sub.add_parser("remove", help="unregister an agent (its folder is untouched)")
+    s = sub.add_parser("remove", help="unregister an external agent (its folder is untouched)")
     s.add_argument("name")
     s.set_defaults(func=cmd_remove)
 
@@ -321,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         argv, extra = argv[:split], argv[split + 1:]
     args = parser().parse_args(argv)
     try:
+        home.ensure()
         return args.func(args, extra)
     except AgentError as exc:
         print(f"agents: {exc}", file=sys.stderr)

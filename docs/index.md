@@ -13,10 +13,10 @@ $ agents jobs                                   # see what runs on a schedule
 
 A coding agent such as Tau, pi or Claude Code can do almost anything you describe, but it starts every session with a blank slate. You end up repeating who you are, what the project is and how you like things done.
 
-`agents` fixes that by giving each agent **a home folder**:
+`agents` fixes that by giving each agent **its own folder**, inside one shared agents home:
 
 - **Its identity lives in plain files.** `MISSION.md` says what the agent is for, `MEMORY.md` holds what it has learned, and `USER.md` describes you. The harness loads them at every start.
-- **The folder is a git repository.** The agent can update its own memory, and every change is a commit you can read or undo.
+- **Everything is in git.** The agent can update its own memory, and every change is a commit you can read or undo.
 - **A small `agent.toml`** tells the CLI which harness and model to use, which files to load, and which jobs to run on a schedule.
 
 The CLI does the rest: it launches the harness with the right files, records every run so you can reopen it, and asks macOS to start scheduled jobs on time.
@@ -37,7 +37,7 @@ flowchart LR
 
 - **New here?**
 
-    Follow [Getting started](getting-started.md) to build a first agent from an empty folder and talk to it.
+    Follow [Getting started](getting-started.md): one command creates a first agent, and it interviews you to learn its job.
 
 - **Want the mental model?**
 
@@ -54,4 +54,4 @@ flowchart LR
 </div>
 
 !!! note "Project status"
-    Chat, headless runs, resume and scheduled jobs work today with **Tau** on **macOS**. Creating agents from a template, and support for pi and Claude Code, are next. See the [roadmap](roadmap.md).
+    Creating agents, chat, headless runs, resume and scheduled jobs work today with **Tau** on **macOS**. Support for pi and Claude Code is next. See the [roadmap](roadmap.md).

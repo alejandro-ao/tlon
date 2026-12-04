@@ -56,7 +56,7 @@ A run id prefix is enough, as long as it matches only one run.
 When a headless run starts, the CLI prints where its log is:
 
 ```console
-content-bot: run 7d0e4b11 started; log: ~/.local/state/agents/logs/content-bot/7d0e4b11-….jsonl
+content-bot: run 7d0e4b11 started; log: ~/.custom-agents/logs/content-bot/7d0e4b11-….jsonl
 ```
 
 That file is the harness's full event stream: every message, tool call and result. The quickest way to read it like a conversation is to resume it: `agents resume 7d0e4b11`.
