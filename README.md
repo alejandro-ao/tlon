@@ -4,7 +4,15 @@ A thin CLI for running Alejandro's autonomous, specialized agents (content-bot, 
 
 It is not a framework. Each agent keeps its identity in its own git repository. This CLI only knows how to **launch, resume, schedule, and list** agents.
 
-> Status: design. Nothing is implemented yet.
+> Status: step 1 is done: `add`, `remove`, `ls`, `chat`, `run`, `runs` and `resume`, with the Tau adapter. Jobs, `new`, and the pi and Claude Code adapters come next.
+
+## Install
+
+```bash
+uv tool install --editable ~/repos/alejandro-ao/agents
+agents add ~/repos/alejandro-ao/content-bot
+agents chat content-bot
+```
 
 ## Concepts
 
@@ -44,24 +52,25 @@ prompt = "Dream: follow the dreaming skill."
 
 | Command | Does |
 | --- | --- |
+| `agents add <folder>` / `agents remove <name>` | Register or unregister an existing agent folder (the folder is untouched). |
 | `agents new <name>` | Create an agent from the template (identity files, dreaming skill, `.gitignore`, `agent.toml`), link the shared `USER.md`, and register it. |
 | `agents chat <name>` | Open the harness's own interactive interface with the agent's context loaded. Replaces per-agent shell functions. |
-| `agents run <name> -p "task" [--json]` | Run one task headless and record the run. |
+| `agents run <name> -p "task" [--json]` | Run one task headless and record the run. `-p -` reads the task from stdin. |
 | `agents runs [name]` | List recent runs: id, agent, job, harness, start time, exit code, log. |
 | `agents resume <run-id \| --last> [-p "follow-up"]` | Continue a run's conversation: interactive by default, headless with `-p`. |
 | `agents ls` | List registered agents with their harness and last commit. |
 | `agents jobs` | One table of every agent's jobs: schedule, next run, last exit code, log path. |
 | `agents schedule` | Generate launchd plists (`com.alejandro.agent.<name>.<job>`) from the manifests. Jobs are defined only in `agent.toml`; plists are generated. |
 
-Arguments after `--` go to the harness unchanged, so no harness feature is hidden.
+Arguments after `--` go to the harness unchanged, so no harness feature is hidden. `--dry-run` on `chat`, `run` and `resume` prints the harness command instead of running it.
 
 ## Conversations and sessions
 
 Every run, whether interactive, headless, or a scheduled job, gets a UUID that the CLI also uses as the harness's session id. All three harnesses accept an id up front (`--session-id`). The CLI appends one record per run to `~/.local/state/agents/runs.jsonl`:
 
 ```json
-{"run_id": "…", "agent": "content-bot", "harness": "tau", "job": "dream",
- "started_at": "…", "exit_code": 0, "log": "~/Library/Logs/agents/content-bot/…"}
+{"run_id": "…", "agent": "content-bot", "harness": "tau", "session_id": "…", "mode": "run",
+ "job": "dream", "started_at": "…", "exit_code": 0, "log": "~/.local/state/agents/logs/content-bot/<run_id>.jsonl"}
 ```
 
 So you can:
@@ -86,10 +95,10 @@ Each adapter is a small function that turns a manifest and a request into a comm
 | New session id | `--session-id` | `--session-id` | `--session-id <uuid>` |
 | Resume | `--session` | `--session` | `--resume` |
 
-Every headless run returns the same shape:
+Headless runs always use the harness's JSON event stream. It is saved as the run's log, and the adapter pulls the last reply out of it. With `--json`, every run returns the same shape:
 
 ```json
-{"run_id": "…", "agent": "…", "harness": "…", "text": "…", "exit_code": 0}
+{"run_id": "…", "agent": "…", "harness": "…", "session_id": "…", "text": "…", "exit_code": 0}
 ```
 
 ## Shared state
@@ -97,7 +106,7 @@ Every headless run returns the same shape:
 - `~/agents/USER.md`: the one shared description of Alejandro.
 - `~/.config/agents/registry.toml`: name → path of each registered agent.
 - `~/.local/state/agents/runs.jsonl`: run history.
-- `~/Library/Logs/agents/<name>/`: job logs.
+- `~/.local/state/agents/logs/<name>/<run_id>.jsonl`: the harness's event stream for each headless run.
 
 ## Stack
 
@@ -112,7 +121,7 @@ Python, installed with `uv tool install`.
 
 ## Build order
 
-1. CLI with the Tau adapter: `chat`, `run`, `runs`, `resume`, `ls`. Register content-bot and retire its zsh function.
+1. ~~CLI with the Tau adapter: `chat`, `run`, `runs`, `resume`, `ls`. Register content-bot and retire its zsh function.~~ Done.
 2. Jobs: `schedule` and `jobs`. Move content-bot's dream job here.
 3. `agents new impact-bot`, the first agent created by the CLI.
 4. pi and Claude Code adapters. Check one headless dream on each.

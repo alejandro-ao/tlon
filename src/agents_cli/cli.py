@@ -1,0 +1,242 @@
+"""`agents`: run, resume and list autonomous agents."""
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+from datetime import datetime
+
+from agents_cli import AgentError, harnesses, registry, runs
+from agents_cli.manifest import Agent
+
+
+def _prompt(value: str) -> str:
+    text = sys.stdin.read() if value == "-" else value
+    if not text.strip():
+        raise AgentError("empty prompt")
+    return text
+
+
+def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str,
+                 cmd: list[str], **record) -> int:
+    runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
+    code = 1
+    try:
+        code = subprocess.run(cmd, cwd=agent.path).returncode
+    except FileNotFoundError:
+        code = 127
+        raise AgentError(f"{cmd[0]} not found on PATH") from None
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        runs.end(run_id, code)
+    return code
+
+
+def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id: str,
+              cmd: list[str], as_json: bool, **record) -> int:
+    log = runs.log_path(agent.name, run_id)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    runs.start(run_id, agent=agent.name, harness=harness.name, session_id=session_id,
+               log=str(log), **record)
+    print(f"{agent.name}: run {run_id[:8]} started; log: {log}", file=sys.stderr)
+    code, output = 1, []
+    try:
+        with log.open("w", encoding="utf-8") as out, subprocess.Popen(
+            cmd, cwd=agent.path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True
+        ) as proc:
+            for line in proc.stdout:
+                out.write(line)
+                out.flush()
+                output.append(line)
+            code = proc.wait()
+    except FileNotFoundError:
+        code = 127
+        raise AgentError(f"{cmd[0]} not found on PATH") from None
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        runs.end(run_id, code)
+    text = harness.final_text("".join(output))
+    if as_json:
+        print(json.dumps({"run_id": run_id, "agent": agent.name, "harness": harness.name,
+                          "session_id": session_id, "text": text, "exit_code": code}))
+    elif text:
+        print(text)
+    if code and not as_json:
+        print(f"{agent.name}: {harness.name} exited with {code}; see {log}", file=sys.stderr)
+    return code
+
+
+def _show(cmd: list[str]) -> int:
+    print(shlex.join(cmd))
+    return 0
+
+
+def cmd_add(args, extra) -> int:
+    agent = registry.add(args.path)
+    print(f"registered {agent.name} -> {agent.path}")
+    return 0
+
+
+def cmd_remove(args, extra) -> int:
+    registry.remove(args.name)
+    print(f"removed {args.name} (its folder is untouched)")
+    return 0
+
+
+def _last_commit(agent_path) -> str:
+    result = subprocess.run(["git", "-C", str(agent_path), "log", "-1", "--format=%cs %s"],
+                            capture_output=True, text=True)
+    return result.stdout.strip()[:60] if result.returncode == 0 else "-"
+
+
+def _table(rows: list[list[str]]) -> None:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print("  ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=True)).rstrip())
+
+
+def cmd_ls(args, extra) -> int:
+    agents = registry.load()
+    if not agents:
+        print("no agents registered; use `agents add <folder>`")
+        return 0
+    rows = [["NAME", "HARNESS", "LAST COMMIT", "PATH"]]
+    for name, path in sorted(agents.items()):
+        try:
+            agent = registry.get(name)
+            rows.append([name, agent.harness, _last_commit(path), str(path)])
+        except AgentError as exc:
+            rows.append([name, "?", f"invalid: {exc}", str(path)])
+    _table(rows)
+    return 0
+
+
+def cmd_chat(args, extra) -> int:
+    agent = registry.get(args.name)
+    harness = harnesses.get(args.harness or agent.harness)
+    run_id = runs.new_id()
+    cmd = harness.chat(agent, run_id, extra)
+    if args.dry_run:
+        return _show(cmd)
+    return _interactive(agent, harness.name, run_id, run_id, cmd, mode="chat")
+
+
+def cmd_run(args, extra) -> int:
+    agent = registry.get(args.name)
+    harness = harnesses.get(args.harness or agent.harness)
+    run_id = runs.new_id()
+    cmd = harness.run(agent, run_id, _prompt(args.prompt), extra)
+    if args.dry_run:
+        return _show(cmd)
+    return _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job)
+
+
+def cmd_resume(args, extra) -> int:
+    previous = runs.find(args.run, args.agent)
+    agent = registry.get(previous["agent"])
+    harness = harnesses.get(previous["harness"])
+    session_id = previous["session_id"]
+    run_id = runs.new_id()
+    prompt = _prompt(args.prompt) if args.prompt is not None else None
+    cmd = harness.resume(agent, session_id, prompt, extra)
+    if args.dry_run:
+        return _show(cmd)
+    record = {"mode": "resume", "resumed_from": previous["run_id"]}
+    if prompt is None:
+        return _interactive(agent, harness.name, run_id, session_id, cmd, **record)
+    return _headless(agent, harness, run_id, session_id, cmd, args.json, **record)
+
+
+def _local(stamp: str | None) -> str:
+    if not stamp:
+        return "-"
+    return datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def cmd_runs(args, extra) -> int:
+    history = [r for r in runs.history() if not args.name or r.get("agent") == args.name]
+    history = history[-args.limit:]
+    if args.json:
+        for run in history:
+            print(json.dumps(run))
+        return 0
+    if not history:
+        print("no runs recorded yet")
+        return 0
+    rows = [["RUN", "AGENT", "KIND", "HARNESS", "STARTED", "EXIT"]]
+    for r in history:
+        kind = r.get("job") or r.get("mode", "-")
+        status = str(r["exit_code"]) if "exit_code" in r else "running"
+        rows.append([r["run_id"][:8], r.get("agent", "-"), kind, r.get("harness", "-"),
+                     _local(r.get("started_at")), status])
+    _table(rows)
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="agents", description=__doc__,
+        epilog="Arguments after `--` go to the harness unchanged.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("add", help="register an agent folder that has an agent.toml")
+    s.add_argument("path")
+    s.set_defaults(func=cmd_add)
+
+    s = sub.add_parser("remove", help="unregister an agent (its folder is untouched)")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_remove)
+
+    s = sub.add_parser("ls", help="list registered agents")
+    s.set_defaults(func=cmd_ls)
+
+    s = sub.add_parser("chat", help="open the harness's interactive interface for an agent")
+    s.add_argument("name")
+    s.add_argument("--harness", choices=harnesses.NAMES)
+    s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.set_defaults(func=cmd_chat)
+
+    s = sub.add_parser("run", help="run one task headless and record it")
+    s.add_argument("name")
+    s.add_argument("-p", "--prompt", required=True, help="the task, or - to read stdin")
+    s.add_argument("--harness", choices=harnesses.NAMES)
+    s.add_argument("--job", help="record the run under this job name")
+    s.add_argument("--json", action="store_true", help="print the result as JSON")
+    s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("resume", help="continue a run's conversation")
+    s.add_argument("run", help="run id or prefix, or `last`")
+    s.add_argument("--agent", help="with `last`: the newest run of this agent")
+    s.add_argument("-p", "--prompt", help="follow up headless instead of opening the interface")
+    s.add_argument("--json", action="store_true", help="print the result as JSON")
+    s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.set_defaults(func=cmd_resume)
+
+    s = sub.add_parser("runs", help="list recent runs")
+    s.add_argument("name", nargs="?", help="only this agent's runs")
+    s.add_argument("-n", "--limit", type=int, default=20)
+    s.add_argument("--json", action="store_true", help="one JSON object per run")
+    s.set_defaults(func=cmd_runs)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra: list[str] = []
+    if "--" in argv:
+        split = argv.index("--")
+        argv, extra = argv[:split], argv[split + 1:]
+    args = parser().parse_args(argv)
+    try:
+        return args.func(args, extra)
+    except AgentError as exc:
+        print(f"agents: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

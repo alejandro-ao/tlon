@@ -1,0 +1,97 @@
+"""Load and validate an agent's `agent.toml`."""
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agents_cli import AgentError
+
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs"}
+JOB_KEYS = {"schedule", "prompt"}
+
+
+@dataclass(frozen=True)
+class Agent:
+    name: str
+    path: Path
+    description: str = ""
+    harness: str = "tau"
+    context: tuple[Path, ...] = ()
+    skills: Path | None = None
+    models: dict[str, str] = field(default_factory=dict)
+    jobs: dict[str, dict[str, str]] = field(default_factory=dict)
+
+
+def _string(data: dict, key: str, where: str, default: str | None = None) -> str:
+    value = data.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise AgentError(f"{where}: `{key}` must be a non-empty string")
+    return value
+
+
+def _resolve(root: Path, value: str) -> Path:
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else root / path
+
+
+def load(directory: str | Path) -> Agent:
+    from agents_cli.harnesses import NAMES
+
+    root = Path(directory).expanduser().resolve()
+    file = root / "agent.toml"
+    if not file.is_file():
+        raise AgentError(f"no agent.toml in {root}")
+    try:
+        data = tomllib.loads(file.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise AgentError(f"{file}: {exc}") from None
+
+    unknown = set(data) - KEYS
+    if unknown:
+        raise AgentError(f"{file}: unknown keys: {', '.join(sorted(unknown))}")
+
+    name = _string(data, "name", str(file))
+    if not NAME.match(name):
+        raise AgentError(f"{file}: `name` must use lowercase letters, digits and hyphens")
+    harness = _string(data, "harness", str(file), "tau")
+    if harness not in NAMES:
+        raise AgentError(f"{file}: unknown harness {harness!r} (known: {', '.join(NAMES)})")
+    description = data.get("description", "")
+    if not isinstance(description, str):
+        raise AgentError(f"{file}: `description` must be a string")
+
+    context = data.get("context", [])
+    if not isinstance(context, list) or not all(isinstance(c, str) for c in context):
+        raise AgentError(f"{file}: `context` must be a list of paths")
+    paths = tuple(_resolve(root, c) for c in context)
+    missing = [str(p) for p in paths if not p.is_file()]
+    if missing:
+        raise AgentError(f"{file}: context files not found: {', '.join(missing)}")
+
+    skills = data.get("skills")
+    if skills is not None:
+        skills = _resolve(root, _string(data, "skills", str(file)))
+        if not skills.is_dir():
+            raise AgentError(f"{file}: skills directory not found: {skills}")
+
+    models = data.get("models", {})
+    if not isinstance(models, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and v for k, v in models.items()
+    ):
+        raise AgentError(f"{file}: `models` must map harness names to model strings")
+
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise AgentError(f"{file}: `jobs` must be a table of jobs")
+    for job, spec in jobs.items():
+        where = f"{file}: jobs.{job}"
+        if not NAME.match(job) or not isinstance(spec, dict):
+            raise AgentError(f"{where}: invalid job")
+        if set(spec) - JOB_KEYS:
+            raise AgentError(f"{where}: unknown keys: {', '.join(sorted(set(spec) - JOB_KEYS))}")
+        _string(spec, "schedule", where)
+        _string(spec, "prompt", where)
+
+    return Agent(name, root, description, harness, paths, skills, models, jobs)
