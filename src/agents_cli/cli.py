@@ -5,6 +5,7 @@ import json
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime
 
 from agents_cli import AgentError, harnesses, registry, runs
@@ -18,8 +19,9 @@ def _prompt(value: str) -> str:
     return text
 
 
-def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str,
-                 cmd: list[str], **record) -> int:
+def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str | None,
+                 cmd: list[str], discover: Callable[[], str | None] | None = None,
+                 **record) -> int:
     runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
     code = 1
     try:
@@ -30,7 +32,10 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str,
     except KeyboardInterrupt:
         code = 130
     finally:
-        runs.end(run_id, code)
+        found = discover() if discover else None
+        runs.end(run_id, code, **({"session_id": found} if found else {}))
+    if found or session_id:
+        print(f"{agent.name}: continue with `agents resume {run_id[:8]}`", file=sys.stderr)
     return code
 
 
@@ -117,11 +122,15 @@ def cmd_ls(args, extra) -> int:
 def cmd_chat(args, extra) -> int:
     agent = registry.get(args.name)
     harness = harnesses.get(args.harness or agent.harness)
-    run_id = runs.new_id()
-    cmd = harness.chat(agent, run_id, extra)
+    cmd = harness.chat(agent, extra)
     if args.dry_run:
         return _show(cmd)
-    return _interactive(agent, harness.name, run_id, run_id, cmd, mode="chat")
+    before = set(harness.sessions(agent))
+
+    def discover() -> str | None:
+        return next((s for s in harness.sessions(agent) if s not in before), None)
+
+    return _interactive(agent, harness.name, runs.new_id(), None, cmd, discover, mode="chat")
 
 
 def cmd_run(args, extra) -> int:
@@ -138,7 +147,9 @@ def cmd_resume(args, extra) -> int:
     previous = runs.find(args.run, args.agent)
     agent = registry.get(previous["agent"])
     harness = harnesses.get(previous["harness"])
-    session_id = previous["session_id"]
+    session_id = previous.get("session_id")
+    if not session_id:
+        raise AgentError(f"run {previous['run_id'][:8]} has no recorded session to resume")
     run_id = runs.new_id()
     prompt = _prompt(args.prompt) if args.prompt is not None else None
     cmd = harness.resume(agent, session_id, prompt, extra)

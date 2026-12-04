@@ -5,6 +5,7 @@ and `final_text` pulls the agent's last reply out of it.
 """
 
 import json
+import subprocess
 from typing import Protocol
 
 from agents_cli import AgentError
@@ -16,7 +17,11 @@ NAMES = ("tau", "pi", "claude")
 class Harness(Protocol):
     name: str
 
-    def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
+    def chat(self, agent: Agent, extra: list[str]) -> list[str]: ...
+
+    def sessions(self, agent: Agent) -> list[str]:
+        """The agent's session ids, newest first; used to find the session a chat created."""
+        ...
 
     def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]: ...
 
@@ -40,8 +45,23 @@ class Tau:
             cmd += ["--append-system-prompt", str(file)]
         return cmd
 
-    def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]:
-        return [*self._base(agent), "--session-id", session_id, *extra]
+    def chat(self, agent: Agent, extra: list[str]) -> list[str]:
+        # Tau accepts --session-id only in print mode; the CLI finds the id afterwards.
+        return [*self._base(agent), *extra]
+
+    def sessions(self, agent: Agent) -> list[str]:
+        """Ids from `tau sessions` (id, title, model, cwd; newest first) for this agent's cwd."""
+        try:
+            result = subprocess.run(["tau", "sessions"], cwd=agent.path, capture_output=True,
+                                    text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        ids = []
+        for line in result.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 4 and fields[-1] == str(agent.path):
+                ids.append(fields[0])
+        return ids
 
     def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
         return [

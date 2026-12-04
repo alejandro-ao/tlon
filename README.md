@@ -66,7 +66,7 @@ Arguments after `--` go to the harness unchanged, so no harness feature is hidde
 
 ## Conversations and sessions
 
-Every run, whether interactive, headless, or a scheduled job, gets a UUID that the CLI also uses as the harness's session id. All three harnesses accept an id up front (`--session-id`). The CLI appends one record per run to `~/.local/state/agents/runs.jsonl`:
+Every run, whether interactive, headless, or a scheduled job, gets a run id. Headless runs pass it to the harness as the session id (`--session-id`). Tau doesn't accept a preset id in its interactive interface, so for `chat` the CLI compares `tau sessions` before and after and records the new session's id. The CLI appends one record per run to `~/.local/state/agents/runs.jsonl`:
 
 ```json
 {"run_id": "…", "agent": "content-bot", "harness": "tau", "session_id": "…", "mode": "run",
@@ -92,7 +92,7 @@ Each adapter is a small function that turns a manifest and a request into a comm
 | `AGENTS.md` | automatic | automatic | via `CLAUDE.md` |
 | Skills | from the repo | `--skill <dir>` | `.claude/skills` symlinks |
 | Headless | `-p --mode json` | `-p --mode json` | `-p --output-format json` |
-| New session id | `--session-id` | `--session-id` | `--session-id <uuid>` |
+| New session id | `--session-id` (print mode only; for chats the CLI reads the new id from `tau sessions`) | `--session-id` | `--session-id <uuid>` |
 | Resume | `--session` | `--session` | `--resume` |
 
 Headless runs always use the harness's JSON event stream. It is saved as the run's log, and the adapter pulls the last reply out of it. With `--json`, every run returns the same shape:

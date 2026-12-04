@@ -35,8 +35,9 @@ def start(run_id: str, **fields) -> None:
     _append({"event": "start", "run_id": run_id, "started_at": now(), **fields})
 
 
-def end(run_id: str, exit_code: int) -> None:
-    _append({"event": "end", "run_id": run_id, "ended_at": now(), "exit_code": exit_code})
+def end(run_id: str, exit_code: int, **fields) -> None:
+    _append({"event": "end", "run_id": run_id, "ended_at": now(), "exit_code": exit_code,
+             **fields})
 
 
 def history() -> list[dict]:

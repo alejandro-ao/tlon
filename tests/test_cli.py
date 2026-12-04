@@ -42,14 +42,19 @@ def make_agent(root: Path, body: str | None = None) -> Path:
 
 
 def fake_tau(bin_dir: Path, monkeypatch, code: int = 0) -> Path:
-    """A `tau` on PATH that records its argv and prints the sample event stream."""
+    """A `tau` on PATH: records argv, prints sample events in print mode, and in TUI mode
+    adds a session that `tau sessions` then lists (id, title, model, cwd)."""
     bin_dir.mkdir()
     script = bin_dir / "tau"
     events = "\n".join(json.dumps(e) for e in TAU_EVENTS)
     script.write_text(
         "#!/bin/sh\n"
+        f'if [ "$1" = sessions ]; then cat "{bin_dir}/sessions" 2>/dev/null; exit 0; fi\n'
         f'printf "%s\\n" "$@" > "{bin_dir}/argv"\n'
-        f"cat <<'EOF'\n{events}\nEOF\n"
+        'case " $* " in\n'
+        f"  *' -p '*) cat <<'EOF'\n{events}\nEOF\n  ;;\n"
+        f'  *) printf "new-chat\\tTitle\\tmodel\\t%s\\n" "$(pwd -P)" >> "{bin_dir}/sessions" ;;\n'
+        "esac\n"
         f"exit {code}\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -94,7 +99,7 @@ def test_tau_commands(tmp_path):
     tau = harnesses.get("tau")
     base = ["tau", "--cwd", str(agent.path), "--provider", "openai-codex", "--model", "gpt-test",
             "--append-system-prompt", str(agent.context[0])]
-    assert tau.chat(agent, "s1", ["-t", "high"]) == [*base, "--session-id", "s1", "-t", "high"]
+    assert tau.chat(agent, ["-t", "high"]) == [*base, "-t", "high"]
     assert tau.run(agent, "s1", "task", []) == [
         *base, "-p", "--mode", "json", "--session-id", "s1", "task"]
     assert tau.resume(agent, "s1", None, []) == [*base, "--session", "s1"]
@@ -136,6 +141,29 @@ def test_run_records_and_resume_reuses_session(tmp_path, monkeypatch, capsys):
     assert cli.main(["runs", "demo"]) == 0
     table = capsys.readouterr().out
     assert first["run_id"][:8] in table and "resume" in table
+
+
+def test_chat_records_the_session_it_created(tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    fake_tau(bin_dir, monkeypatch)
+    folder = make_agent(tmp_path / "a").resolve()
+    (bin_dir / "sessions").write_text(
+        f"old-chat\tOld\tmodel\t{folder}\nother\tElsewhere\tmodel\t/somewhere/else\n")
+    registry.add(folder)
+
+    assert cli.main(["chat", "demo"]) == 0
+    chat = runs.find("last")
+    assert chat["mode"] == "chat" and chat["session_id"] == "new-chat"
+    assert cli.main(["resume", "last", "--dry-run"]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("--session new-chat")
+
+
+def test_resume_without_session_fails(tmp_path, monkeypatch, capsys):
+    runs.start("abc", agent="demo", harness="tau", session_id=None, mode="chat")
+    runs.end("abc", 0)
+    registry.add(make_agent(tmp_path / "a"))
+    assert cli.main(["resume", "abc"]) == 1
+    assert "no recorded session" in capsys.readouterr().err
 
 
 def test_failed_run_reports_exit_code(tmp_path, monkeypatch, capsys):
