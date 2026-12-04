@@ -1,0 +1,57 @@
+# agents
+
+**Run your own team of AI agents from the terminal.** Chat with them, hand them tasks, pick up old conversations, and put them on a schedule.
+
+```console
+$ agents chat content-bot                       # talk to an agent
+$ agents run content-bot -p "suggest 3 posts"   # give it a task and get the answer
+$ agents resume last -p "make the second one shorter"
+$ agents jobs                                   # see what runs on a schedule
+```
+
+## The idea in one minute
+
+A coding agent such as Tau, pi or Claude Code can do almost anything you describe, but it starts every session with a blank slate. You end up repeating who you are, what the project is and how you like things done.
+
+`agents` fixes that by giving each agent **a home folder**:
+
+- **Its identity lives in plain files.** `MISSION.md` says what the agent is for, `MEMORY.md` holds what it has learned, and `USER.md` describes you. The harness loads them at every start.
+- **The folder is a git repository.** The agent can update its own memory, and every change is a commit you can read or undo.
+- **A small `agent.toml`** tells the CLI which harness and model to use, which files to load, and which jobs to run on a schedule.
+
+The CLI does the rest: it launches the harness with the right files, records every run so you can reopen it, and asks macOS to start scheduled jobs on time.
+
+```mermaid
+flowchart LR
+    you([You]) -- "agents chat / run / resume" --> cli[agents CLI]
+    clock([launchd clock]) -- "at the scheduled time" --> cli
+    cli -- "reads" --> toml[agent.toml]
+    cli -- "launches with the agent's files" --> harness[Harness: Tau]
+    harness -- "reads and updates" --> folder[(Agent folder in git)]
+    cli -- "records every run" --> runs[(Run history)]
+```
+
+## Where to go next
+
+<div class="grid cards" markdown>
+
+- **New here?**
+
+    Follow [Getting started](getting-started.md) to build a first agent from an empty folder and talk to it.
+
+- **Want the mental model?**
+
+    [Concepts](concepts.md) explains agents, runs, sessions, jobs and harnesses.
+
+- **Using it day to day?**
+
+    [Everyday use](guides/everyday.md) has short recipes; [Scheduled jobs](guides/jobs.md) covers schedules.
+
+- **Looking something up?**
+
+    See the [command reference](reference/cli.md), the [`agent.toml` reference](reference/agent-toml.md) and [where files live](reference/files.md).
+
+</div>
+
+!!! note "Project status"
+    Chat, headless runs, resume and scheduled jobs work today with **Tau** on **macOS**. Creating agents from a template, and support for pi and Claude Code, are next. See the [roadmap](roadmap.md).

@@ -1,0 +1,52 @@
+# `agent.toml` reference
+
+The manifest sits at the root of the agent's folder. Unknown keys are rejected, so a typo never fails silently.
+
+```toml
+name = "content-bot"                                  # required
+description = "Resurfaces and creates posts on X and LinkedIn"
+harness = "tau"                                       # default: tau
+context = ["MISSION.md", "USER.md", "MEMORY.md"]
+skills = ".agents/skills"
+
+[models]
+tau = "openai-codex/gpt-6.2-sol"
+
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream: follow the dreaming skill."
+```
+
+## Top-level keys
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | The name used in every command. Lowercase letters, digits and hyphens; must start with a letter or digit. |
+| `description` | string | no | One line about what the agent does. |
+| `harness` | string | no | `tau` (default), `pi` or `claude`. Only `tau` works today. |
+| `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |
+| `skills` | path | no | Folder of skills. Must exist. Tau finds skills in the folder on its own; other harnesses will be pointed here. |
+| `models` | table | no | Model to use for each harness. |
+| `jobs` | table | no | Scheduled jobs, one sub-table each. |
+
+## `[models]`
+
+Map a harness name to a model:
+
+```toml
+[models]
+tau = "openai-codex/gpt-6.2-sol"   # "provider/model" → --provider openai-codex --model gpt-6.2-sol
+```
+
+A value without `/` is passed as just `--model`. Without an entry, the harness uses its own default.
+
+## `[jobs.<name>]`
+
+The job name uses the same characters as agent names.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `schedule` | string | When to run: `daily 07:00`, `weekdays 09:30`, `weekends 10:00`, `mon 09:00`, `mon,thu 18:00`. Local time, 24-hour clock. |
+| `prompt` | string | The task sent to the agent, as with `agents run -p`. |
+
+After changing jobs, run `agents schedule`. See [Scheduled jobs](../guides/jobs.md).

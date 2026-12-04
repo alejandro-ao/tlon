@@ -1,0 +1,100 @@
+# Scheduled jobs
+
+A job runs an agent with a fixed prompt at set times, such as a daily dream or a Monday planning pass. It runs even when no terminal is open.
+
+## Add a job
+
+Jobs live in the agent's `agent.toml`, one `[jobs.<name>]` table each:
+
+```toml
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream: follow the dreaming skill. You are running unattended, so don't ask questions."
+```
+
+Then sync launchd with your manifests:
+
+```bash
+agents schedule --dry-run   # optional: see what would change
+agents schedule
+```
+
+```console
+add: content-bot dream (daily 07:00)
+```
+
+!!! tip "Write prompts for an empty room"
+    Nobody is there to answer questions when a job runs. Say so in the prompt, and tell the agent where to leave anything it needs from you, for example in its commit message.
+
+## Schedule format
+
+All times are your Mac's local time, in 24-hour `HH:MM`.
+
+| Schedule | Runs |
+| --- | --- |
+| `daily 07:00` | Every day at 07:00 |
+| `weekdays 09:30` | Monday to Friday |
+| `weekends 10:00` | Saturday and Sunday |
+| `mon 09:00` | Mondays |
+| `mon,thu 18:00` | Mondays and Thursdays |
+
+Days are `mon tue wed thu fri sat sun`.
+
+## Check your jobs
+
+```bash
+agents jobs
+```
+
+```console
+AGENT        JOB    SCHEDULE     NEXT              LAST RUN                 EXIT  STATE
+content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0     scheduled
+```
+
+| Column | Meaning |
+| --- | --- |
+| `NEXT` | When it runs next |
+| `LAST RUN` | The id and start time of its latest run; pass the id to `agents resume` |
+| `EXIT` | `0` means success; `running` means it's still going |
+| `STATE` | `scheduled`, `not scheduled`, or `out of date` (run `agents schedule`) |
+
+## Change or remove a job
+
+Edit or delete the `[jobs.<name>]` table, then run `agents schedule` again. It updates changed jobs and removes deleted ones. Unregistering an agent with `agents remove` and then running `agents schedule` removes all of its jobs.
+
+## Run a job now
+
+To test a job without waiting for its time:
+
+```bash
+launchctl kickstart gui/$(id -u)/com.alejandro.agents.content-bot.dream
+```
+
+This runs it exactly as launchd would. To run the same prompt in your terminal instead:
+
+```bash
+agents run content-bot --job dream -p "…the same prompt…"
+```
+
+## What happens at the scheduled time
+
+1. launchd starts `agents run <agent> --job <job> -p "<prompt>"` in the agent's folder.
+2. It's a normal headless run: recorded in `agents runs` with the job's name, with its transcript saved as a log.
+3. Output from the `agents` command itself goes to `~/.local/state/agents/logs/<agent>/<job>.out.log` and `<job>.err.log`.
+
+If the Mac is asleep at the scheduled time, launchd runs the job when it wakes. If the Mac is off, that run is skipped.
+
+## Tools and PATH
+
+launchd starts jobs with an almost empty environment. So that the harness and the tools it calls (git, gh, node tools…) are still found, `agents schedule` saves your current `PATH` into each job. Per-shell folders such as fnm's are resolved to stable paths.
+
+Run `agents schedule` from a normal terminal, and run it again after installing a tool a job needs.
+
+## Under the hood
+
+Each job is a launchd agent:
+
+- **File:** `~/Library/LaunchAgents/com.alejandro.agents.<agent>.<job>.plist`
+- **Status:** `launchctl print gui/$(id -u)/com.alejandro.agents.<agent>.<job>`
+
+You never need to edit these files; `agents schedule` writes them from the manifests. The CLI only touches files whose names start with `com.alejandro.agents.`, so your other launchd jobs are left alone.
