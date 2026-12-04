@@ -5,7 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agents_cli import AgentError
+from agents_cli import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs"}
@@ -91,7 +91,10 @@ def load(directory: str | Path) -> Agent:
             raise AgentError(f"{where}: invalid job")
         if set(spec) - JOB_KEYS:
             raise AgentError(f"{where}: unknown keys: {', '.join(sorted(set(spec) - JOB_KEYS))}")
-        _string(spec, "schedule", where)
+        try:
+            schedule.parse(_string(spec, "schedule", where))
+        except AgentError as exc:
+            raise AgentError(f"{where}: {exc}") from None
         _string(spec, "prompt", where)
 
     return Agent(name, root, description, harness, paths, skills, models, jobs)

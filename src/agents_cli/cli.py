@@ -1,14 +1,15 @@
-"""`agents`: run, resume and list autonomous agents."""
+"""`agents`: run, resume, schedule and list autonomous agents."""
 
 import argparse
 import json
+import plistlib
 import shlex
 import subprocess
 import sys
 from collections.abc import Callable
 from datetime import datetime
 
-from agents_cli import AgentError, harnesses, registry, runs
+from agents_cli import AgentError, harnesses, launchd, registry, runs, schedule
 from agents_cli.manifest import Agent
 
 
@@ -187,6 +188,76 @@ def cmd_runs(args, extra) -> int:
     return 0
 
 
+def _all_jobs() -> list[tuple[Agent, str]]:
+    jobs = []
+    for name in sorted(registry.load()):
+        agent = registry.get(name)
+        jobs += [(agent, job) for job in sorted(agent.jobs)]
+    return jobs
+
+
+def cmd_schedule(args, extra) -> int:
+    launchd.require_macos()
+    exe, path_env = launchd.executable(), launchd.durable_path()
+    wanted = set()
+    changes = 0
+    for agent, job in _all_jobs():
+        path = launchd.plist_path(agent.name, job)
+        wanted.add(path)
+        data = plistlib.dumps(launchd.plist(agent, job, exe, path_env))
+        if path.exists() and path.read_bytes() == data:
+            continue
+        changes += 1
+        print(f"{'update' if path.exists() else 'add'}: {agent.name} {job} "
+              f"({agent.jobs[job]['schedule']})")
+        if not args.dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            launchd.job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            launchd.load(path)
+    for path in launchd.installed():
+        if path not in wanted:
+            changes += 1
+            print(f"remove: {path.stem}")
+            if not args.dry_run:
+                launchd.unload(path)
+                path.unlink()
+    if not changes:
+        print(f"{len(wanted)} job(s) scheduled; nothing to change")
+    return 0
+
+
+def cmd_jobs(args, extra) -> int:
+    jobs = _all_jobs()
+    if not jobs:
+        print("no jobs; add [jobs.<name>] to an agent.toml, then run `agents schedule`")
+        return 0
+    history = runs.history()
+    exe, now = launchd.executable(), datetime.now()
+    rows = [["AGENT", "JOB", "SCHEDULE", "NEXT", "LAST RUN", "EXIT", "STATE"]]
+    for agent, job in jobs:
+        spec = agent.jobs[job]
+        wanted = launchd.plist(agent, job, exe, "")
+        path = launchd.plist_path(agent.name, job)
+        if not path.exists():
+            state = "not scheduled"
+        elif launchd.same_job(launchd.read(path), wanted):
+            state = "scheduled"
+        else:
+            state = "out of date"
+        last = next((r for r in reversed(history)
+                     if r.get("agent") == agent.name and r.get("job") == job), None)
+        last_run = f"{last['run_id'][:8]} {_local(last['started_at'])}" if last else "-"
+        exit_code = ("running" if "exit_code" not in last else str(last["exit_code"])) if last \
+            else "-"
+        upcoming = schedule.parse(spec["schedule"]).next_run(now).strftime("%a %d %b %H:%M")
+        rows.append([agent.name, job, spec["schedule"], upcoming, last_run, exit_code, state])
+    _table(rows)
+    if any(row[-1] != "scheduled" for row in rows[1:]):
+        print("\nrun `agents schedule` to install or update jobs")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="agents", description=__doc__,
@@ -226,6 +297,13 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="print the result as JSON")
     s.add_argument("--dry-run", action="store_true", help="print the command instead")
     s.set_defaults(func=cmd_resume)
+
+    s = sub.add_parser("jobs", help="list every agent's scheduled jobs")
+    s.set_defaults(func=cmd_jobs)
+
+    s = sub.add_parser("schedule", help="install, update or remove launchd jobs from manifests")
+    s.add_argument("--dry-run", action="store_true", help="show changes without making them")
+    s.set_defaults(func=cmd_schedule)
 
     s = sub.add_parser("runs", help="list recent runs")
     s.add_argument("name", nargs="?", help="only this agent's runs")

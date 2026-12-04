@@ -4,7 +4,7 @@ A thin CLI for running Alejandro's autonomous, specialized agents (content-bot, 
 
 It is not a framework. Each agent keeps its identity in its own git repository. This CLI only knows how to **launch, resume, schedule, and list** agents.
 
-> Status: step 1 is done: `add`, `remove`, `ls`, `chat`, `run`, `runs` and `resume`, with the Tau adapter. Jobs, `new`, and the pi and Claude Code adapters come next.
+> Status: steps 1 and 2 are done: `add`, `remove`, `ls`, `chat`, `run`, `runs`, `resume`, `jobs` and `schedule`, with the Tau adapter. `new` and the pi and Claude Code adapters come next.
 
 ## Install
 
@@ -59,10 +59,24 @@ prompt = "Dream: follow the dreaming skill."
 | `agents runs [name]` | List recent runs: id, agent, job, harness, start time, exit code, log. |
 | `agents resume <run-id \| --last> [-p "follow-up"]` | Continue a run's conversation: interactive by default, headless with `-p`. |
 | `agents ls` | List registered agents with their harness and last commit. |
-| `agents jobs` | One table of every agent's jobs: schedule, next run, last exit code, log path. |
-| `agents schedule` | Generate launchd plists (`com.alejandro.agent.<name>.<job>`) from the manifests. Jobs are defined only in `agent.toml`; plists are generated. |
+| `agents jobs` | One table of every agent's jobs: schedule, next run, last run and its exit code, and whether launchd has the current version. Only agent jobs are listed. |
+| `agents schedule [--dry-run]` | Sync launchd with the manifests: add or update `~/Library/LaunchAgents/com.alejandro.agents.<name>.<job>.plist` and load it, and remove plists for jobs that no longer exist. Jobs are defined only in `agent.toml`; plists are generated. |
 
 Arguments after `--` go to the harness unchanged, so no harness feature is hidden. `--dry-run` on `chat`, `run` and `resume` prints the harness command instead of running it.
+
+## Jobs
+
+A job is a schedule plus a prompt in `agent.toml`:
+
+```toml
+[jobs.dream]
+schedule = "daily 07:00"     # or weekdays 09:30, weekends 10:00, mon 09:00, mon,thu 18:00
+prompt = "Dream: follow the dreaming skill."
+```
+
+At that time, launchd runs `agents run <name> --job <job> -p "<prompt>"`. That's an ordinary headless run: it's recorded in `agents runs`, its log is kept, and `agents resume <run>` continues its conversation. Times are local. If the Mac is asleep, launchd runs the job when it wakes.
+
+`agents schedule` saves the current `PATH`, with symlinks resolved (so per-shell fnm folders become stable node folders), into each plist. That lets the harness and the tools it calls be found under launchd. Re-run `agents schedule` after changing a job or installing new tools. Output from the `agents` command itself goes to `~/.local/state/agents/logs/<name>/<job>.out.log` and `.err.log`.
 
 ## Conversations and sessions
 
@@ -107,6 +121,7 @@ Headless runs always use the harness's JSON event stream. It is saved as the run
 - `~/.config/agents/registry.toml`: name → path of each registered agent.
 - `~/.local/state/agents/runs.jsonl`: run history.
 - `~/.local/state/agents/logs/<name>/<run_id>.jsonl`: the harness's event stream for each headless run.
+- `~/.local/state/agents/logs/<name>/<job>.{out,err}.log`: launchd output of each job.
 
 ## Stack
 
@@ -122,6 +137,6 @@ Python, installed with `uv tool install`.
 ## Build order
 
 1. ~~CLI with the Tau adapter: `chat`, `run`, `runs`, `resume`, `ls`. Register content-bot and retire its zsh function.~~ Done.
-2. Jobs: `schedule` and `jobs`. Move content-bot's dream job here.
+2. ~~Jobs: `schedule` and `jobs`. Move content-bot's dream job here.~~ Done.
 3. `agents new impact-bot`, the first agent created by the CLI.
 4. pi and Claude Code adapters. Check one headless dream on each.

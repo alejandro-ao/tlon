@@ -1,0 +1,121 @@
+import plistlib
+from datetime import datetime
+
+import pytest
+
+from agents_cli import AgentError, cli, launchd, manifest, registry, runs, schedule
+from tests.test_cli import make_agent
+
+DREAM = '[jobs.dream]\nschedule = "daily 07:00"\nprompt = "Dream."\n'
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("AGENTS_LAUNCH_AGENTS_DIR", str(tmp_path / "LaunchAgents"))
+    monkeypatch.setattr(launchd, "executable", lambda: "/opt/bin/agents")
+    calls: list[tuple[str, ...]] = []
+
+    def fake_launchctl(*args):
+        calls.append(args)
+        return launchd.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
+    return calls
+
+
+@pytest.mark.parametrize("text, days, hour, minute", [
+    ("daily 07:00", schedule.DAYS, 7, 0),
+    ("weekdays 9:30", schedule.DAYS[:5], 9, 30),
+    ("Thu,mon 18:05", ("mon", "thu"), 18, 5),
+])
+def test_parse(text, days, hour, minute):
+    assert schedule.parse(text) == schedule.Schedule(days, hour, minute)
+
+
+@pytest.mark.parametrize("text", ["daily 24:00", "funday 07:00", "7am", "daily", "mon, 07:00"])
+def test_parse_rejects(text):
+    with pytest.raises(AgentError):
+        schedule.parse(text)
+
+
+def test_launchd_intervals():
+    assert schedule.parse("daily 07:00").launchd() == {"Hour": 7, "Minute": 0}
+    assert schedule.parse("sun,mon 07:00").launchd() == [
+        {"Weekday": 1, "Hour": 7, "Minute": 0}, {"Weekday": 0, "Hour": 7, "Minute": 0}]
+
+
+def test_next_run():
+    friday_8am = datetime(2026, 12, 4, 8, 0)
+    assert schedule.parse("daily 07:00").next_run(friday_8am) == datetime(2026, 12, 5, 7, 0)
+    assert schedule.parse("daily 09:00").next_run(friday_8am) == datetime(2026, 12, 4, 9, 0)
+    assert schedule.parse("weekdays 07:00").next_run(friday_8am) == datetime(2026, 12, 7, 7, 0)
+    assert schedule.parse("fri 08:00").next_run(friday_8am) == datetime(2026, 12, 11, 8, 0)
+
+
+def test_manifest_rejects_bad_schedule(tmp_path):
+    body = 'name = "x"\n[jobs.dream]\nschedule = "nightly"\nprompt = "Dream."\n'
+    with pytest.raises(AgentError, match="jobs.dream: invalid schedule"):
+        manifest.load(make_agent(tmp_path / "a", body))
+
+
+def test_schedule_installs_updates_and_removes(tmp_path, isolated, capsys):
+    folder = make_agent(tmp_path / "a", 'name = "demo"\n' + DREAM)
+    registry.add(folder)
+    other = tmp_path / "LaunchAgents" / "com.alejandro.content-ledger-x.plist"
+    other.parent.mkdir()
+    other.write_bytes(b"not ours")
+
+    assert cli.main(["jobs"]) == 0
+    assert "not scheduled" in capsys.readouterr().out
+
+    assert cli.main(["schedule"]) == 0
+    assert "add: demo dream (daily 07:00)" in capsys.readouterr().out
+    path = launchd.plist_path("demo", "dream")
+    job = plistlib.loads(path.read_bytes())
+    assert job["Label"] == "com.alejandro.agents.demo.dream"
+    assert job["ProgramArguments"] == [
+        "/opt/bin/agents", "run", "demo", "--job", "dream", "-p", "Dream."]
+    assert job["StartCalendarInterval"] == {"Hour": 7, "Minute": 0}
+    assert job["WorkingDirectory"] == str(folder.resolve())
+    assert ("bootstrap", f"gui/{launchd.os.getuid()}", str(path)) in isolated
+
+    assert cli.main(["schedule"]) == 0
+    assert "nothing to change" in capsys.readouterr().out
+
+    runs.start("r1", agent="demo", harness="tau", session_id="r1", mode="run", job="dream")
+    runs.end("r1", 0)
+    assert cli.main(["jobs"]) == 0
+    table = capsys.readouterr().out
+    assert "scheduled" in table and "r1" in table and "not scheduled" not in table
+
+    (folder / "agent.toml").write_text('name = "demo"\n')
+    assert cli.main(["schedule", "--dry-run"]) == 0
+    assert "remove: com.alejandro.agents.demo.dream" in capsys.readouterr().out
+    assert path.exists()
+    assert cli.main(["schedule"]) == 0
+    assert not path.exists()
+    assert other.read_bytes() == b"not ours"
+
+
+def test_jobs_flags_out_of_date(tmp_path, capsys):
+    folder = make_agent(tmp_path / "a", 'name = "demo"\n' + DREAM)
+    registry.add(folder)
+    assert cli.main(["schedule"]) == 0
+    (folder / "agent.toml").write_text('name = "demo"\n' + DREAM.replace("07:00", "08:00"))
+    capsys.readouterr()
+    assert cli.main(["jobs"]) == 0
+    assert "out of date" in capsys.readouterr().out
+
+
+def test_durable_path_resolves_symlinks(tmp_path, monkeypatch):
+    real = tmp_path / "node" / "bin"
+    real.mkdir(parents=True)
+    link = tmp_path / "shell-123"
+    link.symlink_to(real)
+    monkeypatch.setenv("PATH", f"{link}:{tmp_path / 'gone'}:{real}")
+    entries = launchd.durable_path().split(":")
+    assert entries[0] == str(real.resolve())
+    assert str(tmp_path / "gone") not in entries
+    assert entries.count(str(real.resolve())) == 1
