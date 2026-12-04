@@ -84,7 +84,10 @@ tlon run content-bot --job dream -p "…the same prompt…"
 
 1. launchd starts `tlon run <agent> --job <job> -p "<prompt>"` in the agent's folder.
 2. It's a normal headless run: recorded in `tlon runs` with the job's name, with its transcript saved as a log.
-3. Output from the `tlon` command itself goes to `~/.tlon/logs/<agent>/<job>.out.log` and `<job>.err.log`.
+3. If the run fails, `tlon` waits 30 seconds and resumes the same session once. The agent is told the last attempt stopped with an error and asked to check its partial work and finish. Set `retries` on the job to change how many times (0 turns it off).
+4. Output from the `tlon` command itself goes to `~/.tlon/logs/<agent>/<job>.out.log` and `<job>.err.log`.
+
+Retries are for transient failures, such as a provider timeout in the middle of a turn. Resuming keeps the conversation, so the agent doesn't redo work it already did. A retry shows up in `tlon runs` as `<job> (retry)`, and `tlon jobs` shows the exit code of the last attempt.
 
 If the Mac is asleep at the scheduled time, launchd runs the job when it wakes. If the Mac is off, that run is skipped.
 

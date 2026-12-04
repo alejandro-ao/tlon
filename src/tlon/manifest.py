@@ -4,12 +4,13 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs"}
-JOB_KEYS = {"schedule", "prompt"}
+JOB_KEYS = {"schedule", "prompt", "retries"}
 
 
 @dataclass(frozen=True)
@@ -21,7 +22,7 @@ class Agent:
     context: tuple[Path, ...] = ()
     skills: Path | None = None
     models: dict[str, str] = field(default_factory=dict)
-    jobs: dict[str, dict[str, str]] = field(default_factory=dict)
+    jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _string(data: dict, key: str, where: str, default: str | None = None) -> str:
@@ -96,5 +97,8 @@ def load(directory: str | Path) -> Agent:
         except AgentError as exc:
             raise AgentError(f"{where}: {exc}") from None
         _string(spec, "prompt", where)
+        retries = spec.get("retries", 1)
+        if isinstance(retries, bool) or not isinstance(retries, int) or not 0 <= retries <= 5:
+            raise AgentError(f"{where}: `retries` must be a whole number from 0 to 5")
 
     return Agent(name, root, description, harness, paths, skills, models, jobs)

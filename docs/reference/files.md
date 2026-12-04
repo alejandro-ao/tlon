@@ -36,4 +36,4 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 }
 ```
 
-Resumed runs also have `resumed_from`, the id of the run they continue. Times are stored in UTC and shown in local time.
+Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Times are stored in UTC and shown in local time.

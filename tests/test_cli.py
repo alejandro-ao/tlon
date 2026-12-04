@@ -35,12 +35,13 @@ def make_agent(root: Path, body: str | None = None) -> Path:
     return root
 
 
-def fake_tau(bin_dir: Path, monkeypatch, code: int = 0) -> Path:
+def fake_tau(bin_dir: Path, monkeypatch, code: int = 0, resume_code: int | None = None) -> Path:
     """A `tau` on PATH: records argv, prints sample events in print mode, and in TUI mode
     adds a session that `tau sessions` then lists (id, title, model, cwd)."""
     bin_dir.mkdir()
     script = bin_dir / "tau"
     events = "\n".join(json.dumps(e) for e in TAU_EVENTS)
+    resumed = code if resume_code is None else resume_code
     script.write_text(
         "#!/bin/sh\n"
         f'if [ "$1" = sessions ]; then cat "{bin_dir}/sessions" 2>/dev/null; exit 0; fi\n'
@@ -49,6 +50,7 @@ def fake_tau(bin_dir: Path, monkeypatch, code: int = 0) -> Path:
         f"  *' -p '*) cat <<'EOF'\n{events}\nEOF\n  ;;\n"
         f'  *) printf "new-chat\\tTitle\\tmodel\\t%s\\n" "$(pwd -P)" >> "{bin_dir}/sessions" ;;\n'
         "esac\n"
+        f"case \" $* \" in *' --session '*) exit {resumed} ;; esac\n"
         f"exit {code}\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -70,6 +72,7 @@ def test_manifest_loads_and_resolves_paths(tmp_path):
     ('name = "x"\ncolor = "red"\n', "unknown keys"),
     ('name = "x"\ncontext = ["missing.md"]\n', "context files not found"),
     ('name = "x"\n[jobs.dream]\nprompt = "Dream."\n', "schedule"),
+    ('name = "x"\n[jobs.d]\nschedule = "daily 07:00"\nprompt = "D."\nretries = 9\n', "retries"),
 ])
 def test_manifest_rejects_invalid(tmp_path, body, message):
     with pytest.raises(AgentError, match=message):
@@ -166,6 +169,35 @@ def test_failed_run_reports_exit_code(tmp_path, monkeypatch, capsys):
     assert cli.main(["run", "demo", "-p", "task"]) == 3
     assert runs.find("last")["exit_code"] == 3
     assert "exited with 3" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("resume_code", [0, 3])
+def test_failed_job_resumes_once(tmp_path, monkeypatch, capsys, resume_code):
+    argv_file = fake_tau(tmp_path / "bin", monkeypatch, code=3, resume_code=resume_code)
+    monkeypatch.setattr(cli, "RETRY_DELAY_SECONDS", 0)
+    registry.add(make_agent(tmp_path / "a"))
+
+    assert cli.main(["run", "demo", "--job", "dream", "-p", "Dream."]) == resume_code
+    first, retry = runs.history()[-2:]
+    assert first["exit_code"] == 3 and first["job"] == "dream"
+    assert retry["retry"] and retry["job"] == "dream" and retry["exit_code"] == resume_code
+    assert retry["resumed_from"] == first["run_id"] and retry["session_id"] == first["run_id"]
+    sent = argv_file.read_text().splitlines()
+    assert sent[sent.index("--session") + 1] == first["run_id"]
+    assert "exited with 3" in sent[-1]
+    assert "resuming run" in capsys.readouterr().err
+    assert cli.main(["runs"]) == 0
+    assert "dream (retry)" in capsys.readouterr().out
+
+
+def test_retries_default_and_override(tmp_path, monkeypatch):
+    fake_tau(tmp_path / "bin", monkeypatch, code=3)
+    monkeypatch.setattr(cli, "RETRY_DELAY_SECONDS", 0)
+    registry.add(make_agent(tmp_path / "a"))
+    assert cli.main(["run", "demo", "-p", "task"]) == 3
+    assert len(runs.history()) == 1
+    assert cli.main(["run", "demo", "--job", "dream", "--retries", "2", "-p", "x"]) == 3
+    assert len(runs.history()) == 4
 
 
 def test_dry_run_and_passthrough(tmp_path, capsys):

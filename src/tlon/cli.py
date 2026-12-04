@@ -7,11 +7,19 @@ import plistlib
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime
 
 from tlon import AgentError, create, harnesses, home, launchd, registry, runs, schedule
 from tlon.manifest import Agent
+
+RETRY_DELAY_SECONDS = 30
+RETRY_PROMPT = (
+    "Your previous attempt stopped with an error before it finished ({harness} exited with "
+    "{code}). Check what you already did, such as `git status` and partial edits, then finish "
+    "the original task. You're still running unattended, so don't ask questions."
+)
 
 
 def _prompt(value: str) -> str:
@@ -161,7 +169,26 @@ def cmd_run(args, extra) -> int:
     cmd = harness.run(agent, run_id, _prompt(args.prompt), extra)
     if args.dry_run:
         return _show(cmd)
-    return _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job)
+    code = _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job)
+    retries = args.retries
+    if retries is None:
+        retries = agent.jobs.get(args.job, {}).get("retries", 1) if args.job else 0
+    previous = run_id
+    for _ in range(retries):
+        if code in (0, 130):
+            break
+        # A failed run is usually a transient provider error: continue the same session once
+        # more, so the agent sees its partial work instead of starting over.
+        print(f"{agent.name}: resuming run {previous[:8]} in {RETRY_DELAY_SECONDS}s to retry",
+              file=sys.stderr)
+        time.sleep(RETRY_DELAY_SECONDS)
+        retry_id = runs.new_id()
+        cmd = harness.resume(agent, run_id, RETRY_PROMPT.format(harness=harness.name, code=code),
+                             extra)
+        code = _headless(agent, harness, retry_id, run_id, cmd, args.json, mode="resume",
+                         job=args.job, resumed_from=previous, retry=True)
+        previous = retry_id
+    return code
 
 
 def cmd_resume(args, extra) -> int:
@@ -201,6 +228,8 @@ def cmd_runs(args, extra) -> int:
     rows = [["RUN", "AGENT", "KIND", "HARNESS", "STARTED", "EXIT"]]
     for r in history:
         kind = r.get("job") or r.get("mode", "-")
+        if r.get("retry"):
+            kind += " (retry)"
         status = str(r["exit_code"]) if "exit_code" in r else "running"
         rows.append([r["run_id"][:8], r.get("agent", "-"), kind, r.get("harness", "-"),
                      _local(r.get("started_at")), status])
@@ -316,6 +345,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("-p", "--prompt", required=True, help="the task, or - to read stdin")
     s.add_argument("--harness", choices=harnesses.NAMES)
     s.add_argument("--job", help="record the run under this job name")
+    s.add_argument("--retries", type=int, choices=range(6), metavar="N",
+                   help="if it fails, resume the session up to N times "
+                        "(default: the job's `retries`, 1; 0 without --job)")
     s.add_argument("--json", action="store_true", help="print the result as JSON")
     s.add_argument("--dry-run", action="store_true", help="print the command instead")
     s.set_defaults(func=cmd_run)

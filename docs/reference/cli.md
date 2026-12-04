@@ -54,6 +54,7 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required. |
 | `--json` | Print `{"run_id", "agent", "harness", "session_id", "text", "exit_code"}` instead of the text. |
 | `--job <name>` | Record the run under a job name. This is what scheduled jobs use. |
+| `--retries <n>` | If the run fails, resume its session up to `n` times (0 to 5). Defaults to the job's `retries` (1) with `--job`, and 0 without. With `--json`, each attempt prints its own line. |
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
 
