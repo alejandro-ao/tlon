@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from agents_cli import AgentError, paths
+from tlon import AgentError, paths
 
 
 def _file() -> Path:

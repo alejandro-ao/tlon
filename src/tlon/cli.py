@@ -1,4 +1,4 @@
-"""`agents`: create, run, resume, schedule and list autonomous agents."""
+"""`tlon`: create, run, resume, schedule and list autonomous agents."""
 
 import argparse
 import json
@@ -10,8 +10,8 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 
-from agents_cli import AgentError, create, harnesses, home, launchd, registry, runs, schedule
-from agents_cli.manifest import Agent
+from tlon import AgentError, create, harnesses, home, launchd, registry, runs, schedule
+from tlon.manifest import Agent
 
 
 def _prompt(value: str) -> str:
@@ -37,7 +37,7 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str |
         found = discover() if discover else None
         runs.end(run_id, code, **({"session_id": found} if found else {}))
     if found or session_id:
-        print(f"{agent.name}: continue with `agents resume {run_id[:8]}`", file=sys.stderr)
+        print(f"{agent.name}: continue with `tlon resume {run_id[:8]}`", file=sys.stderr)
     return code
 
 
@@ -91,12 +91,12 @@ def cmd_new(args, extra) -> int:
     print(f"created {agent.name} in {agent.path} ({committed})")
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
-        if sys.platform == "darwin" or os.environ.get("AGENTS_LAUNCH_AGENTS_DIR"):
+        if sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
             cmd_schedule(argparse.Namespace(dry_run=False), [])
         else:
             print("jobs need launchd (macOS); skipped scheduling")
     hint = "it will ask what it's for" if not args.mission and not args.edit else "say hi"
-    print(f"\nnext: `agents chat {agent.name}`; {hint}")
+    print(f"\nnext: `tlon chat {agent.name}`; {hint}")
     return 0
 
 
@@ -127,7 +127,7 @@ def _table(rows: list[list[str]]) -> None:
 def cmd_ls(args, extra) -> int:
     agents = registry.load()
     if not agents:
-        print("no agents registered; use `agents add <folder>`")
+        print("no agents yet; create one with `tlon new <name>`")
         return 0
     rows = [["NAME", "HARNESS", "LAST COMMIT", "PATH"]]
     for name, path in sorted(agents.items()):
@@ -250,7 +250,7 @@ def cmd_schedule(args, extra) -> int:
 def cmd_jobs(args, extra) -> int:
     jobs = _all_jobs()
     if not jobs:
-        print("no jobs; add [jobs.<name>] to an agent.toml, then run `agents schedule`")
+        print("no jobs; add [jobs.<name>] to an agent.toml, then run `tlon schedule`")
         return 0
     history = runs.history()
     exe, now = launchd.executable(), datetime.now()
@@ -274,13 +274,13 @@ def cmd_jobs(args, extra) -> int:
         rows.append([agent.name, job, spec["schedule"], upcoming, last_run, exit_code, state])
     _table(rows)
     if any(row[-1] != "scheduled" for row in rows[1:]):
-        print("\nrun `agents schedule` to install or update jobs")
+        print("\nrun `tlon schedule` to install or update jobs")
     return 0
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="agents", description=__doc__,
+        prog="tlon", description=__doc__,
         epilog="Arguments after `--` go to the harness unchanged.")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -354,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         home.ensure()
         return args.func(args, extra)
     except AgentError as exc:
-        print(f"agents: {exc}", file=sys.stderr)
+        print(f"tlon: {exc}", file=sys.stderr)
         return 1
 
 

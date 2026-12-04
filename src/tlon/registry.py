@@ -5,7 +5,7 @@ import json
 import tomllib
 from pathlib import Path
 
-from agents_cli import AgentError, home, manifest, paths
+from tlon import AgentError, home, manifest, paths
 
 
 def _config() -> dict:
@@ -87,8 +87,8 @@ def get(name: str) -> manifest.Agent:
     agents = load()
     if name not in agents:
         known = ", ".join(sorted(agents)) or "none yet"
-        raise AgentError(f"unknown agent {name!r} ({known}); create one with `agents new` "
-                         "or register a folder with `agents add`")
+        raise AgentError(f"unknown agent {name!r} ({known}); create one with `tlon new` "
+                         "or register a folder with `tlon add`")
     agent = manifest.load(agents[name])
     if agent.name != name:
         raise AgentError(f"{agents[name]}/agent.toml is named {agent.name!r}, but its folder is "

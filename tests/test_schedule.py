@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from agents_cli import AgentError, cli, launchd, manifest, registry, runs, schedule
 from tests.test_cli import make_agent
+from tlon import AgentError, cli, launchd, manifest, registry, runs, schedule
 
 DREAM = '[jobs.dream]\nschedule = "daily 07:00"\nprompt = "Dream."\n'
 
@@ -58,9 +58,9 @@ def test_schedule_installs_updates_and_removes(tmp_path, isolated, capsys):
     assert "add: demo dream (daily 07:00)" in capsys.readouterr().out
     path = launchd.plist_path("demo", "dream")
     job = plistlib.loads(path.read_bytes())
-    assert job["Label"] == "com.alejandro.agents.demo.dream"
+    assert job["Label"] == "com.alejandro.tlon.demo.dream"
     assert job["ProgramArguments"] == [
-        "/opt/bin/agents", "run", "demo", "--job", "dream", "-p", "Dream."]
+        "/opt/bin/tlon", "run", "demo", "--job", "dream", "-p", "Dream."]
     assert job["StartCalendarInterval"] == {"Hour": 7, "Minute": 0}
     assert job["WorkingDirectory"] == str(folder.resolve())
     assert ("bootstrap", f"gui/{launchd.os.getuid()}", str(path)) in isolated
@@ -76,7 +76,7 @@ def test_schedule_installs_updates_and_removes(tmp_path, isolated, capsys):
 
     (folder / "agent.toml").write_text('name = "demo"\n')
     assert cli.main(["schedule", "--dry-run"]) == 0
-    assert "remove: com.alejandro.agents.demo.dream" in capsys.readouterr().out
+    assert "remove: com.alejandro.tlon.demo.dream" in capsys.readouterr().out
     assert path.exists()
     assert cli.main(["schedule"]) == 0
     assert not path.exists()

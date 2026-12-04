@@ -8,8 +8,8 @@ import json
 import subprocess
 from typing import Protocol
 
-from agents_cli import AgentError
-from agents_cli.manifest import Agent
+from tlon import AgentError
+from tlon.manifest import Agent
 
 NAMES = ("tau", "pi", "claude")
 

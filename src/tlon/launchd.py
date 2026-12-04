@@ -7,16 +7,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agents_cli import AgentError, paths, schedule
-from agents_cli.manifest import Agent
+from tlon import AgentError, paths, schedule
+from tlon.manifest import Agent
 
-PREFIX = "com.alejandro.agents."
+PREFIX = "com.alejandro.tlon."
 # Fields that decide what a job does; other fields (PATH, log paths) may differ harmlessly.
 DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval")
 
 
 def directory() -> Path:
-    return Path(os.environ.get("AGENTS_LAUNCH_AGENTS_DIR") or Path.home() / "Library/LaunchAgents")
+    return Path(os.environ.get("TLON_LAUNCH_AGENTS_DIR") or Path.home() / "Library/LaunchAgents")
 
 
 def label(agent: str, job: str) -> str:
@@ -46,9 +46,9 @@ def durable_path() -> str:
 
 
 def executable() -> str:
-    exe = shutil.which("agents")
+    exe = shutil.which("tlon")
     if not exe:
-        raise AgentError("`agents` isn't on PATH; install it with `uv tool install`")
+        raise AgentError("`tlon` isn't on PATH; install it with `uv tool install`")
     return exe
 
 
@@ -101,5 +101,5 @@ def unload(path: Path) -> None:
 
 
 def require_macos() -> None:
-    if sys.platform != "darwin" and not os.environ.get("AGENTS_LAUNCH_AGENTS_DIR"):
+    if sys.platform != "darwin" and not os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
         raise AgentError("scheduling uses launchd, so it only works on macOS for now")

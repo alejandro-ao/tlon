@@ -1,11 +1,11 @@
-"""Where everything lives: one home folder, `~/.custom-agents` unless AGENTS_HOME is set."""
+"""Where everything lives: one home folder, `~/.tlon` unless TLON_HOME is set."""
 
 import os
 from pathlib import Path
 
 
 def home() -> Path:
-    return Path(os.environ.get("AGENTS_HOME") or Path.home() / ".custom-agents").expanduser()
+    return Path(os.environ.get("TLON_HOME") or Path.home() / ".tlon").expanduser()
 
 
 def agents_dir() -> Path:

@@ -12,31 +12,31 @@ This guide takes you from nothing to a working agent that you can chat with, giv
 ## 1. Install the CLI
 
 ```bash
-git clone git@github.com:alejandro-ao/agents.git ~/repos/alejandro-ao/agents
-uv tool install --editable ~/repos/alejandro-ao/agents
-agents --help
+git clone git@github.com:alejandro-ao/tlon.git ~/repos/alejandro-ao/tlon
+uv tool install --editable ~/repos/alejandro-ao/tlon
+tlon --help
 ```
 
 `--editable` means the installed command always runs the code in that folder, so a `git pull` is all it takes to update.
 
 !!! tip "Command not found?"
-    uv puts tools in `~/.local/bin`. If `agents` isn't found, run `uv tool update-shell` and open a new terminal.
+    uv puts tools in `~/.local/bin`. If `tlon` isn't found, run `uv tool update-shell` and open a new terminal.
 
 ## 2. Create an agent
 
 ```bash
-agents new reading-buddy
+tlon new reading-buddy
 ```
 
 ```console
-agents: created your agents home at /Users/you/.custom-agents
-created reading-buddy in /Users/you/.custom-agents/agents/reading-buddy (committed to /Users/you/.custom-agents)
+tlon: created your tlon home at /Users/you/.tlon
+created reading-buddy in /Users/you/.tlon/agents/reading-buddy (committed to /Users/you/.tlon)
 add: reading-buddy dream (daily 07:00)
 
-next: `agents chat reading-buddy`; it will ask what it's for
+next: `tlon chat reading-buddy`; it will ask what it's for
 ```
 
-The first command also creates your **agents home**, `~/.custom-agents`: one git repository that holds all your agents, your shared `USER.md`, shared skills and a `config.toml`. See [the agents home](concepts.md#the-agents-home).
+The first command also creates your **tlon home**, `~/.tlon`: one git repository that holds all your agents, your shared `USER.md`, shared skills and a `config.toml`. See [the tlon home](concepts.md#the-tlon-home).
 
 The new folder already has everything an agent needs:
 
@@ -49,30 +49,30 @@ The new folder already has everything an agent needs:
 | `.agents/skills/dreaming` | The skill for its daily clean-up, "dreaming". |
 | `agent.toml` | Harness, model, files to load, and a daily `dream` job. |
 
-Already know what it's for? Pass `--mission "Keep my reading list in READING.md…"`, or `--edit` to write `MISSION.md` in your editor. To keep an agent somewhere else, use `--path ~/repos/reading-buddy`. Don't want a daily dream? Add `--no-dream`. Every option is in the [command reference](reference/cli.md#agents-new-name).
+Already know what it's for? Pass `--mission "Keep my reading list in READING.md…"`, or `--edit` to write `MISSION.md` in your editor. To keep an agent somewhere else, use `--path ~/repos/reading-buddy`. Don't want a daily dream? Add `--no-dream`. Every option is in the [command reference](reference/cli.md#tlon-new-name).
 
 ## 3. Let it interview you
 
 ```bash
-agents chat reading-buddy
+tlon chat reading-buddy
 ```
 
 Say hi. Since `MISSION.md` is still empty, the agent asks what it's for and a little about you, then writes its mission (and your `USER.md`, if that's empty too) and commits.
 
 ## 4. Chat with it
 
-`agents chat` opens Tau's normal interactive screen, already inside the agent's folder and with `MISSION.md`, `USER.md` and `MEMORY.md` loaded. Give it a link, ask for a suggestion, then quit Tau as usual. On exit, the CLI tells you how to continue:
+`tlon chat` opens Tau's normal interactive screen, already inside the agent's folder and with `MISSION.md`, `USER.md` and `MEMORY.md` loaded. Give it a link, ask for a suggestion, then quit Tau as usual. On exit, the CLI tells you how to continue:
 
 ```console
-reading-buddy: continue with `agents resume 1f3c9a2b`
+reading-buddy: continue with `tlon resume 1f3c9a2b`
 ```
 
 ## 5. Give it a task without opening Tau
 
-`agents run` sends one task, waits, and prints the agent's final answer. It's handy for quick questions and for scripts.
+`tlon run` sends one task, waits, and prints the agent's final answer. It's handy for quick questions and for scripts.
 
 ```bash
-agents run reading-buddy -p "What are the two shortest items on my list?"
+tlon run reading-buddy -p "What are the two shortest items on my list?"
 ```
 
 The full transcript of the run is saved, and its path is shown when the run starts.
@@ -82,7 +82,7 @@ The full transcript of the run is saved, and its path is shown when the run star
 Every chat and run is recorded:
 
 ```bash
-agents runs reading-buddy
+tlon runs reading-buddy
 ```
 
 ```console
@@ -94,13 +94,13 @@ RUN       AGENT          KIND  HARNESS  STARTED           EXIT
 Continue any of them, with the full conversation history:
 
 ```bash
-agents resume 7d0e4b11                      # reopen it in Tau
-agents resume last -p "Now the longest one"  # or follow up without opening Tau
+tlon resume 7d0e4b11                      # reopen it in Tau
+tlon resume last -p "Now the longest one"  # or follow up without opening Tau
 ```
 
 ## 7. Put it on a schedule
 
-Your agent already dreams every day; `agents new` scheduled it. Add your own **job** to `agent.toml`: a schedule and a prompt.
+Your agent already dreams every day; `tlon new` scheduled it. Add your own **job** to `agent.toml`: a schedule and a prompt.
 
 ```toml
 [jobs.morning]
@@ -111,8 +111,8 @@ prompt = "Pick one item from READING.md for today and say why, in two sentences.
 Then tell macOS about it and check:
 
 ```bash
-agents schedule
-agents jobs
+tlon schedule
+tlon jobs
 ```
 
 ```console
@@ -121,10 +121,10 @@ reading-buddy  dream    daily 07:00     Sat 05 Dec 07:00  -         -     schedu
 reading-buddy  morning  weekdays 08:30  Mon 07 Dec 08:30  -         -     scheduled
 ```
 
-The job now runs at 08:30 on weekdays, even with no terminal open. Each job run is a normal run, so `agents runs` and `agents resume` work on it too. To try it right away instead of waiting:
+The job now runs at 08:30 on weekdays, even with no terminal open. Each job run is a normal run, so `tlon runs` and `tlon resume` work on it too. To try it right away instead of waiting:
 
 ```bash
-launchctl kickstart gui/$(id -u)/com.alejandro.agents.reading-buddy.morning
+launchctl kickstart gui/$(id -u)/com.alejandro.tlon.reading-buddy.morning
 ```
 
 Read more in [Scheduled jobs](guides/jobs.md).
@@ -132,14 +132,14 @@ Read more in [Scheduled jobs](guides/jobs.md).
 ## 8. Clean up (optional)
 
 ```bash
-rm -rf ~/.custom-agents/agents/reading-buddy   # delete the agent
-agents schedule                               # removes its scheduled jobs
+rm -rf ~/.tlon/agents/reading-buddy   # delete the agent
+tlon schedule                               # removes its scheduled jobs
 ```
 
-Then commit the deletion in `~/.custom-agents`. For an agent made with `--path`, `agents remove reading-buddy` forgets it and leaves the folder alone.
+Then commit the deletion in `~/.tlon`. For an agent made with `--path`, `tlon remove reading-buddy` forgets it and leaves the folder alone.
 
 ## Next steps
 
 - Learn the [concepts](concepts.md) behind agents, runs and jobs.
 - Keep the [everyday recipes](guides/everyday.md) handy.
-- Already have an agent folder? Register it with `agents add <folder>`.
+- Already have an agent folder? Register it with `tlon add <folder>`.

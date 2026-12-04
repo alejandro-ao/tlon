@@ -28,14 +28,14 @@ Only `agent.toml` is required by the CLI. The Markdown files are a convention th
 
 Agents are meant to **edit their own files** and commit every change. Git is both the backup and the undo button: `git log` shows what an agent learned and when, and `git revert` takes it back.
 
-`agents new` creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
+`tlon new` creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
 
-## The agents home
+## The tlon home
 
-The **agents home** is the folder where your agents live: `~/.custom-agents` by default, or wherever `AGENTS_HOME` points. The CLI creates it the first time it runs.
+The **tlon home** is the folder where your agents live: `~/.tlon` by default, or wherever `TLON_HOME` points. The CLI creates it the first time it runs.
 
 ```text
-~/.custom-agents/
+~/.tlon/
 ├── config.toml          ← default harness and model; agents kept elsewhere
 ├── USER.md              ← about you, shared by every agent
 ├── shared/skills/       ← skills every agent can use, e.g. dreaming
@@ -50,7 +50,7 @@ The whole home is **one git repository**. Each agent commits only its own folder
 
 Daily dreams are **staggered** (07:00, 07:15, 07:30, …) so two agents never commit to the shared repository at the same moment.
 
-**Agents can also live elsewhere.** `agents new --path <folder>` creates one in its own git repository, and `agents add <folder>` registers an existing one. Both are listed in `config.toml`. Since a symlink can't point into another repository and stay meaningful in git, such an agent gets its own **copy** of the dreaming skill; it won't see later changes to the shared one. Its `USER.md` still links to the shared file.
+**Agents can also live elsewhere.** `tlon new --path <folder>` creates one in its own git repository, and `tlon add <folder>` registers an existing one. Both are listed in `config.toml`. Since a symlink can't point into another repository and stay meaningful in git, such an agent gets its own **copy** of the dreaming skill; it won't see later changes to the shared one. Its `USER.md` still links to the shared file.
 
 ## `agent.toml`
 
@@ -73,19 +73,19 @@ The CLI checks it every time it's used and stops with a clear message if somethi
 
 ## Harness
 
-The **harness** is the coding agent that actually reads files, runs commands and talks to the model: Tau today, then pi and Claude Code. `agents` doesn't replace it. It just launches it with the right working folder, model and context files.
+The **harness** is the coding agent that actually reads files, runs commands and talks to the model: Tau today, then pi and Claude Code. `tlon` doesn't replace it. It just launches it with the right working folder, model and context files.
 
 To see exactly what the CLI would launch, add `--dry-run`:
 
 ```console
-$ agents chat content-bot --dry-run
+$ tlon chat content-bot --dry-run
 tau --cwd /Users/you/repos/content-bot --provider openai-codex --model gpt-6.2-sol --append-system-prompt …/MISSION.md …
 ```
 
 Anything after `--` is passed to the harness unchanged, so no harness feature is out of reach:
 
 ```bash
-agents chat content-bot -- -t high     # Tau's thinking level
+tlon chat content-bot -- -t high     # Tau's thinking level
 ```
 
 ## Run and session
@@ -94,16 +94,16 @@ A **run** is one launch of an agent:
 
 | Kind | Started by | Interface |
 | --- | --- | --- |
-| `chat` | `agents chat` | The harness's interactive screen |
-| `run` | `agents run -p` | Headless; prints the final answer |
-| `resume` | `agents resume` | Either, continuing an earlier conversation |
+| `chat` | `tlon chat` | The harness's interactive screen |
+| `run` | `tlon run -p` | Headless; prints the final answer |
+| `resume` | `tlon resume` | Either, continuing an earlier conversation |
 | a job name | launchd, at the scheduled time | Headless |
 
-Every run gets a **run id** and is added to the run history (`agents runs`). Each run also remembers its harness **session**, which is the conversation itself. That's what makes this work:
+Every run gets a **run id** and is added to the run history (`tlon runs`). Each run also remembers its harness **session**, which is the conversation itself. That's what makes this work:
 
 ```bash
-agents resume 7d0e4b11     # reopen that conversation in the harness
-agents resume last -p "…"  # or add a message to it headless
+tlon resume 7d0e4b11     # reopen that conversation in the harness
+tlon resume last -p "…"  # or add a message to it headless
 ```
 
 A session belongs to the harness that started it, so resuming always uses the same harness.
@@ -112,16 +112,16 @@ Headless runs save the harness's complete output (every message and tool call) a
 
 ## Job
 
-A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `agents new` starts with one: a daily `dream`. `agents schedule` turns jobs into launchd entries. At the scheduled time, macOS runs `agents run <agent> --job <job> -p "<prompt>"`, which is an ordinary headless run. It shows up in `agents runs`, and you can resume it.
+A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `tlon new` starts with one: a daily `dream`. `tlon schedule` turns jobs into launchd entries. At the scheduled time, macOS runs `tlon run <agent> --job <job> -p "<prompt>"`, which is an ordinary headless run. It shows up in `tlon runs`, and you can resume it.
 
-The jobs in the manifests are the only definition. Change a schedule, run `agents schedule`, and launchd is updated. `agents jobs` warns when the two are out of sync.
+The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and launchd is updated. `tlon jobs` warns when the two are out of sync.
 
 ## Dreaming
 
-**Dreaming** is a job pattern, not a CLI feature. Once a day an agent reviews its own identity files. It removes duplicate rules, rewrites lessons concisely, prunes stale entries and learns from recent results, then makes one commit named `DREAM(<agent>): <summary>`. Because agents edit their own instructions with no approval step, a daily cleanup keeps their context small and consistent. A future [eval step](https://github.com/alejandro-ao/agents/issues/2) will catch it if a dream makes an agent worse.
+**Dreaming** is a job pattern, not a CLI feature. Once a day an agent reviews its own identity files. It removes duplicate rules, rewrites lessons concisely, prunes stale entries and learns from recent results, then makes one commit named `DREAM(<agent>): <summary>`. Because agents edit their own instructions with no approval step, a daily cleanup keeps their context small and consistent. A future [eval step](https://github.com/alejandro-ao/tlon/issues/2) will catch it if a dream makes an agent worse.
 
 ## What the CLI deliberately doesn't do
 
 - **No memory backend.** Memory is files in git: easy to read, diff and revert.
-- **No agent-to-agent messaging.** That belongs in a layer above, such as the planned [Slack gateway](https://github.com/alejandro-ao/agents/issues/3), where agents share a thread.
+- **No agent-to-agent messaging.** That belongs in a layer above, such as the planned [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3), where agents share a thread.
 - **No hidden harness features.** It builds a command line; it doesn't wrap or reimplement the harness.

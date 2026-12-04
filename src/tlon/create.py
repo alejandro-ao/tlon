@@ -1,4 +1,4 @@
-"""`agents new`: create an agent's folder from the templates."""
+"""`tlon new`: create an agent's folder from the templates."""
 
 import json
 import shlex
@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from agents_cli import AgentError, home, manifest, paths, registry, schedule
+from tlon import AgentError, home, manifest, paths, registry, schedule
 
 CONTEXT = ["MISSION.md", "USER.md", "MEMORY.md"]
 DREAM_START, DREAM_STEP = 7 * 60, 15

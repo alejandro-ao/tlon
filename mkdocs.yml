@@ -1,9 +1,9 @@
 # Built with Zensical (https://zensical.org), which reads this mkdocs.yml as-is.
-site_name: agents
+site_name: tlon
 site_description: Run your own team of AI agents from the terminal.
-site_url: https://alejandro-ao.github.io/agents/
-repo_url: https://github.com/alejandro-ao/agents
-repo_name: alejandro-ao/agents
+site_url: https://alejandro-ao.github.io/tlon/
+repo_url: https://github.com/alejandro-ao/tlon
+repo_name: alejandro-ao/tlon
 edit_uri: edit/main/docs/
 
 theme:

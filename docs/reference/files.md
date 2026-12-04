@@ -1,6 +1,6 @@
 # Where files live
 
-Everything lives in the agents home, `~/.custom-agents`. Set `AGENTS_HOME` to use another folder.
+Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another folder.
 
 | Path | What | In git? |
 | --- | --- | --- |
@@ -10,18 +10,16 @@ Everything lives in the agents home, `~/.custom-agents`. Set `AGENTS_HOME` to us
 | `agents/<name>/` | One agent each; found automatically | Yes |
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
-| `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `agents` command when launchd runs a job | No |
-| `~/Library/LaunchAgents/com.alejandro.agents.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `agents schedule` manage them |
+| `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when launchd runs a job | No |
+| `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `tlon schedule` manage them |
 
-`config.toml` is yours to edit. `agents add` and `agents remove` only rewrite its `[agents]` table, and commit the file.
-
-Older versions kept these files in `~/.config/agents` and `~/.local/state/agents`. The CLI moves them into the home the first time it runs, merges the run history, and removes the old folders only if nothing else is left in them.
+`config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file.
 
 Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`). The run history only keeps their ids.
 
 ## A run record
 
-`agents runs --json` prints one merged object per run:
+`tlon runs --json` prints one merged object per run:
 
 ```json
 {
@@ -31,7 +29,7 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
   "session_id": "7d0e4b11-…",
   "mode": "run",
   "job": "dream",
-  "log": "/Users/you/.custom-agents/logs/content-bot/7d0e4b11-….jsonl",
+  "log": "/Users/you/.tlon/logs/content-bot/7d0e4b11-….jsonl",
   "started_at": "2026-12-05T06:00:02+00:00",
   "ended_at": "2026-12-05T06:03:41+00:00",
   "exit_code": 0

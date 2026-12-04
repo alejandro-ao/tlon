@@ -1,12 +1,11 @@
-import json
 import plistlib
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from agents_cli import AgentError, cli, create, home, launchd, paths, registry, runs
 from tests.test_cli import make_agent
+from tlon import AgentError, cli, create, home, launchd, paths, registry
 
 
 def git_log(cwd: Path, *args: str) -> list[str]:
@@ -20,10 +19,10 @@ def test_home_is_created_as_a_git_repo():
     for item in ("config.toml", "USER.md", ".gitignore", "shared/skills/dreaming/SKILL.md",
                  "agents"):
         assert (root / item).exists(), item
-    assert git_log(root) == ["Create agents home"]
+    assert git_log(root) == ["Create tlon home"]
     assert registry.defaults()["harness"] == "tau"
     home.ensure()  # idempotent
-    assert git_log(root) == ["Create agents home"]
+    assert git_log(root) == ["Create tlon home"]
 
 
 def test_new_agent_in_home(capsys, isolated):
@@ -40,7 +39,7 @@ def test_new_agent_in_home(capsys, isolated):
     assert "reading-buddy" not in registry.external()
 
     # Templates: onboarding placeholder, git rules for the shared repo, shared links.
-    assert "agents:placeholder" in (folder / "MISSION.md").read_text()
+    assert "tlon:placeholder" in (folder / "MISSION.md").read_text()
     agents_md = (folder / "AGENTS.md").read_text()
     assert "reading-buddy: " in agents_md and "shared agents repository" in agents_md
     assert "{{" not in agents_md
@@ -60,7 +59,7 @@ def test_new_agent_in_home(capsys, isolated):
 def test_new_with_mission_and_no_dream():
     agent, _ = create.create("writer", mission="Draft my newsletter every Friday.", dream=False)
     mission = (agent.path / "MISSION.md").read_text()
-    assert "agents:placeholder" not in mission
+    assert "tlon:placeholder" not in mission
     assert "Draft my newsletter every Friday." in mission
     assert agent.jobs == {}
 
@@ -106,7 +105,7 @@ def test_external_registry_keeps_hand_edits(tmp_path):
         '# tau = "openai-codex/gpt-6.2-sol"', 'tau = "openai-codex/gpt-test"'))
     registry.add(make_agent(tmp_path / "a"))
     text = config.read_text()
-    assert 'tau = "openai-codex/gpt-test"' in text and "# Settings for the agents CLI" in text
+    assert 'tau = "openai-codex/gpt-test"' in text and "# Settings for tlon" in text
     assert registry.external()["demo"] == (tmp_path / "a").resolve()
     # New agents pick up the default model.
     agent, _ = create.create("modeled", dream=False)
@@ -114,49 +113,6 @@ def test_external_registry_keeps_hand_edits(tmp_path):
     registry.remove("demo")
     assert "demo" not in config.read_text()
     assert {"config: add demo", "config: remove demo"} <= set(git_log(paths.home()))
-
-
-def test_migrates_old_xdg_files(tmp_path, monkeypatch):
-    old_config = tmp_path / "xdg-config" / "agents"
-    old_state = tmp_path / "xdg-state" / "agents"
-    old_config.mkdir(parents=True)
-    (old_state / "logs" / "demo").mkdir(parents=True)
-    folder = make_agent(tmp_path / "a").resolve()
-    (old_config / "registry.toml").write_text(f'[agents]\ndemo = "{folder}"\n')
-    old_log = old_state / "logs" / "demo" / "r1.jsonl"
-    old_log.write_text("{}\n")
-    (old_state / "runs.jsonl").write_text(json.dumps(
-        {"event": "start", "run_id": "r1", "agent": "demo",
-         "started_at": "2026-12-04T10:00:00+00:00", "log": str(old_log)}) + "\n")
-
-    home.ensure()
-
-    assert registry.get("demo").path == folder
-    run = runs.find("r1")
-    assert run["log"] == str(paths.logs_dir() / "demo" / "r1.jsonl")
-    assert Path(run["log"]).read_text() == "{}\n"
-    assert not old_config.exists() and not old_state.exists()
-
-
-def test_migration_merges_runs_and_keeps_unknown_files(tmp_path):
-    old_config = tmp_path / "xdg-config" / "agents"
-    old_state = tmp_path / "xdg-state" / "agents"
-    (old_config / "skills" / "find-skills").mkdir(parents=True)
-    (old_config / "skills" / "linked").symlink_to(tmp_path)
-    (old_config / "registry.toml").write_text("[agents]\n")
-    old_state.mkdir(parents=True)
-    runs.start("new1", agent="demo", harness="tau", session_id="new1", mode="run")
-    (old_state / "runs.jsonl").write_text(json.dumps(
-        {"event": "start", "run_id": "old1", "agent": "demo",
-         "started_at": "2026-12-03T10:00:00+00:00"}) + "\n")
-
-    home.ensure()
-
-    assert {r["run_id"] for r in runs.history()} == {"new1", "old1"}
-    assert (old_config / "skills" / "linked").is_symlink()  # not ours, so it stays
-    assert not (old_config / "registry.toml").exists() and not old_state.exists()
-    home.ensure()  # nothing left to merge
-    assert len(runs.history()) == 2
 
 
 def test_job_logs_live_in_home(tmp_path):

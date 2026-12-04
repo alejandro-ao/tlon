@@ -1,16 +1,16 @@
 # Command reference
 
 ```text
-agents <command> [options] [-- harness arguments]
+tlon <command> [options] [-- harness arguments]
 ```
 
-Every command accepts `--help`. On `chat`, `run` and `resume`, anything after `--` is passed to the harness unchanged. Errors print one line starting with `agents:`, and the command exits with `1`. `run` and `resume` exit with the harness's own exit code.
+Every command accepts `--help`. On `chat`, `run` and `resume`, anything after `--` is passed to the harness unchanged. Errors print one line starting with `tlon:`, and the command exits with `1`. `run` and `resume` exit with the harness's own exit code.
 
 ## Agents
 
-### `agents new <name>`
+### `tlon new <name>`
 
-Create an agent from the template in `~/.custom-agents/agents/<name>`, commit it to the home repository, and schedule its daily dream (macOS). Names use lowercase letters, digits and hyphens.
+Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the home repository, and schedule its daily dream (macOS). Names use lowercase letters, digits and hyphens.
 
 | Option | |
 | --- | --- |
@@ -22,21 +22,21 @@ Create an agent from the template in `~/.custom-agents/agents/<name>`, commit it
 
 The dream time is the first free 15-minute slot from 07:00, so agents don't dream at the same moment.
 
-### `agents add <folder>`
+### `tlon add <folder>`
 
-Register an agent whose folder is outside the agents home. The folder must contain a valid `agent.toml`, and its `name` must not already be taken. Registering the same folder again is harmless. Agents inside `~/.custom-agents/agents/` are found automatically and need no registering.
+Register an agent whose folder is outside the tlon home. The folder must contain a valid `agent.toml`, and its `name` must not already be taken. Registering the same folder again is harmless. Agents inside `~/.tlon/agents/` are found automatically and need no registering.
 
-### `agents remove <name>`
+### `tlon remove <name>`
 
-Forget an agent added with `add` or `new --path`. Its folder and files are untouched. Run `agents schedule` afterwards to remove its jobs. For an agent inside the home, delete its folder instead.
+Forget an agent added with `add` or `new --path`. Its folder and files are untouched. Run `tlon schedule` afterwards to remove its jobs. For an agent inside the home, delete its folder instead.
 
-### `agents ls`
+### `tlon ls`
 
 List all agents (in the home and registered) with their harness, last git commit and folder. An agent whose manifest has a problem is shown as `invalid`, with the reason.
 
 ## Conversations
 
-### `agents chat <name>`
+### `tlon chat <name>`
 
 Open the harness's interactive interface for the agent, in its folder and with its context files loaded. When you quit, the CLI records the session and prints the command to continue it.
 
@@ -45,7 +45,7 @@ Open the harness's interactive interface for the agent, in its folder and with i
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
 
-### `agents run <name> -p <task>`
+### `tlon run <name> -p <task>`
 
 Run one task headless, then print the agent's final answer. The run is recorded and its full transcript is saved as a log.
 
@@ -57,7 +57,7 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
 
-### `agents resume <run>`
+### `tlon resume <run>`
 
 Continue an earlier run's conversation, using the harness that started it. `<run>` is a run id, a unique prefix of one, or `last`.
 
@@ -68,7 +68,7 @@ Continue an earlier run's conversation, using the harness that started it. `<run
 | `--json` | With `-p`: print the result as JSON. |
 | `--dry-run` | Print the harness command and stop. |
 
-### `agents runs [name]`
+### `tlon runs [name]`
 
 List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished).
 
@@ -79,11 +79,11 @@ List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the 
 
 ## Jobs
 
-### `agents jobs`
+### `tlon jobs`
 
 List every agent's jobs: schedule, next run, last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
 
-### `agents schedule`
+### `tlon schedule`
 
 Make launchd match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. macOS only.
 

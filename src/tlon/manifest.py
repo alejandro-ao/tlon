@@ -5,7 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agents_cli import AgentError, schedule
+from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs"}
@@ -37,7 +37,7 @@ def _resolve(root: Path, value: str) -> Path:
 
 
 def load(directory: str | Path) -> Agent:
-    from agents_cli.harnesses import NAMES
+    from tlon.harnesses import NAMES
 
     root = Path(directory).expanduser().resolve()
     file = root / "agent.toml"

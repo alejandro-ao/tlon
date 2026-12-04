@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agents_cli import AgentError, cli, harnesses, manifest, registry, runs
+from tlon import AgentError, cli, harnesses, manifest, registry, runs
 
 TAU_EVENTS = [
     {"type": "agent_start"},
@@ -178,4 +178,4 @@ def test_dry_run_and_passthrough(tmp_path, capsys):
 
 def test_errors_are_one_line(tmp_path, capsys):
     assert cli.main(["run", "ghost", "-p", "x"]) == 1
-    assert capsys.readouterr().err.startswith("agents: unknown agent 'ghost'")
+    assert capsys.readouterr().err.startswith("tlon: unknown agent 'ghost'")

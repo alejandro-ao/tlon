@@ -1,19 +1,21 @@
-# agents
+# tlon
 
 **Run your own team of AI agents from the terminal.** Chat with them, hand them tasks, pick up old conversations, and put them on a schedule.
 
+*Named after Tlön, the world that a secret society of specialists writes into existence one encyclopedia volume at a time, in Borges's "Tlön, Uqbar, Orbis Tertius".*
+
 ```console
-$ agents chat content-bot                       # talk to an agent
-$ agents run content-bot -p "suggest 3 posts"   # give it a task and get the answer
-$ agents resume last -p "make the second one shorter"
-$ agents jobs                                   # see what runs on a schedule
+$ tlon chat content-bot                       # talk to an agent
+$ tlon run content-bot -p "suggest 3 posts"   # give it a task and get the answer
+$ tlon resume last -p "make the second one shorter"
+$ tlon jobs                                   # see what runs on a schedule
 ```
 
 ## The idea in one minute
 
 A coding agent such as Tau, pi or Claude Code can do almost anything you describe, but it starts every session with a blank slate. You end up repeating who you are, what the project is and how you like things done.
 
-`agents` fixes that by giving each agent **its own folder**, inside one shared agents home:
+`tlon` fixes that by giving each agent **its own folder**, inside one shared tlon home:
 
 - **Its identity lives in plain files.** `MISSION.md` says what the agent is for, `MEMORY.md` holds what it has learned, and `USER.md` describes you. The harness loads them at every start.
 - **Everything is in git.** The agent can update its own memory, and every change is a commit you can read or undo.
@@ -23,7 +25,7 @@ The CLI does the rest: it launches the harness with the right files, records eve
 
 ```mermaid
 flowchart LR
-    you([You]) -- "agents chat / run / resume" --> cli[agents CLI]
+    you([You]) -- "tlon chat / run / resume" --> cli[agents CLI]
     clock([launchd clock]) -- "at the scheduled time" --> cli
     cli -- "reads" --> toml[agent.toml]
     cli -- "launches with the agent's files" --> harness[Harness: Tau]
