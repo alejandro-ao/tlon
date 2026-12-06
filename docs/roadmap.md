@@ -13,7 +13,7 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 
 ## Next
 
-- **tlon-app**: an Electron app (React, TypeScript) in its own repository that talks only to the API. First the dashboard and threads, then actions (run a job now, resume, pause), then chat.
+- [**tlon-app**](https://github.com/alejandro-ao/tlon-app): an Electron app (React, TypeScript) that talks only to the API. The dashboard and conversations work; next come actions (run a job now, resume, pause), then chat.
 - **Chat over RPC**: `tlon serve` keeps a harness running in its RPC mode and streams the conversation to the app. Tau first, then pi and Claude Code.
 
 ## Later
