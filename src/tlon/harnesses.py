@@ -40,6 +40,11 @@ class Harness(Protocol):
         left out. A zero cost (e.g. a subscription) is left out too, so it never reads as free."""
         ...
 
+    def transcript(self, output: str) -> list[dict]:
+        """A run's steps for people to read: `{"kind": "user" | "text" | "thinking" | "tool" |
+        "result", "text": ..., "name": tool name for tool and result}`, long text cut."""
+        ...
+
 
 def _events(output: str):
     for line in output.splitlines():
@@ -66,6 +71,70 @@ def pi_usage(output: str) -> dict:
         tokens += usage.get("totalTokens") or 0
         cost += (usage.get("cost") or {}).get("total") or 0.0
     return _usage(model, tokens, cost)
+
+
+STEP_LIMIT = 4000
+
+
+def _step(kind: str, text, name: str | None = None) -> dict | None:
+    if not isinstance(text, str):
+        text = json.dumps(text, indent=2, ensure_ascii=False)
+    if not text.strip():
+        return None
+    if len(text) > STEP_LIMIT:
+        text = text[:STEP_LIMIT] + f"\n… ({len(text) - STEP_LIMIT} more characters in the log)"
+    step = {"kind": kind, "text": text}
+    if name:
+        step["name"] = name
+    return step
+
+
+def _text(content) -> str:
+    """Plain text of a message's content: a string, or a list of text parts."""
+    if isinstance(content, str):
+        return content
+    return "".join(p.get("text", "") for p in content or []
+                   if isinstance(p, dict) and p.get("type") == "text")
+
+
+def _assistant_steps(parts, tool_type: str, args_key: str) -> list[dict | None]:
+    """Steps of one assistant message; adjacent text parts are one step."""
+    steps: list[dict | None] = []
+    text: list[str] = []
+
+    def flush():
+        if text:
+            steps.append(_step("text", "".join(text)))
+            text.clear()
+
+    for part in parts or []:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind == "text":
+            text.append(part.get("text", ""))
+            continue
+        flush()
+        if kind == "thinking":
+            steps.append(_step("thinking", part.get("thinking", "")))
+        elif kind == tool_type:
+            steps.append(_step("tool", part.get(args_key, {}), part.get("name")))
+    flush()
+    return steps
+
+
+def pi_transcript(output: str) -> list[dict]:
+    steps = []
+    for event in _events(output):
+        message = event.get("message")
+        if event.get("type") != "message_end" or not isinstance(message, dict):
+            continue
+        role, content = message.get("role"), message.get("content")
+        if role == "user":
+            steps.append(_step("user", _text(content)))
+        elif role == "toolResult":
+            steps.append(_step("result", _text(content), message.get("toolName")))
+        elif role == "assistant":
+            steps += _assistant_steps(content, "toolCall", "arguments")
+    return [s for s in steps if s]
 
 
 def _usage(model: str | None, tokens: int, cost: float) -> dict:
@@ -149,6 +218,9 @@ class Tau:
     def usage(self, output: str) -> dict:
         return pi_usage(output)
 
+    def transcript(self, output: str) -> list[dict]:
+        return pi_transcript(output)
+
 
 class Pi:
     """pi (pi.dev): Tau's flags and event stream, but `--session-id` works interactively too,
@@ -191,6 +263,9 @@ class Pi:
 
     def usage(self, output: str) -> dict:
         return pi_usage(output)
+
+    def transcript(self, output: str) -> list[dict]:
+        return pi_transcript(output)
 
 
 class Claude:
@@ -297,6 +372,27 @@ class Claude:
                     "output_tokens"))
                 cost = event.get("total_cost_usd") or 0.0
         return _usage(model, tokens, cost)
+
+    def transcript(self, output: str) -> list[dict]:
+        steps, names = [], {}
+        for event in _events(output):
+            message = event.get("message")
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if event.get("type") == "user" and isinstance(content, str):
+                steps.append(_step("user", content))
+            elif event.get("type") == "user":
+                for part in content or []:
+                    if isinstance(part, dict) and part.get("type") == "tool_result":
+                        steps.append(_step("result", _text(part.get("content")),
+                                           names.get(part.get("tool_use_id"))))
+            elif event.get("type") == "assistant":
+                for part in content or []:
+                    if isinstance(part, dict) and part.get("type") == "tool_use":
+                        names[part.get("id")] = part.get("name")
+                steps += _assistant_steps(content, "tool_use", "input")
+        return [s for s in steps if s]
 
 
 ADAPTERS: dict[str, Harness] = {"tau": Tau(), "pi": Pi(), "claude": Claude()}

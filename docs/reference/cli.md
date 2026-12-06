@@ -64,6 +64,17 @@ Cost is shown only when the harness reports a price (Claude Code does; subscript
 | --- | --- |
 | `--json` | Print everything as JSON: the data a dashboard reads. |
 
+### `tlon ui`
+
+Open a read-only dashboard in the browser, served on `http://127.0.0.1:7777/` until you press Ctrl-C. It shows what `tlon status` does, plus each agent's full run history, every run's prompt, final reply and transcript (tool calls and their results), and its context files and skills. Pages refresh on their own; a running run every 5 seconds.
+
+It only answers on localhost and changes nothing. Chats have no transcript there, because tlon doesn't log interactive sessions (the harness keeps them).
+
+| Option | |
+| --- | --- |
+| `--port N` | Use another port. |
+| `--no-open` | Don't open the browser. |
+
 ## Conversations
 
 ### `tlon chat <name>`

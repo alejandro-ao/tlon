@@ -74,7 +74,14 @@ def read(path: Path) -> dict | None:
 
 
 def same_job(existing: dict | None, wanted: dict) -> bool:
-    return existing is not None and all(existing.get(k) == wanted.get(k) for k in DEFINING)
+    """True if the installed job does what the manifest says. Which `tlon` it runs doesn't
+    matter (an installed one or a dev checkout's), as long as that file still exists."""
+    if existing is None:
+        return False
+    args, want = existing.get("ProgramArguments") or [], wanted.get("ProgramArguments") or []
+    if not args or not Path(args[0]).exists() or args[1:] != want[1:]:
+        return False
+    return all(existing.get(k) == wanted.get(k) for k in DEFINING if k != "ProgramArguments")
 
 
 def installed() -> list[Path]:

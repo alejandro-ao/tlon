@@ -13,7 +13,10 @@ def isolated(tmp_path, monkeypatch):
                        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
                        "GIT_CONFIG_GLOBAL": "/dev/null"}.items():
         monkeypatch.setenv(var, value)
-    monkeypatch.setattr(launchd, "executable", lambda: "/opt/bin/tlon")
+    exe = tmp_path / "installed" / "tlon"  # an installed `tlon`: jobs point at it, so it must exist
+    exe.parent.mkdir()
+    exe.touch()
+    monkeypatch.setattr(launchd, "executable", lambda: str(exe))
     calls: list[tuple[str, ...]] = []
 
     def fake_launchctl(*args):

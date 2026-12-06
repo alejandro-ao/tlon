@@ -33,10 +33,11 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
   "started_at": "2026-12-05T06:00:02+00:00",
   "ended_at": "2026-12-05T06:03:41+00:00",
   "exit_code": 0,
+  "prompt": "Dream: follow the dreaming skill…",
   "usage": {"model": "gpt-6.2-sol", "tokens": 161442}
 }
 ```
 
-`usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats have none, since tlon doesn't see their output. Runs from before tlon kept usage get it read from their log by `tlon status`.
+`prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats have none, since tlon doesn't see their output. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
 Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Times are stored in UTC and shown in local time.

@@ -60,7 +60,7 @@ def test_schedule_installs_updates_and_removes(tmp_path, isolated, capsys):
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == "com.alejandro.tlon.demo.dream"
     assert job["ProgramArguments"] == [
-        "/opt/bin/tlon", "run", "demo", "--job", "dream", "-p", "Dream."]
+        launchd.executable(), "run", "demo", "--job", "dream", "-p", "Dream."]
     assert job["StartCalendarInterval"] == {"Hour": 7, "Minute": 0}
     assert job["WorkingDirectory"] == str(folder.resolve())
     assert ("bootstrap", f"gui/{launchd.os.getuid()}", str(path)) in isolated

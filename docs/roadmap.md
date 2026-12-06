@@ -9,10 +9,11 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 - **Step 3: the tlon home and `tlon new`.** One git repository at `~/.tlon` for all agents, a shared `USER.md` and dreaming skill, templates that interview you when no mission is given, and a staggered daily dream for every new agent. content-bot moved in with its full history (`git subtree add`).
 - **Step 4: more harnesses.** Adapters for pi and Claude Code: chat, headless run, resume and skills, checked with real runs.
 - **Step 5: `tlon status`.** Health, runs, cost, jobs, git and context per agent, as text or JSON.
+- **Step 6: `tlon ui`.** A read-only dashboard on localhost: status, run history, transcripts, context files.
 
 ## Next
 
-- **Dashboard** (`tlon ui`): a local web page on top of `tlon status --json`, read-only first; then actions such as running a job now.
+- **Dashboard actions**: run a job now, resume a run, pause a job, from `tlon ui`.
 
 ## Later
 

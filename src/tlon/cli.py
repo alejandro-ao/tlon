@@ -22,10 +22,12 @@ from tlon import (
     runs,
     schedule,
     status,
+    ui,
 )
 from tlon.manifest import Agent
 
 RETRY_DELAY_SECONDS = 30
+PROMPT_LIMIT = 4000  # characters of a headless run's prompt kept in runs.jsonl
 RETRY_PROMPT = (
     "Your previous attempt stopped with an error before it finished ({harness} exited with "
     "{code}). Check what you already did, such as `git status` and partial edits, then finish "
@@ -64,6 +66,8 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
               cmd: list[str], as_json: bool, **record) -> int:
     log = runs.log_path(agent.name, run_id)
     log.parent.mkdir(parents=True, exist_ok=True)
+    if record.get("prompt"):
+        record["prompt"] = record["prompt"][:PROMPT_LIMIT]
     runs.start(run_id, agent=agent.name, harness=harness.name, session_id=session_id,
                log=str(log), **record)
     print(f"{agent.name}: run {run_id[:8]} started; log: {log}", file=sys.stderr)
@@ -206,10 +210,12 @@ def cmd_run(args, extra) -> int:
     agent = registry.get(args.name)
     harness = harnesses.get(args.harness or agent.harness)
     run_id = runs.new_id()
-    cmd = harness.run(agent, run_id, _prompt(args.prompt), extra)
+    prompt = _prompt(args.prompt)
+    cmd = harness.run(agent, run_id, prompt, extra)
     if args.dry_run:
         return _show(cmd)
-    code = _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job)
+    code = _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job,
+                     prompt=prompt)
     retries = args.retries
     if retries is None:
         retries = agent.jobs.get(args.job, {}).get("retries", 1) if args.job else 0
@@ -223,10 +229,10 @@ def cmd_run(args, extra) -> int:
               file=sys.stderr)
         time.sleep(RETRY_DELAY_SECONDS)
         retry_id = runs.new_id()
-        cmd = harness.resume(agent, run_id, RETRY_PROMPT.format(harness=harness.name, code=code),
-                             extra)
+        retry_prompt = RETRY_PROMPT.format(harness=harness.name, code=code)
+        cmd = harness.resume(agent, run_id, retry_prompt, extra)
         code = _headless(agent, harness, retry_id, run_id, cmd, args.json, mode="resume",
-                         job=args.job, resumed_from=previous, retry=True)
+                         job=args.job, resumed_from=previous, retry=True, prompt=retry_prompt)
         previous = retry_id
     return code
 
@@ -246,7 +252,7 @@ def cmd_resume(args, extra) -> int:
     record = {"mode": "resume", "resumed_from": previous["run_id"]}
     if prompt is None:
         return _interactive(agent, harness.name, run_id, session_id, cmd, **record)
-    return _headless(agent, harness, run_id, session_id, cmd, args.json, **record)
+    return _headless(agent, harness, run_id, session_id, cmd, args.json, prompt=prompt, **record)
 
 
 def _local(stamp: str | None) -> str:
@@ -349,6 +355,10 @@ def cmd_status(args, extra) -> int:
     return 0
 
 
+def cmd_ui(args, extra) -> int:
+    return ui.serve(args.port, open_browser=not args.no_open)
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="tlon", description=__doc__,
@@ -385,6 +395,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true",
                    help="print everything as JSON (for scripts and UIs)")
     s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("ui", help="open a read-only dashboard of your agents in the browser")
+    s.add_argument("--port", type=int, default=7777, help="port on 127.0.0.1 (default 7777)")
+    s.add_argument("--no-open", action="store_true", help="don't open the browser")
+    s.set_defaults(func=cmd_ui)
 
     s = sub.add_parser("ls", help="list registered agents")
     s.set_defaults(func=cmd_ls)

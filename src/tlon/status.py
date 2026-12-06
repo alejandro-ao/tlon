@@ -4,6 +4,7 @@
 `overview` and `detail` render it as text.
 """
 
+import functools
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -77,7 +78,9 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     }
 
 
-def run_summary(run: dict, now: datetime) -> dict:
+def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
+    """A run as status reports it. Usage comes from runs.jsonl, else (with `read_log`) from
+    the run's log, for runs recorded before tlon kept it."""
     code = run.get("exit_code")
     started = _parse(run["started_at"])
     if code is None:
@@ -101,21 +104,31 @@ def run_summary(run: dict, now: datetime) -> dict:
     }
     if run.get("resumed_from"):
         summary["resumed_from"] = run["resumed_from"]
-    usage = run.get("usage") or _usage_from_log(run)
+    usage = run.get("usage") or (_usage_from_log(run) if read_log else {})
     if usage:
         summary["usage"] = usage
     return summary
 
 
 def _usage_from_log(run: dict) -> dict:
-    """For runs recorded before tlon kept usage in runs.jsonl: read it from the run's log."""
     log = run.get("log")
     if not log or run.get("harness") not in harnesses.ADAPTERS:
         return {}
     try:
-        return harnesses.get(run["harness"]).usage(Path(log).read_text(encoding="utf-8"))
+        stat = Path(log).stat()
     except OSError:
         return {}
+    return dict(_log_usage(log, run["harness"], stat.st_mtime_ns, stat.st_size))
+
+
+@functools.lru_cache(maxsize=512)
+def _log_usage(log: str, harness: str, mtime_ns: int, size: int) -> tuple:
+    """Parsed once per log version, so a dashboard that refreshes doesn't re-read old logs."""
+    try:
+        text = Path(log).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ()
+    return tuple(harnesses.get(harness).usage(text).items())
 
 
 def job_state(agent: Agent, job: str, exe: str | None) -> str:
