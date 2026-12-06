@@ -8,6 +8,7 @@ It binds to 127.0.0.1 and rejects other Host headers (DNS rebinding). CORS allow
 origin: the token, not the origin, is what grants access, and no cookies are involved.
 """
 
+import functools
 import hmac
 import json
 import os
@@ -66,8 +67,8 @@ def agent_threads(name: str) -> list[dict]:
     threads = []
     for session_id, group in groups.items():
         first, last = group[0], status.run_summary(group[-1], now)
-        title = (first.get("prompt") or "").strip().splitlines()[0][:80] if first.get(
-            "prompt") else first.get("job") or first.get("mode") or "-"
+        title = _first_line(first.get("prompt")) or _opening(first.get("harness"), session_id) \
+            or first.get("job") or first.get("mode") or "-"
         threads.append({
             "session_id": session_id,
             "harness": first.get("harness"),
@@ -79,6 +80,29 @@ def agent_threads(name: str) -> list[dict]:
             "last_status": last["status"],
         })
     return sorted(threads, key=lambda t: t["last_at"], reverse=True)
+
+
+def _first_line(text: str | None) -> str:
+    lines = (text or "").strip().splitlines()
+    return lines[0][:80] if lines else ""
+
+
+def _opening(harness_name: str | None, session_id: str) -> str:
+    """The first message of a saved session: the title of a chat, which has no prompt."""
+    harness = harnesses.ADAPTERS.get(harness_name or "")
+    file = harness.session_file(session_id) if harness else None
+    if not file:
+        return ""
+    stat = file.stat()
+    return _opening_of(harness_name, str(file), stat.st_mtime_ns, stat.st_size)
+
+
+@functools.lru_cache(maxsize=256)
+def _opening_of(harness_name: str, file: str, mtime_ns: int, size: int) -> str:
+    """Cached per file version: a session is parsed again only when it changes."""
+    text = Path(file).read_text(encoding="utf-8", errors="replace")
+    steps = harnesses.ADAPTERS[harness_name].thread(text)
+    return next((_first_line(s["text"]) for s in steps if s["kind"] == "user"), "")
 
 
 def thread(session_id: str, since: int = 0) -> dict:

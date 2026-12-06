@@ -79,6 +79,14 @@ def test_routes(tmp_path, monkeypatch, api):
                      "kinds": ["run"], "runs": 1, "started_at": data[0]["started_at"],
                      "last_at": data[0]["last_at"], "last_status": "ok"}]
 
+    # A chat has no prompt: its title is its first message.
+    runs.start("chat-1", agent="demo", harness="tau", session_id="sess-chat", mode="chat")
+    runs.end("chat-1", 0)
+    tau_session(tmp_path, "sess-chat", [message("c1", None, "user", "what's new?\nmore", 1.0)])
+    code, data, _ = api("/api/v1/agents/demo/threads")
+    assert {t["session_id"]: t["title"] for t in data} == {
+        "sess-chat": "what's new?", run_id: "write a post"}
+
     code, data, _ = api(f"/api/v1/threads/{run_id}")
     assert code == 200 and data["total"] == 2 and data["live"] is False
     assert [(s["kind"], s["text"]) for s in data["steps"]] == [
