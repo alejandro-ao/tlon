@@ -34,12 +34,12 @@ def dream_schedule() -> str:
     return f"daily {minute // 60:02d}:{minute % 60:02d}"
 
 
-def _manifest(name: str, description: str, dream: str | None) -> str:
+def _manifest(name: str, description: str, dream: str | None, harness: str | None) -> str:
     defaults = registry.defaults()
     lines = [
         f"name = {json.dumps(name)}",
         f"description = {json.dumps(description)}",
-        f"harness = {json.dumps(defaults.get('harness', 'tau'))}",
+        f"harness = {json.dumps(harness or defaults.get('harness', 'tau'))}",
         f"context = {json.dumps(CONTEXT)}",
         'skills = ".agents/skills"',
     ]
@@ -66,8 +66,8 @@ def _mission(text: str | None) -> str:
 
 
 def create(name: str, *, mission: str | None = None, description: str = "",
-           path: str | None = None, dream: bool = True, editor: str | None = None
-           ) -> tuple[manifest.Agent, str]:
+           path: str | None = None, dream: bool = True, editor: str | None = None,
+           harness: str | None = None) -> tuple[manifest.Agent, str]:
     """Create the agent; returns it and a note about how it was committed."""
     if not manifest.NAME.match(name):
         raise AgentError("names use lowercase letters, digits and hyphens, e.g. reading-buddy")
@@ -94,8 +94,8 @@ def create(name: str, *, mission: str | None = None, description: str = "",
     else:  # outside the shared repository: link to the shared USER.md, copy the skill
         (target / "USER.md").symlink_to(paths.user_file())
         shutil.copytree(paths.shared_skills() / "dreaming", skills / "dreaming")
-    (target / "agent.toml").write_text(
-        _manifest(name, description, dream_schedule() if dream else None), encoding="utf-8")
+    text = _manifest(name, description, dream_schedule() if dream else None, harness)
+    (target / "agent.toml").write_text(text, encoding="utf-8")
 
     if editor:
         subprocess.run([*shlex.split(editor), str(target / "MISSION.md")])

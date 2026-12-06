@@ -38,9 +38,13 @@ The CLI couldn't tell which harness session that chat created, so it can't reope
 
 A run id prefix must match exactly one run. Copy more of the id from `tlon runs`.
 
-## `the claude adapter isn't implemented yet; use --harness tau`
+## `Warning: No project session found with id '…'; creating a new session with that id.`
 
-Only Tau works today; pi and Claude Code are on the [roadmap](roadmap.md).
+pi prints this when a run starts a new session under the id tlon picked. It's expected; nothing is wrong.
+
+## A Claude Code run stopped because an action was blocked
+
+Claude agents run with `--permission-mode auto`, which blocks actions its classifier considers risky. Read the run's log to see what was blocked. To allow something for one run, pass Claude's own flags after `--`, for example `tlon run my-agent -p "…" -- --allowedTools "Bash(npm publish:*)"`.
 
 ## A scheduled job didn't run
 

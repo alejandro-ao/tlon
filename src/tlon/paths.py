@@ -32,6 +32,11 @@ def logs_dir() -> Path:
     return home() / "logs"
 
 
+def cache_dir() -> Path:
+    """Generated files tlon can rebuild, such as Claude Code plugin folders; not in git."""
+    return home() / ".cache"
+
+
 def in_home(path: Path) -> bool:
     """True if `path` is an agent folder directly under the home's agents/ folder."""
     return path.resolve().parent == agents_dir().resolve()

@@ -28,7 +28,7 @@ flowchart LR
     you([You]) -- "tlon chat / run / resume" --> cli[agents CLI]
     clock([launchd clock]) -- "at the scheduled time" --> cli
     cli -- "reads" --> toml[agent.toml]
-    cli -- "launches with the agent's files" --> harness[Harness: Tau]
+    cli -- "launches with the agent's files" --> harness[Harness: Tau, pi or Claude Code]
     harness -- "reads and updates" --> folder[(Agent folder in git)]
     cli -- "records every run" --> runs[(Run history)]
 ```
@@ -56,4 +56,4 @@ flowchart LR
 </div>
 
 !!! note "Project status"
-    Creating agents, chat, headless runs, resume and scheduled jobs work today with **Tau** on **macOS**. Support for pi and Claude Code is next. See the [roadmap](roadmap.md).
+    Creating agents, chat, headless runs, resume and scheduled jobs work today with **Tau**, **pi** and **Claude Code** on **macOS**. See the [roadmap](roadmap.md).

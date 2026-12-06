@@ -77,7 +77,19 @@ The CLI checks it every time it's used and stops with a clear message if somethi
 
 ## Harness
 
-The **harness** is the coding agent that actually reads files, runs commands and talks to the model: Tau today, then pi and Claude Code. `tlon` doesn't replace it. It just launches it with the right working folder, model and context files.
+The **harness** is the coding agent that actually reads files, runs commands and talks to the model: Tau, pi or Claude Code. `tlon` doesn't replace it. It just launches it with the right working folder, model, context files and skills. Pick one with `harness` in `agent.toml`, or `--harness` on `tlon new`, `chat` and `run`.
+
+Each harness loads an agent a little differently:
+
+| | Tau | pi | Claude Code |
+| --- | --- | --- | --- |
+| `AGENTS.md` | Reads it itself | Reads it itself | Added to the system prompt, unless there's a `CLAUDE.md` |
+| Context files | `--append-system-prompt <file>` | `--append-system-prompt <file>` | Their text, in `--append-system-prompt` |
+| Skills | Found in the folder (trusted folders) | `--skill <folder>` | A plugin named after the agent (`<agent>:<skill>`), built in `~/.tlon/.cache/` |
+| Permissions | None | None | `--permission-mode auto`: a classifier allows routine actions and blocks risky ones |
+| Session id | Picked by tlon for headless runs; found afterwards for chats | Picked by tlon | Picked by tlon |
+
+Claude Code also loads your own Claude setup (your `~/.claude/CLAUDE.md`, plugins and hooks), as it does in any folder.
 
 To see exactly what the CLI would launch, add `--dry-run`:
 

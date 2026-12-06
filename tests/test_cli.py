@@ -96,7 +96,7 @@ def test_tau_commands(tmp_path):
     tau = harnesses.get("tau")
     base = ["tau", "--cwd", str(agent.path), "--provider", "openai-codex", "--model", "gpt-test",
             "--append-system-prompt", str(agent.context[0])]
-    assert tau.chat(agent, ["-t", "high"]) == [*base, "-t", "high"]
+    assert tau.chat(agent, "ignored", ["-t", "high"]) == [*base, "-t", "high"]
     assert tau.run(agent, "s1", "task", []) == [
         *base, "-p", "--mode", "json", "--session-id", "s1", "task"]
     assert tau.resume(agent, "s1", None, []) == [*base, "--session", "s1"]
@@ -109,9 +109,74 @@ def test_tau_final_text_is_last_assistant_text():
     assert harnesses.get("tau").final_text(output) == "Hello there"
 
 
-def test_unimplemented_harness():
-    with pytest.raises(AgentError, match="isn't implemented yet"):
-        harnesses.get("claude")
+def with_skills(folder: Path, model_line: str) -> Path:
+    """Give the demo manifest a skills folder and a model for another harness."""
+    file = folder / "agent.toml"
+    file.write_text(file.read_text()
+                    .replace('tau = "openai-codex/gpt-test"', model_line)
+                    .replace("context =", 'skills = ".agents/skills"\ncontext ='))
+    return folder
+
+
+def test_pi_commands(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    (folder / ".agents" / "skills").mkdir(parents=True)
+    agent = manifest.load(with_skills(folder, 'pi = "openai-codex/gpt-pi"'))
+    pi = harnesses.get("pi")
+    base = ["pi", "--model", "openai-codex/gpt-pi", "--append-system-prompt",
+            str(agent.context[0]), "--skill", str(agent.skills)]
+    assert pi.presets_chat_session
+    assert pi.chat(agent, "s1", []) == [*base, "--session-id", "s1"]
+    assert pi.run(agent, "s1", "task", []) == [
+        *base, "-p", "--mode", "json", "--session-id", "s1", "--", "task"]
+    assert pi.resume(agent, "s1", "more", []) == [
+        *base, "--session-id", "s1", "-p", "--mode", "json", "--", "more"]
+    output = "\n".join(json.dumps(e) for e in TAU_EVENTS)
+    assert pi.final_text(output) == "Hello there"
+
+
+def test_claude_commands(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    (folder / "AGENTS.md").write_text("Commit every change.")
+    skills = folder / ".agents" / "skills"
+    (skills / "hello").mkdir(parents=True)
+    agent = manifest.load(with_skills(folder, 'claude = "sonnet"'))
+    claude = harnesses.get("claude")
+
+    cmd = claude.run(agent, "s1", "task", ["--effort", "high"])
+    assert cmd[:5] == ["claude", "--permission-mode", "auto", "--model", "sonnet"]
+    context = cmd[cmd.index("--append-system-prompt") + 1]
+    assert context == "# AGENTS.md\n\nCommit every change.\n\n# MISSION.md\n\nmission"
+    plugin = Path(cmd[cmd.index("--plugin-dir") + 1])
+    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "demo"
+    assert (plugin / "skills").resolve() == skills.resolve()
+    assert cmd[-10:] == ["-p", "--output-format", "stream-json", "--verbose", "--session-id",
+                         "s1", "--effort", "high", "--", "task"]
+    assert claude.resume(agent, "s1", None, [])[-2:] == ["--resume", "s1"]
+    assert claude.resume(agent, "s1", "more", [])[-2:] == ["--", "more"]
+    assert claude.chat(agent, "s1", [])[-2:] == ["--session-id", "s1"]
+
+    # A CLAUDE.md is read by Claude Code itself, so AGENTS.md isn't added.
+    (folder / "CLAUDE.md").write_text("@AGENTS.md")
+    cmd = claude.run(agent, "s1", "task", [])
+    assert cmd[cmd.index("--append-system-prompt") + 1] == "# MISSION.md\n\nmission"
+
+    events = [{"type": "system", "subtype": "init"},
+              {"type": "assistant", "message": {"content": [{"type": "text", "text": "draft"}]}},
+              {"type": "result", "subtype": "success", "result": "Done."}]
+    assert claude.final_text("\n".join(json.dumps(e) for e in events)) == "Done."
+    assert claude.final_text("\n".join(json.dumps(e) for e in events[:2])) == "draft"
+
+
+def test_chat_with_preset_session(tmp_path, monkeypatch, capsys):
+    fake_tau(tmp_path / "bin", monkeypatch)
+    pi = tmp_path / "bin" / "pi"
+    pi.write_text("#!/bin/sh\nexit 0\n")
+    pi.chmod(0o755)
+    registry.add(make_agent(tmp_path / "a"))
+    assert cli.main(["chat", "demo", "--harness", "pi"]) == 0
+    chat = runs.find("last")
+    assert chat["harness"] == "pi" and chat["session_id"] == chat["run_id"]
 
 
 def test_run_records_and_resume_reuses_session(tmp_path, monkeypatch, capsys):

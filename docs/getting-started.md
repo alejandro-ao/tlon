@@ -6,7 +6,7 @@ This guide takes you from nothing to a working agent that you can chat with, giv
 
 - **macOS.** Scheduled jobs use launchd, the macOS service manager. Everything else works on any Unix, but only macOS is tested.
 - **[uv](https://docs.astral.sh/uv/)**, the Python package manager. Check with `uv --version`.
-- **[Tau](https://github.com/huggingface/tau)**, set up with at least one model provider. Check that `tau -p "say hi"` answers.
+- A harness set up with at least one model provider: **[Tau](https://github.com/huggingface/tau)** (the default; check that `tau -p "say hi"` answers), **[pi](https://pi.dev)** or **[Claude Code](https://claude.com/claude-code)**. Use `tlon new <name> --harness pi` or `--harness claude` for the other two.
 - **git.**
 
 ## 1. Install the CLI
@@ -42,7 +42,7 @@ The new folder already has everything an agent needs:
 
 | File | What it's for |
 | --- | --- |
-| `AGENTS.md` | How to behave: keep files up to date, commit its own changes. Tau reads it automatically. |
+| `AGENTS.md` | How to behave: keep files up to date, commit its own changes. Every harness loads it. |
 | `MISSION.md` | What the agent is for. Empty for now; the agent fills it in. |
 | `MEMORY.md` | Lessons it learns while working. |
 | `USER.md` | About you. A link to the shared file, so every agent knows you. |

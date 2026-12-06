@@ -11,6 +11,7 @@ GITIGNORE = """\
 # Written by tlon: machine-local run history and logs.
 runs.jsonl
 logs/
+.cache/
 .DS_Store
 """
 
@@ -94,6 +95,13 @@ def ensure() -> Path:
         if not file.exists():
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text, encoding="utf-8")
+    ignore = root / ".gitignore"
+    missing = [line for line in GITIGNORE.splitlines()[1:]
+               if line not in ignore.read_text(encoding="utf-8").splitlines()]
+    if missing and (root / ".git").exists():
+        with ignore.open("a", encoding="utf-8") as out:
+            out.write("".join(f"{line}\n" for line in missing))
+        commit("Ignore files tlon writes", ".gitignore")
     if not (root / ".git").exists() and git("init", "-q", cwd=root):
         git("add", "-A", cwd=root)
         git("commit", "-q", "-m", "Create tlon home", cwd=root)

@@ -29,7 +29,7 @@ It's deliberately small: no framework, no database, no extra dependencies. It on
 
 ## Quick start
 
-You need macOS, [uv](https://docs.astral.sh/uv/) and [Tau](https://github.com/huggingface/tau) set up with a model provider.
+You need macOS, [uv](https://docs.astral.sh/uv/) and at least one harness set up with a model provider: [Tau](https://github.com/huggingface/tau) (the default), [pi](https://pi.dev) or [Claude Code](https://claude.com/claude-code).
 
 ```bash
 # 1. Install the CLI

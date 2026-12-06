@@ -23,9 +23,9 @@ prompt = "Dream: follow the dreaming skill."
 | --- | --- | --- | --- |
 | `name` | string | yes | The name used in every command. Lowercase letters, digits and hyphens; must start with a letter or digit. |
 | `description` | string | no | One line about what the agent does. |
-| `harness` | string | no | `tau` (default), `pi` or `claude`. Only `tau` works today. |
+| `harness` | string | no | `tau` (default), `pi` or `claude`. See [how each loads an agent](../concepts.md#harness). |
 | `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |
-| `skills` | path | no | Folder of skills. Must exist. Tau finds skills in the folder on its own; other harnesses will be pointed here. |
+| `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
 | `models` | table | no | Model to use for each harness. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
 
@@ -35,10 +35,12 @@ Map a harness name to a model:
 
 ```toml
 [models]
-tau = "openai-codex/gpt-6.2-sol"   # "provider/model" → --provider openai-codex --model gpt-6.2-sol
+tau = "openai-codex/gpt-6.2-sol"   # → --provider openai-codex --model gpt-6.2-sol
+pi = "openai-codex/gpt-6.1-sol"    # → --model openai-codex/gpt-6.1-sol
+claude = "sonnet"                  # → --model sonnet (an alias or a full model id)
 ```
 
-A value without `/` is passed as just `--model`. Without an entry, the harness uses its own default.
+For Tau, a value without `/` is passed as just `--model`. Without an entry, the harness uses its own default.
 
 ## `[jobs.<name>]`
 

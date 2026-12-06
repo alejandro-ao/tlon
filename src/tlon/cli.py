@@ -105,7 +105,7 @@ def cmd_new(args, extra) -> int:
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     agent, committed = create.create(
         args.name, mission=args.mission, description=args.description or "", path=args.path,
-        dream=not args.no_dream, editor=editor)
+        dream=not args.no_dream, editor=editor, harness=args.harness)
     print(f"created {agent.name} in {agent.path} ({committed})")
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
@@ -186,15 +186,18 @@ def cmd_ls(args, extra) -> int:
 def cmd_chat(args, extra) -> int:
     agent = registry.get(args.name)
     harness = harnesses.get(args.harness or agent.harness)
-    cmd = harness.chat(agent, extra)
+    run_id = runs.new_id()
+    cmd = harness.chat(agent, run_id, extra)
     if args.dry_run:
         return _show(cmd)
+    if harness.presets_chat_session:
+        return _interactive(agent, harness.name, run_id, run_id, cmd, mode="chat")
     before = set(harness.sessions(agent))
 
     def discover() -> str | None:
         return next((s for s in harness.sessions(agent) if s not in before), None)
 
-    return _interactive(agent, harness.name, runs.new_id(), None, cmd, discover, mode="chat")
+    return _interactive(agent, harness.name, run_id, None, cmd, discover, mode="chat")
 
 
 def cmd_run(args, extra) -> int:
@@ -356,6 +359,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--description", help="one line shown in listings")
     s.add_argument("--path", help="create it here instead of the home's agents/ folder")
     s.add_argument("--no-dream", action="store_true", help="don't add the daily dream job")
+    s.add_argument("--harness", choices=harnesses.NAMES,
+                   help="the harness it runs on (default: config.toml's, or tau)")
     s.set_defaults(func=cmd_new)
 
     s = sub.add_parser("add", help="register an agent folder outside the home folder")
