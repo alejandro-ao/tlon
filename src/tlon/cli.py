@@ -156,7 +156,7 @@ def cmd_remove(args, extra) -> int:
 
 
 def _last_commit(agent_path) -> str:
-    result = subprocess.run(["git", "-C", str(agent_path), "log", "-1", "--format=%cs %s"],
+    result = subprocess.run(["git", "-C", str(agent_path), "log", "-1", "--format=%cs %s", "--", "."],
                             capture_output=True, text=True)
     return result.stdout.strip()[:60] if result.returncode == 0 else "-"
 
