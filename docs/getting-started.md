@@ -132,11 +132,10 @@ Read more in [Scheduled jobs](guides/jobs.md).
 ## 8. Clean up (optional)
 
 ```bash
-rm -rf ~/.tlon/agents/reading-buddy   # delete the agent
-tlon schedule                               # removes its scheduled jobs
+tlon remove reading-buddy
 ```
 
-Then commit the deletion in `~/.tlon`. For an agent made with `--path`, `tlon remove reading-buddy` forgets it and leaves the folder alone.
+It asks before deleting the folder, commits the deletion in `~/.tlon` and removes the agent's scheduled jobs. Its history stays in git, so the printed `git revert` command brings it back. For an agent made with `--path`, `tlon remove` only forgets it and leaves the folder alone.
 
 ## Next steps
 

@@ -2,6 +2,7 @@
 the [agents] table of config.toml."""
 
 import json
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -72,10 +73,34 @@ def add(directory: str | Path) -> manifest.Agent:
     return agent
 
 
+def uncommitted(name: str) -> list[str]:
+    """Files in a home agent's folder that git doesn't have: changed, untracked or ignored."""
+    result = home.git("status", "--porcelain", "--ignored", "--", str(home_agents()[name]),
+                      cwd=paths.home())
+    return [line[3:] for line in result.stdout.splitlines()] if result else []
+
+
+def delete(name: str, force: bool = False) -> str:
+    """Delete a home agent's folder and commit that; returns the commit id. Its history stays
+    in git, so the commit can be reverted."""
+    folder = home_agents().get(name)
+    if folder is None:
+        raise AgentError(f"{name} isn't in {paths.agents_dir()}")
+    loose = uncommitted(name)
+    if loose and not force:
+        shown = ", ".join(loose[:5]) + (f" and {len(loose) - 5} more" if len(loose) > 5 else "")
+        raise AgentError(f"{name} has files git doesn't have ({shown}); commit them first, "
+                         "or pass --force to delete them too")
+    root = paths.home()
+    home.git("rm", "-r", "-q", "--", str(folder), cwd=root)
+    shutil.rmtree(folder, ignore_errors=True)
+    home.git("commit", "-q", "-m", f"{name}: remove agent", "--", str(folder), cwd=root)
+    result = home.git("rev-parse", "--short", "HEAD", cwd=root)
+    return result.stdout.strip() if result else ""
+
+
 def remove(name: str) -> None:
-    if name in home_agents():
-        raise AgentError(f"{name} lives in {paths.agents_dir()}; move or delete its folder "
-                         "to remove it")
+    """Unregister an external agent; its folder is untouched."""
     entries = external()
     if name not in entries:
         raise AgentError(f"unknown agent {name!r}")

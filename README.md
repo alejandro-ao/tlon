@@ -62,7 +62,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | --- | --- |
 | `tlon new <name>` | Create an agent in the home, with a daily dream. |
 | `tlon add <folder>` | Register an agent kept outside the home. |
-| `tlon remove <name>` | Forget an outside agent (the folder is untouched). |
+| `tlon remove <name>` | Delete an agent in the home (asks first; history stays in git), or forget an outside one. Drops its jobs. |
 | `tlon ls` | List your agents. |
 | `tlon chat <name>` | Open an interactive conversation. |
 | `tlon run <name> -p "task"` | Run a task headless and print the answer. |

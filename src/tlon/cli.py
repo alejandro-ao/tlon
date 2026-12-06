@@ -11,7 +11,17 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 
-from tlon import AgentError, create, harnesses, home, launchd, registry, runs, schedule
+from tlon import (
+    AgentError,
+    create,
+    harnesses,
+    home,
+    launchd,
+    paths,
+    registry,
+    runs,
+    schedule,
+)
 from tlon.manifest import Agent
 
 RETRY_DELAY_SECONDS = 30
@@ -100,7 +110,7 @@ def cmd_new(args, extra) -> int:
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
         if sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
-            cmd_schedule(argparse.Namespace(dry_run=False), [])
+            _sync_jobs()
         else:
             print("jobs need launchd (macOS); skipped scheduling")
     hint = "it will ask what it's for" if not args.mission and not args.edit else "say hi"
@@ -114,9 +124,34 @@ def cmd_add(args, extra) -> int:
     return 0
 
 
+def _sync_jobs() -> None:
+    if sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
+        cmd_schedule(argparse.Namespace(dry_run=False), [])
+
+
 def cmd_remove(args, extra) -> int:
-    registry.remove(args.name)
-    print(f"removed {args.name} (its folder is untouched)")
+    folder = registry.home_agents().get(args.name)
+    if folder is None:
+        registry.remove(args.name)
+        print(f"removed {args.name} (its folder is untouched)")
+        _sync_jobs()
+        return 0
+    loose = registry.uncommitted(args.name)
+    if loose and not args.force:
+        registry.delete(args.name)  # raises, listing the files
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise AgentError(f"{args.name} lives in the tlon home; pass --yes to delete {folder}")
+        extra_files = f" and {len(loose)} file(s) git doesn't have" if loose else ""
+        reply = input(f"delete {folder}{extra_files}, and its jobs? "
+                      "Its history stays in git. [y/N] ")
+        if reply.strip().lower() not in {"y", "yes"}:
+            print("nothing removed")
+            return 1
+    commit = registry.delete(args.name, force=args.force)
+    print(f"deleted {args.name} in {commit}; to bring it back: "
+          f"`git -C {paths.home()} revert {commit}`")
+    _sync_jobs()
     return 0
 
 
@@ -327,8 +362,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("path")
     s.set_defaults(func=cmd_add)
 
-    s = sub.add_parser("remove", help="unregister an external agent (its folder is untouched)")
+    s = sub.add_parser("remove", help="delete an agent in the home, or unregister an external "
+                       "one (its folder is untouched); drops its jobs")
     s.add_argument("name")
+    s.add_argument("-y", "--yes", action="store_true", help="delete without asking")
+    s.add_argument("--force", action="store_true",
+                   help="also delete files git doesn't have (changed, untracked or ignored)")
     s.set_defaults(func=cmd_remove)
 
     s = sub.add_parser("ls", help="list registered agents")

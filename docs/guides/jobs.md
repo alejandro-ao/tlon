@@ -64,7 +64,7 @@ content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0 
 
 ## Change or remove a job
 
-Edit or delete the `[jobs.<name>]` table, then run `tlon schedule` again. It updates changed jobs and removes deleted ones. Deleting an agent's folder (or `tlon remove` for one outside the home) and then running `tlon schedule` removes all of its jobs.
+Edit or delete the `[jobs.<name>]` table, then run `tlon schedule` again. It updates changed jobs and removes deleted ones. `tlon remove <agent>` removes all of an agent's jobs along with it.
 
 ## Run a job now
 

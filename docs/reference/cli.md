@@ -28,7 +28,16 @@ Register an agent whose folder is outside the tlon home. The folder must contain
 
 ### `tlon remove <name>`
 
-Forget an agent added with `add` or `new --path`. Its folder and files are untouched. Run `tlon schedule` afterwards to remove its jobs. For an agent inside the home, delete its folder instead.
+For an agent inside the home, delete its folder and commit that as `<name>: remove agent`. It asks first, and stops if the folder has files git doesn't have (changed, untracked or ignored, such as draft media), since those would be lost. The agent's history stays in git: `git -C ~/.tlon revert <commit>` brings it back.
+
+For an agent added with `add` or `new --path`, forget it. Its folder and files are untouched.
+
+Either way, its scheduled jobs are removed. Run history and logs are kept.
+
+| Option | |
+| --- | --- |
+| `-y, --yes` | Delete without asking. Needed when not run from a terminal. |
+| `--force` | Also delete files git doesn't have. |
 
 ### `tlon ls`
 

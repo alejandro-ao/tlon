@@ -93,10 +93,30 @@ def test_new_rejects(name, message):
         create.create(name)
 
 
-def test_home_agents_cannot_be_removed_by_name():
-    create.create("keeper", dream=False)
-    with pytest.raises(AgentError, match="move or delete its folder"):
-        registry.remove("keeper")
+def test_remove_deletes_home_agent_and_its_jobs(capsys, isolated):
+    assert cli.main(["new", "goner"]) == 0
+    plist = launchd.plist_path("goner", "dream")
+    assert plist.exists()
+    folder = registry.home_agents()["goner"]
+    (folder / "notes.md").write_text("draft")
+    capsys.readouterr()
+
+    assert cli.main(["remove", "goner", "--yes"]) == 1  # untracked file blocks it
+    assert "notes.md" in capsys.readouterr().err and folder.exists()
+    assert cli.main(["remove", "goner"]) == 1  # not a terminal: needs --yes
+    assert cli.main(["remove", "goner", "--yes", "--force"]) == 0
+    out = capsys.readouterr().out
+    assert "deleted goner" in out and "remove: com.alejandro.tlon.goner.dream" in out
+    assert not folder.exists() and not plist.exists() and "goner" not in registry.load()
+    assert git_log(paths.home())[0] == "goner: remove agent"
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=paths.home(),
+                            capture_output=True, text=True).stdout
+    assert status == ""
+
+
+def test_remove_unknown_agent_fails():
+    with pytest.raises(AgentError, match="unknown agent"):
+        registry.remove("nobody")
 
 
 def test_external_registry_keeps_hand_edits(tmp_path):
