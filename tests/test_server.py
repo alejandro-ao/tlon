@@ -1,0 +1,218 @@
+import http.client
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from tests.test_cli import fake_tau, make_agent
+from tlon import cli, harnesses, launchd, manifest, registry, runs, server
+
+TOKEN = "secret-token"
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    """A server on a free port with a known token; returns a GET helper."""
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))  # where harnesses keep sessions
+    srv = server.make_server(0, TOKEN)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+
+    def get(path, token=TOKEN, host=None, method="GET"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        headers = {"Host": host or f"127.0.0.1:{port}"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        conn.request(method, path, headers=headers)
+        res = conn.getresponse()
+        body = res.read()
+        return res.status, (json.loads(body) if body else None), res
+
+    yield get
+    srv.shutdown()
+    srv.server_close()
+
+
+def tau_session(tmp_path, session_id: str, entries: list[dict]) -> None:
+    folder = tmp_path / "user" / ".tau" / "sessions" / "agents-demo-1a2b3c"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{session_id}.jsonl").write_text("\n".join(json.dumps(e) for e in entries))
+
+
+def message(id_, parent, role, content, ts):
+    return {"id": id_, "parent_id": parent, "type": "message", "timestamp": ts,
+            "message": {"role": role, "content": content}}
+
+
+def test_routes(tmp_path, monkeypatch, api):
+    fake_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    assert cli.main(["run", "demo", "-p", "write a post"]) == 0
+    run_id = runs.history()[-1]["run_id"]
+    tau_session(tmp_path, run_id, [
+        {"id": "s0", "type": "session_info"},
+        message("m1", "s0", "user", "write a post", 1796410877.7),
+        message("m2", "m1", "assistant", [{"type": "text", "text": "Draft one"}], 1796410880.0),
+    ])
+
+    code, data, _ = api("/api/v1")
+    assert code == 200 and data["api"] == "v1"
+    code, data, _ = api("/api/v1/status")
+    assert data["agents"][0]["name"] == "demo"
+    code, data, _ = api("/api/v1/agents/demo")
+    assert data["health"] in {"ok", "attention"}
+
+    code, data, _ = api("/api/v1/agents/demo/runs?limit=1")
+    assert code == 200 and len(data) == 1 and data[0]["usage"]["tokens"] == 1500
+
+    code, data, _ = api(f"/api/v1/runs/{run_id[:8]}")
+    assert data["prompt"] == "write a post" and data["final_text"] == "Hello there"
+    assert data["session_id"] == run_id
+    assert [s["kind"] for s in data["transcript"]] == ["user", "text", "thinking", "text"]
+
+    code, data, _ = api("/api/v1/agents/demo/threads")
+    assert data == [{"session_id": run_id, "harness": "tau", "title": "write a post",
+                     "kinds": ["run"], "runs": 1, "started_at": data[0]["started_at"],
+                     "last_at": data[0]["last_at"], "last_status": "ok"}]
+
+    code, data, _ = api(f"/api/v1/threads/{run_id}")
+    assert code == 200 and data["total"] == 2 and data["live"] is False
+    assert [(s["kind"], s["text"]) for s in data["steps"]] == [
+        ("user", "write a post"), ("text", "Draft one")]
+    assert data["steps"][0]["at"].startswith("2026-12-04T") and data["runs"][0]["run_id"] == run_id
+    code, data, _ = api(f"/api/v1/threads/{run_id}?since=1")
+    assert data["since"] == 1 and [s["text"] for s in data["steps"]] == ["Draft one"]
+
+    code, data, _ = api("/api/v1/agents/demo/files?path=MISSION.md")
+    assert data["text"] == "mission"
+
+
+def test_auth_host_and_cors(tmp_path, api):
+    registry.add(make_agent(tmp_path / "a"))
+    assert api("/api/v1/status", token=None)[0] == 401
+    assert api("/api/v1/status", token="wrong")[0] == 401
+    assert api(f"/api/v1/status?token={TOKEN}", token=None)[0] == 200
+    assert api("/api/v1/status", host="evil.example:80")[0] == 403
+    assert api("/", token=None)[0] == 404
+    code, _, res = api("/api/v1/status", token=None, method="OPTIONS")
+    assert code == 204 and "Authorization" in res.getheader("Access-Control-Allow-Headers")
+    assert api("/api/v1/status")[2].getheader("Access-Control-Allow-Origin") == "*"
+
+
+@pytest.mark.parametrize("path, code", [
+    ("/api/v1/agents/demo/files?path=agent.toml", 404),  # not a context file
+    ("/api/v1/agents/demo/files?path=../../etc/passwd", 404),
+    ("/api/v1/agents/nope", 404),
+    ("/api/v1/agents/nope/threads", 404),
+    ("/api/v1/runs/zzzz", 404),
+    ("/api/v1/threads/never-recorded", 404),
+    ("/api/v1/agents/demo/runs?limit=0", 400),
+    ("/api/v1/threads/x?since=-1", 400),
+    ("/api/v1/nothing", 404),
+])
+def test_errors(tmp_path, api, path, code):
+    registry.add(make_agent(tmp_path / "a"))
+    got, data, _ = api(path)
+    assert got == code and data["error"]
+
+
+def test_serve_process(tmp_path):
+    """`tlon serve` prints its URL and token, leaves them in serve.json, and cleans up."""
+    proc = subprocess.Popen([sys.executable, "-m", "tlon.cli", "serve", "--port", "0"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env={**os.environ, "TLON_SERVE_TOKEN": TOKEN})
+    try:
+        info = json.loads(proc.stdout.readline())
+        assert info["token"] == TOKEN and info["url"].endswith("/api/v1")
+        assert json.loads(server.info_file().read_text())["pid"] == proc.pid
+        assert oct(server.info_file().stat().st_mode & 0o777) == "0o600"
+        port = int(info["url"].split(":")[2].split("/")[0])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/api/v1", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert conn.getresponse().status == 200
+    finally:
+        proc.send_signal(signal.SIGTERM)  # how an app stops it
+        proc.wait(timeout=10)
+    assert proc.returncode == 0
+    assert not server.info_file().exists()
+
+
+def test_threads_follow_the_current_branch():
+    # m2 was retried as m3: the branch ending in the newest message wins.
+    tau = "\n".join(json.dumps(e) for e in [
+        message("m1", None, "user", "hi", 1.0),
+        message("m2", "m1", "assistant", [{"type": "text", "text": "old answer"}], 2.0),
+        message("m3", "m1", "assistant", [{"type": "text", "text": "new answer"}], 3.0),
+    ])
+    assert [s["text"] for s in harnesses.get("tau").thread(tau)] == ["hi", "new answer"]
+    old_tau = "\n".join(json.dumps(e) for e in [  # older Tau: `parent` and `data`
+        {"id": "a", "parent": None, "type": "message", "data": {"role": "user", "content": "q"}},
+        {"id": "b", "parent": "a", "type": "message", "data": {"role": "error", "content": "x"}},
+    ])
+    assert [s["kind"] for s in harnesses.get("tau").thread(old_tau)] == ["user", "error"]
+    claude = "\n".join(json.dumps(e) for e in [
+        {"type": "user", "uuid": "u1", "parentUuid": None, "timestamp": "2026-12-06T10:00:00Z",
+         "message": {"role": "user", "content": "Dream."}},
+        {"type": "user", "uuid": "u2", "parentUuid": "u1", "isMeta": True,
+         "message": {"role": "user", "content": "<system-reminder>"}},
+        {"type": "attachment", "uuid": "x1", "parentUuid": "u2"},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "x1", "isSidechain": True,
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "subagent"}]}},
+        {"type": "assistant", "uuid": "a2", "parentUuid": "x1",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}},
+    ])
+    steps = harnesses.get("claude").thread(claude)
+    assert [(s["kind"], s["text"]) for s in steps] == [("user", "Dream."), ("text", "Done.")]
+    assert steps[0]["id"] == "u1.0" and steps[0]["at"] == "2026-12-06T10:00:00Z"
+
+
+def test_session_files_are_found_safely(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    for rel in (".tau/sessions/agents-demo-1/abc.jsonl", ".claude/projects/-x-demo/abc.jsonl",
+                ".pi/agent/sessions/--x-demo--/2026-12-06T10-15-34-080Z_abc.jsonl"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    for name in ("tau", "claude", "pi"):
+        assert harnesses.get(name).session_file("abc").name.endswith("abc.jsonl")
+        assert harnesses.get(name).session_file("*") is None
+        assert harnesses.get(name).session_file("../abc") is None
+
+
+def test_transcripts():
+    claude = "\n".join(json.dumps(e) for e in [
+        {"type": "assistant", "message": {"content": [
+            {"type": "thinking", "thinking": ""},
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "a.md\n" * 2000}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}},
+    ])
+    steps = harnesses.get("claude").transcript(claude)
+    assert [(s["kind"], s.get("name")) for s in steps] == [
+        ("tool", "Bash"), ("result", "Bash"), ("text", None)]
+    assert "more characters in the log" in steps[1]["text"]
+    pi = "\n".join(json.dumps(e) for e in [
+        {"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "name": "read", "arguments": {"path": "x.md"}}]}},
+        {"type": "message_end", "message": {"role": "toolResult", "toolName": "read",
+                                             "content": [{"type": "text", "text": "hi"}]}},
+    ])
+    assert harnesses.get("pi").transcript(pi) == [
+        {"kind": "tool", "text": '{\n  "path": "x.md"\n}', "name": "read"},
+        {"kind": "result", "text": "hi", "name": "read"}]
+
+
+def test_same_job_ignores_which_tlon(tmp_path):
+    agent = manifest.load(make_agent(tmp_path / "a"))
+    dev = tmp_path / "dev-tlon"
+    dev.touch()
+    wanted = launchd.plist(agent, "dream", launchd.executable(), "")
+    installed = launchd.plist(agent, "dream", str(dev), "/usr/bin")
+    assert launchd.same_job(installed, wanted)
+    dev.unlink()  # the job would fail: its tlon is gone
+    assert not launchd.same_job(installed, wanted)

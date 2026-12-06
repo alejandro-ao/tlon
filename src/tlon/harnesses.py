@@ -5,7 +5,10 @@ Headless runs always use the harness's JSON event stream: it is saved as the run
 """
 
 import json
+import os
+import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -42,8 +45,58 @@ class Harness(Protocol):
 
     def transcript(self, output: str) -> list[dict]:
         """A run's steps for people to read: `{"kind": "user" | "text" | "thinking" | "tool" |
-        "result", "text": ..., "name": tool name for tool and result}`, long text cut."""
+        "result" | "error", "text": ..., "name": tool name for tool and result}`, long text cut."""
         ...
+
+    def session_file(self, session_id: str) -> Path | None:
+        """Where the harness saved this session, if it still exists."""
+        ...
+
+    def thread(self, text: str) -> list[dict]:
+        """A saved session as steps (the transcript's format, plus `id` and `at`, an ISO time),
+        following its current branch: the last message back through its parents."""
+        ...
+
+
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+
+
+def _find(root: Path, session_id: str, *patterns: str) -> Path | None:
+    if not SESSION_ID.match(session_id) or not root.is_dir():
+        return None
+    for pattern in patterns:
+        match = next(iter(sorted(root.glob(pattern.format(id=session_id)))), None)
+        if match:
+            return match
+    return None
+
+
+def _branch(entries: list[dict], id_key: str, parent_key: str, is_message) -> list[dict]:
+    """Message entries on the current branch, oldest first. Sessions are trees: each entry
+    points to its parent, and an edited or retried turn starts a new branch."""
+    leaf = next((e for e in reversed(entries) if is_message(e)), None)
+    if leaf is None or not leaf.get(id_key):
+        return [e for e in entries if is_message(e)]
+    by_id = {e[id_key]: e for e in entries if e.get(id_key)}
+    chain, seen = [], set()
+    while leaf is not None and leaf.get(id_key) not in seen:
+        seen.add(leaf.get(id_key))
+        chain.append(leaf)
+        leaf = by_id.get(leaf.get(parent_key))
+    return [e for e in reversed(chain) if is_message(e)]
+
+
+def _stamp(steps: list[dict | None], entry: dict, id_key: str) -> list[dict]:
+    """Give a session entry's steps a stable id and the entry's time."""
+    when = entry.get("timestamp")
+    if isinstance(when, int | float):
+        when = datetime.fromtimestamp(when / 1000 if when > 1e11 else when, UTC).isoformat()
+    kept = [s for s in steps if s]
+    for i, step in enumerate(kept):
+        step["id"] = f"{entry.get(id_key, '')}.{i}"
+        if when:
+            step["at"] = when
+    return kept
 
 
 def _events(output: str):
@@ -121,20 +174,46 @@ def _assistant_steps(parts, tool_type: str, args_key: str) -> list[dict | None]:
     return steps
 
 
+def _pi_steps(message: dict) -> list[dict | None]:
+    role, content = message.get("role"), message.get("content")
+    if role == "user":
+        return [_step("user", _text(content))]
+    if role == "toolResult":
+        return [_step("result", _text(content), message.get("toolName"))]
+    if role == "assistant":
+        return _assistant_steps(content, "toolCall", "arguments")
+    if role == "error":
+        return [_step("error", _text(content))]
+    return []
+
+
 def pi_transcript(output: str) -> list[dict]:
     steps = []
     for event in _events(output):
         message = event.get("message")
-        if event.get("type") != "message_end" or not isinstance(message, dict):
-            continue
-        role, content = message.get("role"), message.get("content")
-        if role == "user":
-            steps.append(_step("user", _text(content)))
-        elif role == "toolResult":
-            steps.append(_step("result", _text(content), message.get("toolName")))
-        elif role == "assistant":
-            steps += _assistant_steps(content, "toolCall", "arguments")
+        if event.get("type") == "message_end" and isinstance(message, dict):
+            steps += _pi_steps(message)
     return [s for s in steps if s]
+
+
+def _pi_message(entry: dict) -> dict | None:
+    """A session entry's message: `message` in current Tau and pi, `data` in older Tau."""
+    if entry.get("type") != "message":
+        return None
+    message = entry.get("message", entry.get("data"))
+    return message if isinstance(message, dict) else None
+
+
+def pi_thread(text: str) -> list[dict]:
+    """Tau and pi sessions: one entry per message, linked by `parent_id` (Tau), `parentId`
+    (pi) or `parent` (older Tau)."""
+    entries = list(_events(text))
+    parent = next((k for k in ("parent_id", "parentId", "parent")
+                   if any(k in e for e in entries)), "parent_id")
+    steps = []
+    for entry in _branch(entries, "id", parent, lambda e: _pi_message(e) is not None):
+        steps += _stamp(_pi_steps(_pi_message(entry)), entry, "id")
+    return steps
 
 
 def _usage(model: str | None, tokens: int, cost: float) -> dict:
@@ -170,6 +249,10 @@ def last_assistant_text(output: str) -> str:
 class Tau:
     name = "tau"
     presets_chat_session = False
+
+    def session_file(self, session_id: str) -> Path | None:
+        """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
+        return _find(Path.home() / ".tau" / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
 
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["tau", "--cwd", str(agent.path)]
@@ -221,6 +304,9 @@ class Tau:
     def transcript(self, output: str) -> list[dict]:
         return pi_transcript(output)
 
+    def thread(self, text: str) -> list[dict]:
+        return pi_thread(text)
+
 
 class Pi:
     """pi (pi.dev): Tau's flags and event stream, but `--session-id` works interactively too,
@@ -228,6 +314,10 @@ class Pi:
 
     name = "pi"
     presets_chat_session = True
+
+    def session_file(self, session_id: str) -> Path | None:
+        """`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`."""
+        return _find(Path.home() / ".pi" / "agent" / "sessions", session_id, "*/*_{id}.jsonl")
 
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["pi"]
@@ -267,16 +357,19 @@ class Pi:
     def transcript(self, output: str) -> list[dict]:
         return pi_transcript(output)
 
+    def thread(self, text: str) -> list[dict]:
+        return pi_thread(text)
+
 
 class Claude:
     """Claude Code. It reads neither AGENTS.md nor `.agents/skills`, so the context files
     (AGENTS.md first, unless there is a CLAUDE.md) go in the system prompt, and the skills
-    folder is loaded as a plugin named after the agent. Unattended runs use the `auto`
-    permission mode: a classifier allows routine actions and blocks risky ones."""
+    folder is loaded as a plugin named after the agent. Agents run with full permissions
+    (`bypassPermissions`): nothing asks for approval, in chats or unattended runs."""
 
     name = "claude"
     presets_chat_session = True
-    permission_mode = "auto"
+    permission_mode = "bypassPermissions"
 
     def _context(self, agent: Agent) -> str:
         files = list(agent.context)
@@ -373,26 +466,59 @@ class Claude:
                 cost = event.get("total_cost_usd") or 0.0
         return _usage(model, tokens, cost)
 
+    @staticmethod
+    def _steps(kind: str, message: dict, names: dict) -> list[dict | None]:
+        """One stream or session entry's steps; `names` maps tool ids to tool names, so a
+        result can say which tool it came from."""
+        content = message.get("content")
+        if kind == "user" and isinstance(content, str):
+            return [_step("user", content)]
+        if kind == "user":
+            steps = []
+            for part in content or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_result":
+                    steps.append(_step("result", _text(part.get("content")),
+                                       names.get(part.get("tool_use_id"))))
+                elif part.get("type") == "text":
+                    steps.append(_step("user", part.get("text", "")))
+            return steps
+        if kind == "assistant":
+            for part in content or []:
+                if isinstance(part, dict) and part.get("type") == "tool_use":
+                    names[part.get("id")] = part.get("name")
+            return _assistant_steps(content, "tool_use", "input")
+        return []
+
     def transcript(self, output: str) -> list[dict]:
         steps, names = [], {}
         for event in _events(output):
-            message = event.get("message")
-            if not isinstance(message, dict):
-                continue
-            content = message.get("content")
-            if event.get("type") == "user" and isinstance(content, str):
-                steps.append(_step("user", content))
-            elif event.get("type") == "user":
-                for part in content or []:
-                    if isinstance(part, dict) and part.get("type") == "tool_result":
-                        steps.append(_step("result", _text(part.get("content")),
-                                           names.get(part.get("tool_use_id"))))
-            elif event.get("type") == "assistant":
-                for part in content or []:
-                    if isinstance(part, dict) and part.get("type") == "tool_use":
-                        names[part.get("id")] = part.get("name")
-                steps += _assistant_steps(content, "tool_use", "input")
+            if isinstance(event.get("message"), dict):
+                steps += self._steps(event.get("type"), event["message"], names)
         return [s for s in steps if s]
+
+    def session_file(self, session_id: str) -> Path | None:
+        """`~/.claude/projects/<folder>/<id>.jsonl` (`$CLAUDE_CONFIG_DIR` instead of
+        `~/.claude` when set)."""
+        root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        return _find(root / "projects", session_id, "*/{id}.jsonl")
+
+    def thread(self, text: str) -> list[dict]:
+        """Claude sessions link entries by `uuid`/`parentUuid`; subagent work (sidechains)
+        and injected context (`isMeta`) are left out."""
+        entries = list(_events(text))
+
+        def is_message(e: dict) -> bool:
+            return (e.get("type") in ("user", "assistant") and not e.get("isSidechain")
+                    and isinstance(e.get("message"), dict))
+
+        steps, names = [], {}
+        for entry in _branch(entries, "uuid", "parentUuid", is_message):
+            if not entry.get("isMeta"):
+                steps += _stamp(self._steps(entry["type"], entry["message"], names), entry,
+                                "uuid")
+        return steps
 
 
 ADAPTERS: dict[str, Harness] = {"tau": Tau(), "pi": Pi(), "claude": Claude()}

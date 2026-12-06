@@ -21,8 +21,8 @@ from tlon import (
     registry,
     runs,
     schedule,
+    server,
     status,
-    ui,
 )
 from tlon.manifest import Agent
 
@@ -355,8 +355,8 @@ def cmd_status(args, extra) -> int:
     return 0
 
 
-def cmd_ui(args, extra) -> int:
-    return ui.serve(args.port, open_browser=not args.no_open)
+def cmd_serve(args, extra) -> int:
+    return server.serve(args.port)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -396,10 +396,10 @@ def parser() -> argparse.ArgumentParser:
                    help="print everything as JSON (for scripts and UIs)")
     s.set_defaults(func=cmd_status)
 
-    s = sub.add_parser("ui", help="open a read-only dashboard of your agents in the browser")
-    s.add_argument("--port", type=int, default=7777, help="port on 127.0.0.1 (default 7777)")
-    s.add_argument("--no-open", action="store_true", help="don't open the browser")
-    s.set_defaults(func=cmd_ui)
+    s = sub.add_parser("serve", help="serve the local API that apps such as tlon-app use")
+    s.add_argument("--port", type=int, default=7777,
+                   help="port on 127.0.0.1 (default 7777; 0 picks a free one)")
+    s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("ls", help="list registered agents")
     s.set_defaults(func=cmd_ls)

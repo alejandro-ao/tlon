@@ -146,7 +146,7 @@ def test_claude_commands(tmp_path):
     claude = harnesses.get("claude")
 
     cmd = claude.run(agent, "s1", "task", ["--effort", "high"])
-    assert cmd[:5] == ["claude", "--permission-mode", "auto", "--model", "sonnet"]
+    assert cmd[:5] == ["claude", "--permission-mode", "bypassPermissions", "--model", "sonnet"]
     context = cmd[cmd.index("--append-system-prompt") + 1]
     assert context == "# AGENTS.md\n\nCommit every change.\n\n# MISSION.md\n\nmission"
     plugin = Path(cmd[cmd.index("--plugin-dir") + 1])

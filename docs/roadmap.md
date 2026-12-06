@@ -9,11 +9,12 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 - **Step 3: the tlon home and `tlon new`.** One git repository at `~/.tlon` for all agents, a shared `USER.md` and dreaming skill, templates that interview you when no mission is given, and a staggered daily dream for every new agent. content-bot moved in with its full history (`git subtree add`).
 - **Step 4: more harnesses.** Adapters for pi and Claude Code: chat, headless run, resume and skills, checked with real runs.
 - **Step 5: `tlon status`.** Health, runs, cost, jobs, git and context per agent, as text or JSON.
-- **Step 6: `tlon ui`.** A read-only dashboard on localhost: status, run history, transcripts, context files.
+- **Step 6: `tlon serve`.** A local JSON API with a token: status, runs, context files and threads, the full conversations read from each harness's session files. It replaced a first built-in dashboard page (`tlon ui`).
 
 ## Next
 
-- **Dashboard actions**: run a job now, resume a run, pause a job, from `tlon ui`.
+- **tlon-app**: an Electron app (React, TypeScript) in its own repository that talks only to the API. First the dashboard and threads, then actions (run a job now, resume, pause), then chat.
+- **Chat over RPC**: `tlon serve` keeps a harness running in its RPC mode and streams the conversation to the app. Tau first, then pi and Claude Code.
 
 ## Later
 

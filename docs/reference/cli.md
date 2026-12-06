@@ -64,16 +64,13 @@ Cost is shown only when the harness reports a price (Claude Code does; subscript
 | --- | --- |
 | `--json` | Print everything as JSON: the data a dashboard reads. |
 
-### `tlon ui`
+### `tlon serve`
 
-Open a read-only dashboard in the browser, served on `http://127.0.0.1:7777/` until you press Ctrl-C. It shows what `tlon status` does, plus each agent's full run history, every run's prompt, final reply and transcript (tool calls and their results), and its context files and skills. Pages refresh on their own; a running run every 5 seconds.
-
-It only answers on localhost and changes nothing. Chats have no transcript there, because tlon doesn't log interactive sessions (the harness keeps them).
+Serve the local JSON API that apps such as tlon-app use: status, runs, threads (full conversations from the harness's session files) and context files. It listens on `127.0.0.1` and every request needs the token it prints at startup. See the [API reference](api.md).
 
 | Option | |
 | --- | --- |
-| `--port N` | Use another port. |
-| `--no-open` | Don't open the browser. |
+| `--port N` | Port to listen on (default 7777; `0` picks a free one). |
 
 ## Conversations
 

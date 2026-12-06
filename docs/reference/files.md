@@ -11,11 +11,12 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when launchd runs a job | No |
+| `.cache/` | Files tlon can rebuild: Claude Code plugin folders, and `serve.json` (the running `tlon serve`'s URL and token) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `tlon schedule` manage them |
 
 `config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file.
 
-Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`). The run history only keeps their ids.
+Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`). The run history only keeps their ids; `tlon serve` reads the files to show [threads](api.md#threads).
 
 ## A run record
 

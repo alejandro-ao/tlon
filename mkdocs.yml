@@ -42,6 +42,7 @@ nav:
       - Commands: reference/cli.md
       - agent.toml: reference/agent-toml.md
       - Where files live: reference/files.md
+      - Local API: reference/api.md
   - Troubleshooting: troubleshooting.md
   - Roadmap: roadmap.md
 

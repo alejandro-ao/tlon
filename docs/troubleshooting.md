@@ -42,9 +42,9 @@ A run id prefix must match exactly one run. Copy more of the id from `tlon runs`
 
 pi prints this when a run starts a new session under the id tlon picked. It's expected; nothing is wrong.
 
-## A Claude Code run stopped because an action was blocked
+## Limiting what a Claude Code agent can do
 
-Claude agents run with `--permission-mode auto`, which blocks actions its classifier considers risky. Read the run's log to see what was blocked. To allow something for one run, pass Claude's own flags after `--`, for example `tlon run my-agent -p "…" -- --allowedTools "Bash(npm publish:*)"`.
+Claude agents run with full permissions (`--permission-mode bypassPermissions`): nothing asks for approval. To restrict one run, pass Claude's own flags after `--`, for example `tlon run my-agent -p "…" -- --disallowedTools "Bash(git push:*)"`.
 
 ## A scheduled job didn't run
 
