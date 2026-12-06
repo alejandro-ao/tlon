@@ -114,6 +114,40 @@ def test_remove_deletes_home_agent_and_its_jobs(capsys, isolated):
     assert status == ""
 
 
+def test_home_commits_push_when_it_tracks_a_remote(tmp_path, capsys):
+    root = paths.home()
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=root, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "HEAD"], cwd=root, check=True)
+
+    def remote_log() -> list[str]:
+        return git_log(remote)
+
+    assert cli.main(["new", "pusher", "--no-dream"]) == 0
+    assert remote_log()[0] == "pusher: create agent"
+    assert cli.main(["remove", "pusher", "--yes"]) == 0
+    assert remote_log()[0] == "pusher: remove agent"
+
+    # Another writer pushed first: rebase once, then push.
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
+    (other / "NOTE.md").write_text("hi")
+    subprocess.run(["git", "add", "NOTE.md"], cwd=other, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "other: note"], cwd=other, check=True)
+    subprocess.run(["git", "push", "-q"], cwd=other, check=True)
+    assert cli.main(["new", "second", "--no-dream"]) == 0
+    assert remote_log()[:2] == ["second: create agent", "other: note"]
+    assert "couldn't push" not in capsys.readouterr().err
+
+    # An unreachable remote only warns; the commit stays.
+    subprocess.run(["git", "remote", "set-url", "origin", str(tmp_path / "gone.git")], cwd=root,
+                   check=True)
+    assert cli.main(["new", "offline", "--no-dream"]) == 0
+    assert "couldn't push" in capsys.readouterr().err
+    assert git_log(root)[0] == "offline: create agent"
+
+
 def test_remove_unknown_agent_fails():
     with pytest.raises(AgentError, match="unknown agent"):
         registry.remove("nobody")

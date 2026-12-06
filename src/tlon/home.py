@@ -42,6 +42,37 @@ def git(*args: str, cwd: Path) -> subprocess.CompletedProcess | None:
         return None
 
 
+def commit(message: str, *pathspecs: str, stage: bool = True) -> bool:
+    """Commit only these paths of the home repository, then push. False if nothing was
+    committed."""
+    root = paths.home()
+    if stage:
+        git("add", "-A", "--", *pathspecs, cwd=root)
+    result = git("commit", "-q", "-m", message, "--", *pathspecs, cwd=root)
+    if not result or result.returncode != 0:
+        return False
+    push()
+    return True
+
+
+def push() -> None:
+    """Push the home repository if its branch tracks a remote. Agents commit to it too, so a
+    rejected push is rebased once and retried. Failures only warn: the commit is safe."""
+    root = paths.home()
+    upstream = git("rev-parse", "--abbrev-ref", "@{upstream}", cwd=root)
+    if not upstream or upstream.returncode != 0:
+        return
+    result = git("push", "-q", cwd=root)
+    if result.returncode != 0:
+        if git("pull", "-q", "--rebase", "--autostash", cwd=root).returncode != 0:
+            git("rebase", "--abort", cwd=root)
+        result = git("push", "-q", cwd=root)
+    if result.returncode != 0:
+        reason = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
+        print(f"tlon: committed, but couldn't push {root} ({reason}); push it yourself",
+              file=sys.stderr)
+
+
 def is_repo(path: Path) -> bool:
     result = git("rev-parse", "--show-toplevel", cwd=path)
     return bool(result and result.returncode == 0

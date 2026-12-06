@@ -110,9 +110,7 @@ def _commit(agent: manifest.Agent, shared: bool) -> str:
     if shared:
         where = paths.home()
         relative = str(agent.path.relative_to(where))
-        home.git("add", "-A", "--", relative, cwd=where)
-        result = home.git("commit", "-q", "-m", message, "--", relative, cwd=where)
-        return f"committed to {where}" if result and result.returncode == 0 else "not committed"
+        return f"committed to {where}" if home.commit(message, relative) else "not committed"
     inside = home.git("rev-parse", "--show-toplevel", cwd=agent.path)
     if inside and inside.returncode == 0:
         return f"inside the git repository {inside.stdout.strip()}; commit it there yourself"

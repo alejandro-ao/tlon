@@ -48,7 +48,7 @@ The **tlon home** is the folder where your agents live: `~/.tlon` by default, or
 
 The whole home is **one git repository**. Each agent commits only its own folder, with its name as the message prefix (`reading-buddy: add two links`), so `git log -- agents/reading-buddy` is that agent's history. `USER.md` and the dreaming skill are symlinks into the shared files, so a change to them reaches every agent.
 
-**Back it up** by giving the home a private remote, for example `gh repo create <you>/tlon-home --private --source ~/.tlon --push`. Agents push after every commit once a remote exists.
+**Back it up** by giving the home a private remote, for example `gh repo create <you>/tlon-home --private --source ~/.tlon --push`. Once the home tracks a remote, agents push after every commit, and so does `tlon` after its own (`new`, `remove`, `add`). If someone else pushed first, `tlon` rebases once and retries; if the push still fails, it warns and keeps the commit.
 
 **Bring in an existing agent** with its history: `tlon remove <name>` if it was registered, then `git -C ~/.tlon subtree add --prefix=agents/<name> <its repo> main`, then `tlon schedule`. Update its git rules to commit only its own folder.
 

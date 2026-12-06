@@ -43,8 +43,7 @@ def save_external(agents: dict[str, Path], message: str = "config: update agents
     tmp = file.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     tmp.replace(file)
-    home.git("add", "--", file.name, cwd=file.parent)
-    home.git("commit", "-q", "-m", message, "--", file.name, cwd=file.parent)
+    home.commit(message, file.name)
 
 
 def home_agents() -> dict[str, Path]:
@@ -94,7 +93,7 @@ def delete(name: str, force: bool = False) -> str:
     root = paths.home()
     home.git("rm", "-r", "-q", "--", str(folder), cwd=root)
     shutil.rmtree(folder, ignore_errors=True)
-    home.git("commit", "-q", "-m", f"{name}: remove agent", "--", str(folder), cwd=root)
+    home.commit(f"{name}: remove agent", str(folder), stage=False)
     result = home.git("rev-parse", "--short", "HEAD", cwd=root)
     return result.stdout.strip() if result else ""
 
