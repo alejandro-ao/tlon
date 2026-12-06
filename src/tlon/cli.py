@@ -21,6 +21,7 @@ from tlon import (
     registry,
     runs,
     schedule,
+    status,
 )
 from tlon.manifest import Agent
 
@@ -82,7 +83,8 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     except KeyboardInterrupt:
         code = 130
     finally:
-        runs.end(run_id, code)
+        usage = harness.usage("".join(output))
+        runs.end(run_id, code, **({"usage": usage} if usage else {}))
     text = harness.final_text("".join(output))
     if as_json:
         print(json.dumps({"run_id": run_id, "agent": agent.name, "harness": harness.name,
@@ -156,8 +158,8 @@ def cmd_remove(args, extra) -> int:
 
 
 def _last_commit(agent_path) -> str:
-    result = subprocess.run(["git", "-C", str(agent_path), "log", "-1", "--format=%cs %s", "--", "."],
-                            capture_output=True, text=True)
+    cmd = ["git", "-C", str(agent_path), "log", "-1", "--format=%cs %s", "--", "."]
+    result = subprocess.run(cmd, capture_output=True, text=True)
     return result.stdout.strip()[:60] if result.returncode == 0 else "-"
 
 
@@ -324,14 +326,7 @@ def cmd_jobs(args, extra) -> int:
     rows = [["AGENT", "JOB", "SCHEDULE", "NEXT", "LAST RUN", "EXIT", "STATE"]]
     for agent, job in jobs:
         spec = agent.jobs[job]
-        wanted = launchd.plist(agent, job, exe, "")
-        path = launchd.plist_path(agent.name, job)
-        if not path.exists():
-            state = "not scheduled"
-        elif launchd.same_job(launchd.read(path), wanted):
-            state = "scheduled"
-        else:
-            state = "out of date"
+        state = status.job_state(agent, job, exe)
         last = next((r for r in reversed(history)
                      if r.get("agent") == agent.name and r.get("job") == job), None)
         last_run = f"{last['run_id'][:8]} {_local(last['started_at'])}" if last else "-"
@@ -342,6 +337,15 @@ def cmd_jobs(args, extra) -> int:
     _table(rows)
     if any(row[-1] != "scheduled" for row in rows[1:]):
         print("\nrun `tlon schedule` to install or update jobs")
+    return 0
+
+
+def cmd_status(args, extra) -> int:
+    data = status.collect(args.name)
+    if args.json:
+        print(json.dumps(data["agents"][0] if args.name else data, indent=2))
+    else:
+        print(status.detail(data) if args.name else status.overview(data))
     return 0
 
 
@@ -374,6 +378,13 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true",
                    help="also delete files git doesn't have (changed, untracked or ignored)")
     s.set_defaults(func=cmd_remove)
+
+    s = sub.add_parser("status", help="each agent's health, last run, next job and problems; "
+                       "with a name, that agent in detail")
+    s.add_argument("name", nargs="?")
+    s.add_argument("--json", action="store_true",
+                   help="print everything as JSON (for scripts and UIs)")
+    s.set_defaults(func=cmd_status)
 
     s = sub.add_parser("ls", help="list registered agents")
     s.set_defaults(func=cmd_ls)

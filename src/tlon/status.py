@@ -1,0 +1,379 @@
+"""What every agent is up to: health, runs, jobs, git and context files.
+
+`collect` gathers it as plain data (what `tlon status --json` prints, and what a UI can read);
+`overview` and `detail` render it as text.
+"""
+
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from tlon import AgentError, harnesses, launchd, registry, runs, schedule
+from tlon.manifest import Agent
+
+# A run with no recorded end after this long was killed (machine slept, process lost).
+RUNNING_LIMIT = timedelta(hours=12)
+RECENT_RUNS = 5
+RECENT_COMMITS = 5
+HEALTH_ORDER = ("invalid", "failing", "running", "attention", "new", "ok")
+
+
+def collect(name: str | None = None, now: datetime | None = None) -> dict:
+    now = now or datetime.now(UTC)
+    known = registry.load()
+    if name is not None and name not in known:
+        raise AgentError(f"unknown agent {name!r}; see `tlon ls`")
+    history = runs.history()
+    try:
+        exe = launchd.executable()
+    except AgentError:
+        exe = None
+    names = [name] if name else sorted(known)
+    return {"generated_at": _iso(now),
+            "agents": [_agent(n, known[n], history, now, exe) for n in names]}
+
+
+def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str | None) -> dict:
+    try:
+        agent = registry.get(name)
+    except AgentError as exc:
+        return {"name": name, "path": str(path), "health": "invalid", "problems": [str(exc)]}
+    mine = [r for r in history if r.get("agent") == name]
+    recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
+    jobs = [_job(agent, job, mine, now, exe) for job in sorted(agent.jobs)]
+    git = git_status(agent.path)
+    week = _totals([run_summary(r, now) for r in mine
+                    if _parse(r["started_at"]) >= now - timedelta(days=7)])
+    running = any("exit_code" not in r and now - _parse(r["started_at"]) < RUNNING_LIMIT
+                  for r in mine)
+    problems, failing = _problems(jobs, recent, git)
+    if running:
+        health = "running"
+    elif failing:
+        health = "failing"
+    elif problems:
+        health = "attention"
+    elif not mine:
+        health = "new"
+    else:
+        health = "ok"
+    return {
+        "name": name,
+        "path": str(agent.path),
+        "description": agent.description,
+        "harness": agent.harness,
+        "model": agent.models.get(agent.harness),
+        "last_model": next((r["usage"]["model"] for r in recent
+                            if r.get("usage", {}).get("model")), None),
+        "health": health,
+        "problems": problems,
+        "last_run": recent[0] if recent else None,
+        "recent_runs": recent,
+        "week": week,
+        "jobs": jobs,
+        "git": git,
+        "context": [_file(agent.path, f) for f in agent.context],
+        "skills": _skills(agent),
+    }
+
+
+def run_summary(run: dict, now: datetime) -> dict:
+    code = run.get("exit_code")
+    started = _parse(run["started_at"])
+    if code is None:
+        status = "running" if now - started < RUNNING_LIMIT else "lost"
+    else:
+        status = {0: "ok", 130: "stopped"}.get(code, "failed")
+    ended = _parse(run["ended_at"]) if run.get("ended_at") else None
+    summary = {
+        "run_id": run["run_id"],
+        "kind": run.get("job") or run.get("mode") or "-",
+        "job": run.get("job"),
+        "mode": run.get("mode"),
+        "retry": bool(run.get("retry")),
+        "harness": run.get("harness"),
+        "started_at": run["started_at"],
+        "ended_at": run.get("ended_at"),
+        "duration_s": int((ended - started).total_seconds()) if ended else None,
+        "exit_code": code,
+        "status": status,
+        "log": run.get("log"),
+    }
+    if run.get("resumed_from"):
+        summary["resumed_from"] = run["resumed_from"]
+    usage = run.get("usage") or _usage_from_log(run)
+    if usage:
+        summary["usage"] = usage
+    return summary
+
+
+def _usage_from_log(run: dict) -> dict:
+    """For runs recorded before tlon kept usage in runs.jsonl: read it from the run's log."""
+    log = run.get("log")
+    if not log or run.get("harness") not in harnesses.ADAPTERS:
+        return {}
+    try:
+        return harnesses.get(run["harness"]).usage(Path(log).read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
+def job_state(agent: Agent, job: str, exe: str | None) -> str:
+    """`scheduled`, `not scheduled`, `out of date` (manifest changed since `tlon schedule`),
+    or `unknown` when `tlon` isn't on PATH to compare against."""
+    path = launchd.plist_path(agent.name, job)
+    if not path.exists():
+        return "not scheduled"
+    if exe is None:
+        return "unknown"
+    wanted = launchd.plist(agent, job, exe, "")
+    return "scheduled" if launchd.same_job(launchd.read(path), wanted) else "out of date"
+
+
+def _job(agent: Agent, job: str, mine: list[dict], now: datetime, exe: str | None) -> dict:
+    spec = agent.jobs[job]
+    last = next((r for r in reversed(mine) if r.get("job") == job), None)
+    upcoming = schedule.parse(spec["schedule"]).next_run(now.astimezone())
+    return {
+        "name": job,
+        "schedule": spec["schedule"],
+        "retries": spec.get("retries", 1),
+        "state": job_state(agent, job, exe),
+        "next_run": _iso(upcoming),
+        "last_run": run_summary(last, now) if last else None,
+    }
+
+
+def _problems(jobs: list[dict], recent: list[dict], git: dict | None) -> tuple[list[str], bool]:
+    """Human-readable problems, and whether any is a failed job (health `failing`)."""
+    problems, failing = [], False
+    for job in jobs:
+        last = job["last_run"]
+        if last and last["status"] == "failed":
+            failing = True
+            problems.append(f"{job['name']} failed (exit {last['exit_code']}) in run "
+                            f"{last['run_id'][:8]}")
+        elif last and last["status"] == "lost":
+            failing = True
+            problems.append(f"{job['name']} run {last['run_id'][:8]} never recorded an end")
+        if job["state"] in ("not scheduled", "out of date"):
+            problems.append(f"{job['name']} is {job['state']}; run `tlon schedule`")
+    if recent and not recent[0]["job"] and recent[0]["status"] == "failed":
+        problems.append(f"last run {recent[0]['run_id'][:8]} failed "
+                        f"(exit {recent[0]['exit_code']})")
+    if git:
+        loose = git["uncommitted"]
+        if loose:
+            more = f" (+{len(loose) - 1} more)" if len(loose) > 1 else ""
+            problems.append(f"{len(loose)} uncommitted file(s): {loose[0]}{more}")
+        if git["unpushed"]:
+            problems.append(f"{git['unpushed']} commit(s) not pushed")
+    return problems, failing
+
+
+def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+
+
+def git_status(path: Path) -> dict | None:
+    """The agent folder's own git state (its folder only, even inside a shared repo)."""
+    top = _git(path, "rev-parse", "--show-toplevel")
+    if top.returncode:
+        return None
+    root = Path(top.stdout.strip()).resolve()
+    prefix = path.resolve().relative_to(root).as_posix()
+    prefix = "" if prefix == "." else prefix + "/"
+    status = _git(path, "status", "--porcelain", "--untracked-files=all", "--", ".")
+    loose = [line[3:].strip('"').removeprefix(prefix) for line in status.stdout.splitlines()]
+    log = _git(path, "log", f"-{RECENT_COMMITS}", "--format=%h%x09%cI%x09%s", "--", ".")
+    commits = []
+    for line in log.stdout.splitlines():
+        sha, date, subject = line.split("\t", 2)
+        commits.append({"sha": sha, "date": date, "subject": subject})
+    ahead = _git(path, "rev-list", "--count", "@{upstream}..HEAD", "--", ".")
+    return {
+        "repo": str(root),
+        "uncommitted": loose,
+        "unpushed": int(ahead.stdout) if ahead.returncode == 0 else None,
+        "commits": commits,
+    }
+
+
+def _file(root: Path, file: Path) -> dict:
+    stat = file.stat()
+    name = file.relative_to(root).as_posix() if file.is_relative_to(root) else str(file)
+    modified = datetime.fromtimestamp(stat.st_mtime, UTC)
+    return {"file": name, "bytes": stat.st_size, "modified": _iso(modified)}
+
+
+def _skills(agent: Agent) -> list[dict]:
+    if not agent.skills or not agent.skills.is_dir():
+        return []
+    return [{"name": d.name, "link": str(d.readlink()) if d.is_symlink() else None}
+            for d in sorted(agent.skills.iterdir()) if (d / "SKILL.md").is_file()]
+
+
+def _totals(summaries: list[dict]) -> dict:
+    usages = [s.get("usage", {}) for s in summaries]
+    return {
+        "runs": len(summaries),
+        "failed": sum(s["status"] in ("failed", "lost") for s in summaries),
+        "tokens": sum(u.get("tokens", 0) for u in usages),
+        "cost_usd": round(sum(u.get("cost_usd", 0.0) for u in usages), 4),
+    }
+
+
+def _parse(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp)
+
+
+def _iso(when: datetime) -> str:
+    return when.isoformat(timespec="seconds")
+
+
+# Text rendering
+
+
+def _ago(stamp: str, now: datetime) -> str:
+    seconds = int((now - _parse(stamp)).total_seconds())
+    return "just now" if seconds < 60 else f"{_span(seconds)} ago"
+
+
+def _until(stamp: str, now: datetime) -> str:
+    return f"in {_span(int((_parse(stamp) - now).total_seconds()))}"
+
+
+def _span(seconds: int) -> str:
+    seconds = max(seconds, 0)
+    if seconds < 3600:
+        return f"{max(seconds // 60, 1)}m"
+    if seconds < 2 * 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def _duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "-"
+    return f"{seconds}s" if seconds < 120 else f"{seconds // 60}m"
+
+
+def _tokens(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    return f"{count // 1000}k" if count >= 1000 else str(count)
+
+
+def _cost(usage: dict) -> str:
+    return f"${usage['cost_usd']:.2f}" if usage.get("cost_usd") else ""
+
+
+def _run_line(run: dict, now: datetime) -> str:
+    kind = run["kind"] + (" (retry)" if run["retry"] else "")
+    extras = [_duration(run["duration_s"])]
+    usage = run.get("usage", {})
+    if usage.get("tokens"):
+        extras.append(f"{_tokens(usage['tokens'])} tokens")
+    if usage.get("cost_usd"):
+        extras.append(_cost(usage))
+    return f"{kind} {run['status']}, {_ago(run['started_at'], now)} ({', '.join(extras)})"
+
+
+def _week(week: dict) -> str:
+    if not week["runs"]:
+        return "-"
+    parts = [f"{week['runs']} run{'s' if week['runs'] != 1 else ''}"]
+    if week["failed"]:
+        parts.append(f"{week['failed']} failed")
+    if week["cost_usd"]:
+        parts.append(f"${week['cost_usd']:.2f}")
+    return ", ".join(parts)
+
+
+def _next_job(agent: dict, now: datetime) -> str:
+    jobs = sorted(agent.get("jobs", []), key=lambda j: j["next_run"])
+    return f"{jobs[0]['name']} {_until(jobs[0]['next_run'], now)}" if jobs else "-"
+
+
+def _model(agent: dict) -> str:
+    return agent.get("model") or agent.get("last_model") or "default"
+
+
+def table(rows: list[list[str]]) -> list[str]:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return ["  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
+            for row in rows]
+
+
+def overview(data: dict) -> str:
+    now = _parse(data["generated_at"])
+    agents = data["agents"]
+    if not agents:
+        return "no agents yet; create one with `tlon new <name>`"
+    rows = [["AGENT", "HEALTH", "HARNESS", "LAST RUN", "NEXT", "LAST 7 DAYS"]]
+    for a in agents:
+        if a["health"] == "invalid":
+            rows.append([a["name"], "invalid", "?", "-", "-", "-"])
+            continue
+        last = _run_line(a["last_run"], now) if a["last_run"] else "-"
+        rows.append([a["name"], a["health"], f"{a['harness']} ({_model(a)})", last,
+                     _next_job(a, now), _week(a["week"])])
+    lines = table(rows)
+    flagged = [a for a in agents if a["problems"]]
+    if flagged:
+        lines.append("")
+        lines += [f"{a['name']}: {p}" for a in flagged for p in a["problems"]]
+    return "\n".join(lines)
+
+
+def detail(data: dict) -> str:
+    now = _parse(data["generated_at"])
+    a = data["agents"][0]
+    lines = [f"{a['name']}  {a['health']}"]
+    if a["health"] == "invalid":
+        return "\n".join([*lines, *(f"  {p}" for p in a["problems"])])
+    if a["description"]:
+        lines.append(f"  {a['description']}")
+    lines.append(f"  path     {a['path']}")
+    harness = f"  harness  {a['harness']}, model {a['model'] or 'default'}"
+    if a["last_model"] and a["last_model"] not in (a["model"] or ""):
+        harness += f" (last run used {a['last_model']})"
+    lines.append(harness)
+    if a["problems"]:
+        lines += ["", "Problems", *(f"  - {p}" for p in a["problems"])]
+    if a["jobs"]:
+        rows = [["JOB", "SCHEDULE", "NEXT", "STATE", "LAST RUN"]]
+        for j in a["jobs"]:
+            last = j["last_run"]
+            last_text = (f"{last['status']} {_ago(last['started_at'], now)} "
+                         f"({last['run_id'][:8]})") if last else "-"
+            nxt = _parse(j["next_run"]).astimezone()
+            rows.append([j["name"], j["schedule"],
+                         f"{nxt:%a %d %b %H:%M} ({_until(j['next_run'], now)})", j["state"],
+                         last_text])
+        lines += ["", "Jobs", *(f"  {row}" for row in table(rows))]
+    if a["recent_runs"]:
+        rows = [["RUN", "KIND", "STATUS", "STARTED", "TOOK", "TOKENS", "COST", "MODEL"]]
+        for r in a["recent_runs"]:
+            usage = r.get("usage", {})
+            started = _parse(r["started_at"]).astimezone()
+            rows.append([r["run_id"][:8], r["kind"] + (" (retry)" if r["retry"] else ""),
+                         r["status"], f"{started:%a %d %b %H:%M}", _duration(r["duration_s"]),
+                         _tokens(usage["tokens"]) if usage.get("tokens") else "-",
+                         _cost(usage) or "-", usage.get("model", "-")])
+        lines += ["", "Recent runs", *(f"  {row}" for row in table(rows)),
+                  f"  last 7 days: {_week(a['week'])}"]
+    git = a["git"]
+    if git:
+        unpushed = "unknown (no upstream)" if git["unpushed"] is None else git["unpushed"]
+        lines += ["", f"Git ({git['repo']})", f"  not pushed: {unpushed}"]
+        lines += [f"  uncommitted: {f}" for f in git["uncommitted"]]
+        lines += [f"  {c['sha']}  {c['date'][:10]}  {c['subject'][:72]}" for c in git["commits"]]
+    if a["context"]:
+        rows = [[c["file"], f"{c['bytes'] / 1000:.1f} KB", f"edited {_ago(c['modified'], now)}"]
+                for c in a["context"]]
+        lines += ["", "Context", *(f"  {row}" for row in table(rows))]
+    if a["skills"]:
+        names = [s["name"] + (f" -> {s['link']}" if s["link"] else "") for s in a["skills"]]
+        lines += ["", "Skills", *(f"  {n}" for n in names)]
+    return "\n".join(lines)

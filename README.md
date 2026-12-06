@@ -63,6 +63,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | `tlon new <name>` | Create an agent in the home, with a daily dream. |
 | `tlon add <folder>` | Register an agent kept outside the home. |
 | `tlon remove <name>` | Delete an agent in the home (asks first; history stays in git), or forget an outside one. Drops its jobs. |
+| `tlon status [name]` | Each agent's health, last run, next job and problems; one agent in detail. |
 | `tlon ls` | List your agents. |
 | `tlon chat <name>` | Open an interactive conversation. |
 | `tlon run <name> -p "task"` | Run a task headless and print the answer. |
@@ -80,7 +81,9 @@ Every command has `--help`. Anything after `--` goes straight to the harness, fo
 | 1. Chat, run, resume, list runs (Tau) | ✅ Done |
 | 2. Scheduled jobs | ✅ Done |
 | 3. tlon home and `tlon new` | ✅ Done |
-| 4. pi and Claude Code support | Planned |
+| 4. pi and Claude Code support | ✅ Done |
+| 5. `tlon status` | ✅ Done |
+| 6. Local dashboard (`tlon ui`) | Next |
 
 Later: [ephemeral agents](https://github.com/alejandro-ao/tlon/issues/1), [evals](https://github.com/alejandro-ao/tlon/issues/2), and a [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3) where agents talk in threads. See the [roadmap](docs/roadmap.md).
 

@@ -1,7 +1,7 @@
 """Harness adapters: turn an agent and a request into a command line.
 
 Headless runs always use the harness's JSON event stream: it is saved as the run log,
-and `final_text` pulls the agent's last reply out of it.
+`final_text` pulls the agent's last reply out of it, and `usage` its model, tokens and cost.
 """
 
 import json
@@ -34,6 +34,49 @@ class Harness(Protocol):
     ) -> list[str]: ...
 
     def final_text(self, output: str) -> str: ...
+
+    def usage(self, output: str) -> dict:
+        """`model`, `tokens` and `cost_usd` from a run's event stream; keys it can't tell are
+        left out. A zero cost (e.g. a subscription) is left out too, so it never reads as free."""
+        ...
+
+
+def _events(output: str):
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def pi_usage(output: str) -> dict:
+    """Usage from a Pi-style event stream (Tau, pi): each finished assistant message carries
+    its model and that call's tokens and cost."""
+    model, tokens, cost = None, 0, 0.0
+    for event in _events(output):
+        message = event.get("message")
+        if event.get("type") != "message_end" or not isinstance(message, dict):
+            continue
+        if message.get("role") != "assistant":
+            continue
+        model = message.get("model") or model
+        usage = message.get("usage") or {}
+        tokens += usage.get("totalTokens") or 0
+        cost += (usage.get("cost") or {}).get("total") or 0.0
+    return _usage(model, tokens, cost)
+
+
+def _usage(model: str | None, tokens: int, cost: float) -> dict:
+    found: dict = {}
+    if model:
+        found["model"] = model
+    if tokens:
+        found["tokens"] = tokens
+    if cost > 0:
+        found["cost_usd"] = round(cost, 4)
+    return found
 
 
 def last_assistant_text(output: str) -> str:
@@ -103,6 +146,9 @@ class Tau:
     def final_text(self, output: str) -> str:
         return last_assistant_text(output)
 
+    def usage(self, output: str) -> dict:
+        return pi_usage(output)
+
 
 class Pi:
     """pi (pi.dev): Tau's flags and event stream, but `--session-id` works interactively too,
@@ -142,6 +188,9 @@ class Pi:
 
     def final_text(self, output: str) -> str:
         return last_assistant_text(output)
+
+    def usage(self, output: str) -> dict:
+        return pi_usage(output)
 
 
 class Claude:
@@ -231,6 +280,23 @@ class Claude:
                 if parts:
                     text = "".join(parts)
         return text
+
+
+    def usage(self, output: str) -> dict:
+        """The model from the first assistant message; tokens and cost from the result event,
+        which covers the whole run."""
+        model, tokens, cost = None, 0, 0.0
+        for event in _events(output):
+            message = event.get("message")
+            if event.get("type") == "assistant" and isinstance(message, dict) and not model:
+                model = message.get("model")
+            if event.get("type") == "result":
+                usage = event.get("usage") or {}
+                tokens = sum(usage.get(key) or 0 for key in (
+                    "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                    "output_tokens"))
+                cost = event.get("total_cost_usd") or 0.0
+        return _usage(model, tokens, cost)
 
 
 ADAPTERS: dict[str, Harness] = {"tau": Tau(), "pi": Pi(), "claude": Claude()}

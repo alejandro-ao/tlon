@@ -43,6 +43,27 @@ Either way, its scheduled jobs are removed. Run history and logs are kept.
 
 List all agents (in the home and registered) with their harness, last git commit and folder. An agent whose manifest has a problem is shown as `invalid`, with the reason.
 
+### `tlon status [name]`
+
+Each agent's health, harness and model, last run, next job and the last 7 days, then any problems below the table. With a name, that agent in detail: problems, jobs, recent runs (duration, tokens, cost, model), its folder's git state and recent commits, context files and skills.
+
+Health is the first that applies:
+
+| Health | Meaning |
+| --- | --- |
+| `invalid` | `agent.toml` has a problem. |
+| `running` | A run started less than 12 hours ago and hasn't ended. |
+| `failing` | A job's last run failed, or never recorded an end (`lost`). A successful retry clears it. |
+| `attention` | Something to look at: a job not scheduled or out of date, uncommitted files, unpushed commits, or a failed manual run. |
+| `new` | No runs yet. |
+| `ok` | None of the above. |
+
+Cost is shown only when the harness reports a price (Claude Code does; subscription models through Tau report zero, which is left out rather than shown as free).
+
+| Option | |
+| --- | --- |
+| `--json` | Print everything as JSON: the data a dashboard reads. |
+
 ## Conversations
 
 ### `tlon chat <name>`

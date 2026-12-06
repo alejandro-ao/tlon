@@ -96,6 +96,8 @@ This prints the exact harness command and runs nothing.
 ## Keep track of your agents
 
 ```bash
+tlon status          # every agent: health, last run, next job, problems
+tlon status content-bot   # one agent in detail: runs, cost, git, context, skills
 tlon ls      # every agent, its harness, its last commit
 tlon jobs    # every scheduled job, next run, last result
 tlon runs    # the 20 most recent runs (-n 50 for more, --json for scripts)

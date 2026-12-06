@@ -10,11 +10,13 @@ TAU_EVENTS = [
     {"type": "agent_start"},
     {"type": "message_end", "message": {"role": "user", "content": "hi"}},
     {"type": "message_end",
-     "message": {"role": "assistant", "content": [{"type": "text", "text": "draft"}]}},
+     "message": {"role": "assistant", "content": [{"type": "text", "text": "draft"}],
+                 "model": "gpt-test", "usage": {"totalTokens": 300, "cost": {"total": 0.0}}}},
     {"type": "message_end",
      "message": {"role": "assistant", "content": [
          {"type": "thinking", "thinking": "hmm"},
-         {"type": "text", "text": "Hello "}, {"type": "text", "text": "there"}]}},
+         {"type": "text", "text": "Hello "}, {"type": "text", "text": "there"}],
+         "model": "gpt-test", "usage": {"totalTokens": 1200, "cost": {"total": 0.012}}}},
     {"type": "agent_settled"},
 ]
 
