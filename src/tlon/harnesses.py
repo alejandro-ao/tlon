@@ -57,6 +57,17 @@ class Harness(Protocol):
         following its current branch: the last message back through its parents."""
         ...
 
+    def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
+        """A long-running process that takes JSONL commands on stdin (`prompt`, `steer`,
+        `abort`, `get_state`) and streams events on stdout, continuing `session_id` if given.
+        None if this adapter can't chat that way yet."""
+        ...
+
+    def rpc_events(self, event: dict) -> list[dict]:
+        """Chat events for apps from one RPC event: `partial` (the reply so far, as steps),
+        `step` (finished steps), `activity`, `busy`, `error`."""
+        ...
+
 
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 
@@ -196,6 +207,25 @@ def pi_transcript(output: str) -> list[dict]:
     return [s for s in steps if s]
 
 
+def pi_rpc_events(event: dict) -> list[dict]:
+    """Tau and pi RPC: while the agent writes, each `message_update` carries the whole
+    message so far; `message_end` finishes a message; `agent_settled` ends the turn."""
+    kind, message = event.get("type"), event.get("message")
+    if kind == "message_update" and isinstance(message, dict):
+        return [{"type": "partial", "steps": [s for s in _pi_steps(message) if s]}]
+    if kind == "message_end" and isinstance(message, dict):
+        return [{"type": "step", "steps": [s for s in _pi_steps(message) if s]}]
+    if kind == "tool_execution_start":
+        return [{"type": "activity", "text": f"running {event.get('toolName') or 'a tool'}"}]
+    if kind == "agent_start":
+        return [{"type": "busy", "busy": True}]
+    if kind == "agent_settled":
+        return [{"type": "busy", "busy": False}]
+    if kind == "rpc_error":
+        return [{"type": "error", "text": str(event.get("error", "unknown error"))}]
+    return []
+
+
 def _pi_message(entry: dict) -> dict | None:
     """A session entry's message: `message` in current Tau and pi, `data` in older Tau."""
     if entry.get("type") != "message":
@@ -295,6 +325,13 @@ class Tau:
             return [*cmd, *extra]
         return [*cmd, "-p", "--mode", "json", *extra, prompt]
 
+    def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
+        cmd = [*self._base(agent), "--mode", "rpc"]
+        return [*cmd, "--session", session_id] if session_id else cmd
+
+    def rpc_events(self, event: dict) -> list[dict]:
+        return pi_rpc_events(event)
+
     def final_text(self, output: str) -> str:
         return last_assistant_text(output)
 
@@ -334,6 +371,12 @@ class Pi:
         return [*self._base(agent), "--session-id", session_id, *extra]
 
     def sessions(self, agent: Agent) -> list[str]:
+        return []
+
+    def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
+        return None  # not wired up yet: chat from apps is Tau-only for now
+
+    def rpc_events(self, event: dict) -> list[dict]:
         return []
 
     def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
@@ -412,6 +455,12 @@ class Claude:
         return [*self._base(agent), "--session-id", session_id, *extra]
 
     def sessions(self, agent: Agent) -> list[str]:
+        return []
+
+    def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
+        return None  # not wired up yet: chat from apps is Tau-only for now
+
+    def rpc_events(self, event: dict) -> list[dict]:
         return []
 
     def _print(self) -> list[str]:

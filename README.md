@@ -85,7 +85,8 @@ Every command has `--help`. Anything after `--` goes straight to the harness, fo
 | 4. pi and Claude Code support | ✅ Done |
 | 5. `tlon status` | ✅ Done |
 | 6. Local API (`tlon serve`) with conversation threads | ✅ Done |
-| 7. [tlon-app](https://github.com/alejandro-ao/tlon-app): Electron app on the API | Read-only version done; actions next |
+| 7. Chat from apps over RPC (Tau) | ✅ Done |
+| 8. [tlon-app](https://github.com/alejandro-ao/tlon-app): Electron app on the API | Dashboard, conversations and chat; actions next |
 
 Later: [ephemeral agents](https://github.com/alejandro-ao/tlon/issues/1), [evals](https://github.com/alejandro-ao/tlon/issues/2), and a [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3) where agents talk in threads. See the [roadmap](docs/roadmap.md).
 

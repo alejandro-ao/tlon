@@ -1,5 +1,8 @@
 """`tlon serve`: the local API that apps (tlon-app) use to read and, later, drive agents.
 
+Reads come from the same files as the CLI. Chats (`chat.py`) keep a harness running in its RPC
+mode; their live events stream as Server-Sent Events.
+
 Every route is under `/api/v1` and needs the token printed at startup, sent as
 `Authorization: Bearer <token>` (or `?token=` where headers can't be set, such as
 EventSource). See docs/reference/api.md for the routes and their JSON.
@@ -21,9 +24,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from tlon import AgentError, __version__, harnesses, paths, registry, runs, status
+from tlon.chat import Chat, Chats
 
 API = "v1"
 RUNS_LIMIT = 100
+MAX_BODY = 1024 * 1024
 
 
 class NotFound(LookupError):
@@ -176,7 +181,51 @@ def _int(query: dict, key: str, default: int, low: int, high: int) -> int:
     return value
 
 
-def route(parts: list[str], query: dict):
+def open_chat(chats: Chats, name: str, body: dict) -> dict:
+    """Start a chat with an agent, or continue one of its conversations (`session_id`)."""
+    try:
+        agent = registry.get(name)
+    except AgentError as exc:
+        raise NotFound(str(exc)) from None
+    if harnesses.get(agent.harness).rpc(agent, None) is None:
+        raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
+                         "only Tau agents for now")
+    session_id = body.get("session_id")
+    if session_id is not None:
+        if not isinstance(session_id, str) or not any(
+                r.get("session_id") == session_id and r.get("agent") == name
+                for r in runs.history()):
+            raise NotFound(f"{name} has no recorded session {session_id!r}")
+    return chats.open(name, session_id).info()
+
+
+def post(chats: Chats, parts: list[str], body: dict):
+    """The JSON for a POST under /api/v1."""
+    match parts:
+        case ["agents", name, "chats"]:
+            return open_chat(chats, name, body)
+        case ["chats", chat_id, "messages"]:
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise BadRequest("`text` must be a non-empty string")
+            return {"sent": _chat(chats, chat_id).say(text)}
+        case ["chats", chat_id, "abort"]:
+            _chat(chats, chat_id).abort()
+            return {}
+    raise NotFound("not found")
+
+
+def _chat(chats: Chats, chat_id: str) -> Chat:
+    try:
+        chat = chats.get(chat_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from None
+    if chat.closed:
+        raise NotFound(f"chat {chat_id!r} has ended; open the conversation again")
+    return chat
+
+
+def route(parts: list[str], query: dict, chats: Chats | None = None):
     """The JSON for a GET under /api/v1; `parts` are the path segments after it."""
     match parts:
         case []:
@@ -195,12 +244,20 @@ def route(parts: list[str], query: dict):
             return run_detail(ref)
         case ["threads", session_id]:
             return thread(session_id, _int(query, "since", 0, 0, 10**7))
+        case ["chats"] if chats:
+            return [c.info() for c in chats.all()]
+        case ["chats", chat_id] if chats:
+            try:
+                return chats.get(chat_id).info()
+            except LookupError as exc:
+                raise NotFound(str(exc)) from None
     raise NotFound("not found")
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "tlon"
     token = ""  # set by make_server
+    chats: Chats
 
     def log_message(self, format, *args):
         pass
@@ -231,34 +288,120 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
-    def do_GET(self):
+    def _start(self) -> tuple[list[str], dict] | None:
+        """Checks every request shares; the path segments after /api/v1 and the query, or
+        None once an error has been sent."""
         if not self._host_ok():
-            return self._send(403, {"error": "tlon only answers on localhost"})
+            self._send(403, {"error": "tlon only answers on localhost"})
+            return None
         url = urlparse(self.path)
         query = parse_qs(url.query)
         parts = [unquote(p) for p in url.path.strip("/").split("/") if p]
         if parts[:2] != ["api", API]:
-            return self._send(404, {"error": f"the API is under /api/{API}"})
+            self._send(404, {"error": f"the API is under /api/{API}"})
+            return None
         if not self._token_ok(query):
-            return self._send(401, {"error": "missing or wrong token"})
+            self._send(401, {"error": "missing or wrong token"})
+            return None
+        return parts[2:], query
+
+    def _answer(self, code: int, work) -> None:
         try:
-            return self._send(200, route(parts[2:], query))
+            self._send(code, work())
         except NotFound as exc:
-            return self._send(404, {"error": str(exc).strip("'\"")})
+            self._send(404, {"error": str(exc).strip("'\"")})
         except BadRequest as exc:
-            return self._send(400, {"error": str(exc)})
-        except (AgentError, OSError) as exc:
-            return self._send(500, {"error": str(exc)})
+            self._send(400, {"error": str(exc)})
+        except AgentError as exc:  # the harness failed to start or answer
+            self._send(502, {"error": str(exc)})
+        except OSError as exc:
+            self._send(500, {"error": str(exc)})
+
+    def do_GET(self):
+        started = self._start()
+        if not started:
+            return
+        parts, query = started
+        if len(parts) == 3 and parts[0] == "chats" and parts[2] == "events":
+            return self._events(parts[1], query)
+        self._answer(200, lambda: route(parts, query, self.chats))
+
+    def _body(self) -> dict:
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            raise BadRequest("send JSON with Content-Type: application/json")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise BadRequest("request body too large")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            raise BadRequest("the body isn't valid JSON") from None
+        if not isinstance(body, dict):
+            raise BadRequest("the body must be a JSON object")
+        return body
+
+    def do_POST(self):
+        started = self._start()
+        if started:
+            parts = started[0]
+            code = 201 if parts[-1:] == ["chats"] else 200
+            self._answer(code, lambda: post(self.chats, parts, self._body()))
+
+    def do_DELETE(self):
+        started = self._start()
+        if not started:
+            return
+        parts = started[0]
+
+        def end():
+            if len(parts) != 2 or parts[0] != "chats":
+                raise NotFound("not found")
+            try:
+                self.chats.close(parts[1])
+            except LookupError as exc:
+                raise NotFound(str(exc)) from None
+            return {}
+
+        self._answer(200, end)
+
+    def _events(self, chat_id: str, query: dict) -> None:
+        """A chat's events as Server-Sent Events, from `?after=<seq>` on; `id:` is the seq,
+        so a reconnecting EventSource resumes where it stopped (Last-Event-ID)."""
+        try:
+            chat = self.chats.get(chat_id)
+            after = int(self.headers.get("Last-Event-ID") or query.get("after", ["0"])[0])
+        except LookupError as exc:
+            return self._send(404, {"error": str(exc).strip("'\"")})
+        except ValueError:
+            return self._send(400, {"error": "`after` must be a whole number"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        try:
+            for batch in chat.stream(after):
+                if not batch:
+                    self.wfile.write(b": ping\n\n")
+                for event in batch:
+                    self.wfile.write(f"id: {event['seq']}\ndata: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the app went away; the chat goes on
 
 
-def make_server(port: int, token: str) -> ThreadingHTTPServer:
-    handler = type("TokenHandler", (Handler,), {"token": token})
+class Server(ThreadingHTTPServer):
+    daemon_threads = True  # open event streams don't keep the process alive
+
+
+def make_server(port: int, token: str, chats: Chats | None = None) -> Server:
+    handler = type("TokenHandler", (Handler,), {"token": token, "chats": chats or Chats()})
     try:
-        return ThreadingHTTPServer(("127.0.0.1", port), handler)
+        return Server(("127.0.0.1", port), handler)
     except OSError as exc:
         raise AgentError(f"can't listen on port {port} ({exc.strerror}); "
                          "pick another with --port") from None
@@ -292,7 +435,10 @@ def serve(port: int) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        for sig in (signal.SIGTERM, signal.SIGINT):  # a second signal mustn't cut cleanup short
+            signal.signal(sig, signal.SIG_IGN)
         server.server_close()
+        server.RequestHandlerClass.chats.close_all()  # ends each chat's run record
         try:
             if json.loads(file.read_text()).get("pid") == os.getpid():
                 file.unlink()
