@@ -275,7 +275,7 @@ How uploads work:
 - The file is saved as `attachments/<YYYY-MM-DD>/<name>` in the agent's folder, under today's local date. `path` is relative to the agent's folder, and is what you pass in a message's `attachments`.
 - Only the last part of `name` is kept, without characters that are unsafe in file names or leading dots: `../../x.txt` is saved as `x.txt`. If the name is taken that day, the next free one is used: `chart-2.png`, `chart-3.png`.
 - Files over the limit get 413 before anything is saved. The limit is 100 MB, set with `tlon serve --max-upload <MB>`; `GET /api/v1` returns it as `max_upload_bytes`, so check a file's size before you send it. An upload that stops early (or sends nothing for 60 seconds) gets 400 and leaves no file.
-- `attachments/` holds a `.gitignore` that ignores everything in it, so uploads don't make the agent's repository dirty and aren't pushed with it.
+- `attachments/` holds a `.gitignore` that ignores everything in it, so uploads don't make the agent's repository dirty and aren't pushed with it. Each upload adds it if it's missing (an existing one is left as it is).
 
 A message's `attachments` must be files in the agent's folder (relative paths, or absolute ones inside it); anything else is a 400 and the message isn't sent.
 
@@ -285,3 +285,4 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 
 - Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into its `.git` folder, gets 403. A missing file or a folder gets 404.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
+- A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.

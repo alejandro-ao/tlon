@@ -20,6 +20,7 @@ DEFAULT_LIMIT = 100 * 1024 * 1024  # bytes per file
 MAX_NAME = 200  # bytes, below every file system's limit with room for "-N"
 CHUNK = 1024 * 1024
 UNSAFE = set('/\\:*?"<>|')
+GITIGNORE = "# Files sent to the agent from tlon apps\n*\n"
 
 
 class TooLarge(ValueError):
@@ -61,13 +62,23 @@ def _inside(root: Path, path: Path) -> Path:
 def _folder(root: Path, day: date) -> Path:
     """The day's attachments folder, made on first use. `attachments/` ignores itself in git, so
     uploads don't show as uncommitted files or get pushed with the agent."""
-    base = root / FOLDER
-    if not base.exists():
-        base.mkdir()
-        (base / ".gitignore").write_text("# Files sent to the agent from tlon apps\n*\n")
-    folder = _inside(root, base) / day.isoformat()
+    base = _inside(root, root / FOLDER)
+    base.mkdir(exist_ok=True)  # uploads run at once: several may make it
+    _ignore(base)
+    folder = base / day.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
     return _inside(root, folder)
+
+
+def _ignore(base: Path) -> None:
+    """Write `attachments/.gitignore` if it's missing (the folder may predate tlon, or the file
+    may have been deleted); created exclusively, so it's written once and never clobbered."""
+    try:
+        fd = os.open(base / ".gitignore", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w") as out:
+        out.write(GITIGNORE)
 
 
 def _reserve(folder: Path, name: str) -> tuple[Path, int]:
@@ -102,6 +113,20 @@ def save(root: Path, name: str, stream: BinaryIO, length: int,
         file.unlink(missing_ok=True)
         raise
     return describe(root, file)
+
+
+def copy(source: BinaryIO, out: BinaryIO, size: int) -> int:
+    """Copy the first `size` bytes, or fewer if `source` ends first; the count copied. A file
+    that grows while it's sent (a log, an output being written) can't overrun the
+    Content-Length."""
+    left = size
+    while left:
+        chunk = source.read(min(CHUNK, left))
+        if not chunk:
+            break
+        out.write(chunk)
+        left -= len(chunk)
+    return size - left
 
 
 def mime(path: Path | str) -> str:

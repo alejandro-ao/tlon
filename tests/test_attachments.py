@@ -69,6 +69,52 @@ def test_save_limits_and_incomplete_uploads(tmp_path):
     assert list((tmp_path / "attachments" / DAY).iterdir()) == []  # nothing half-written
 
 
+def test_concurrent_saves_on_a_fresh_folder(tmp_path):
+    # Several files dropped at once on an agent's first upload all make attachments/.
+    for trial in range(30):
+        root = tmp_path / f"agent{trial}"
+        root.mkdir()
+        start = threading.Barrier(4)
+        results, errors = [], []
+
+        def one(n, root=root, start=start, results=results, errors=errors):
+            start.wait()
+            try:
+                results.append(attachments.save(root, f"f{n}.txt", io.BytesIO(b"x"), 1))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=one, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == [] and len(results) == 4
+        assert (root / "attachments/.gitignore").read_text() == attachments.GITIGNORE
+
+
+def test_save_adds_a_missing_gitignore_and_keeps_one_there(tmp_path):
+    root = tmp_path / "agent"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "attachments").mkdir()  # made by the agent or the user, without .gitignore
+    attachments.save(root, "a.txt", io.BytesIO(b"a"), 1)
+    assert (root / "attachments/.gitignore").read_text() == attachments.GITIGNORE
+    git = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True,
+                         text=True, check=True)
+    assert git.stdout == ""
+    (root / "attachments/.gitignore").write_text("mine\n*\n")
+    attachments.save(root, "b.txt", io.BytesIO(b"b"), 1)
+    assert (root / "attachments/.gitignore").read_text() == "mine\n*\n"  # never clobbered
+
+
+def test_copy_stops_at_the_announced_size():
+    out = io.BytesIO()
+    assert attachments.copy(io.BytesIO(b"abcdef"), out, 4) == 4 and out.getvalue() == b"abcd"
+    out = io.BytesIO()
+    assert attachments.copy(io.BytesIO(b"ab"), out, 4) == 2 and out.getvalue() == b"ab"
+
+
 def test_save_refuses_an_attachments_link_out_of_the_folder(tmp_path):
     root, elsewhere = tmp_path / "agent", tmp_path / "elsewhere"
     root.mkdir()
@@ -168,6 +214,41 @@ def test_upload_and_fetch(tmp_path, api):
     (root / "page.html").write_text("<script>alert(1)</script>")
     res = api("GET", "/api/v1/agents/demo/raw?path=page.html", raw=True)[2]
     assert res.getheader("Content-Security-Policy") == "sandbox"
+
+
+def test_raw_sends_what_it_announced(tmp_path, api, monkeypatch):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    log = root / "run.log"
+    log.write_bytes(b"first\n")
+
+    class Growing(io.BufferedReader):
+        """The agent appends to the file after tlon read its size."""
+        grown = False
+
+        def read(self, n=-1):
+            if not self.grown:
+                self.grown = True
+                with open(log, "ab") as out:
+                    out.write(b"more\n" * 1000)
+            return super().read(n)
+
+    class Log(type(log)):
+        def open(self, mode="r", *args, **kwargs):
+            return Growing(io.FileIO(self, "rb"))
+
+    monkeypatch.setattr(server, "raw_file", lambda agent, path: Log(log))
+    with socket.create_connection(("127.0.0.1", api.port), timeout=10) as sock:
+        sock.sendall(f"GET /api/v1/agents/demo/raw?path=run.log HTTP/1.1\r\n"
+                     f"Host: 127.0.0.1:{api.port}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+                     .encode())
+        sent = b""
+        while chunk := sock.recv(65536):  # everything, up to the server closing
+            sent += chunk
+    head, body = sent.split(b"\r\n\r\n", 1)
+    length = next(int(line.split(b":")[1]) for line in head.split(b"\r\n")
+                  if line.lower().startswith(b"content-length:"))
+    assert body == b"first\n" and length == len(body)
 
 
 def test_upload_errors(tmp_path, api):

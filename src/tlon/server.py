@@ -16,7 +16,6 @@ import hmac
 import json
 import os
 import secrets
-import shutil
 import signal
 import sys
 from datetime import UTC, datetime
@@ -491,8 +490,8 @@ class Handler(BaseHTTPRequestHandler):
         """A file's bytes, with its type, for previews and opening."""
         try:
             file = raw_file(agent, path)
-            size = file.stat().st_size
             stream = file.open("rb")
+            size = os.fstat(stream.fileno()).st_size
         except NotFound as exc:
             return self._send(404, {"error": str(exc).strip("'\"")})
         except Forbidden as exc:
@@ -512,7 +511,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             try:
-                shutil.copyfileobj(stream, self.wfile, attachments.CHUNK)
+                if attachments.copy(stream, self.wfile, size) < size:
+                    self.close_connection = True  # it shrank: end the response by closing
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
