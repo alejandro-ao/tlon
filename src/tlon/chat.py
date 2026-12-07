@@ -57,7 +57,8 @@ class Chat:
         except FileNotFoundError:
             raise AgentError(f"{cmd[0]} not found on PATH") from None
         threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
+        self._stderr_reader.start()
         try:
             state = self.request("get_state", timeout=START_TIMEOUT)
         except AgentError:
@@ -74,9 +75,20 @@ class Chat:
     def _send(self, command: dict) -> None:
         with self._write:
             if self.proc.poll() is not None or self.proc.stdin is None:
-                raise AgentError("the chat's harness process has stopped")
-            self.proc.stdin.write(json.dumps(command) + "\n")
-            self.proc.stdin.flush()
+                raise self._stopped()
+            try:
+                self.proc.stdin.write(json.dumps(command) + "\n")
+                self.proc.stdin.flush()
+            except OSError:
+                raise self._stopped() from None
+
+    def _stopped(self) -> AgentError:
+        """The error for a harness process that has exited, with the end of its stderr. Waits
+        briefly for the stderr reader, so what the process wrote before exiting is in it."""
+        if self.proc.poll() is not None:
+            self._stderr_reader.join(timeout=2)
+        detail = self._stderr.strip()[-300:]
+        return AgentError(f"{self.harness.name} stopped" + (f": {detail}" if detail else ""))
 
     def request(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
         """Send a command and wait for its response; returns the response's `data`."""
@@ -89,13 +101,13 @@ class Chat:
             while request_id not in self._replies:
                 left = deadline - time.monotonic()
                 if self.closed or self.proc.poll() is not None:
-                    detail = self._stderr.strip()[-300:]
-                    raise AgentError(f"{self.harness.name} stopped" + (f": {detail}" if detail
-                                                                          else ""))
+                    break
                 if left <= 0:
                     raise AgentError(f"{self.harness.name} didn't answer `{kind}` in {timeout}s")
                 self._cond.wait(min(left, 0.5))
-            reply = self._replies.pop(request_id)
+            reply = self._replies.pop(request_id, None)
+        if reply is None:
+            raise self._stopped()
         if not reply.get("success"):
             raise AgentError(reply.get("error") or f"`{kind}` failed")
         return reply.get("data") or {}
