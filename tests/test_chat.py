@@ -45,6 +45,29 @@ for line in sys.stdin:
         if cmd["message"] == "slow":
             out({"type": "tool_execution_start", "toolName": "bash"})
             continue
+        if cmd["message"] == "tool":
+            args = {"command": "pytest", "description": "Running tests"}
+            out({"type": "message_end", "message": {
+                "role": "assistant", "stopReason": "toolUse",
+                "content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": args}]}})
+            out({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash",
+                 "args": args})
+            out({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash",
+                 "args": args, "partialResult": {"content": [{"type": "text", "text": "..."}]}})
+            out({"type": "queue_update", "steering": ["hurry"], "followUp": []})
+            out({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
+                 "isError": False, "result": {
+                     "content": [{"type": "text", "text": "1 failed\nCommand exited with code 1"}],
+                     "details": {"exit_code": 1}}})
+            out({"type": "message_end", "message": {
+                "role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": False,
+                "content": [{"type": "text", "text": "1 failed"}], "details": {"exit_code": 1}}})
+            out({"type": "message_end", "message": {
+                "role": "assistant", "stopReason": "error", "errorMessage": "rate limit",
+                "content": []}})
+            out({"type": "agent_settled"})
+            busy = False
+            continue
         out({"type": "message_update", "message": assistant("Hel")})
         out({"type": "message_end", "message": assistant("Hello!")})
         out({"type": "agent_settled"})
@@ -219,4 +242,33 @@ def test_idle_chats_are_closed(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert chat.closed and chats.all() == []
+    for _ in range(100):  # closing records the run's end just after `closed` is set
+        if "exit_code" in runs.history()[-1]:
+            break
+        time.sleep(0.05)
     assert runs.history()[-1]["exit_code"] == 0
+
+
+def test_chat_events_show_tool_calls_live(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+    api("POST", f"/api/v1/chats/{cid}/messages", {"text": "tool"})
+    seen = api.events(cid, lambda e: e["type"] == "busy" and not e["busy"])
+    by_type = {}
+    for event in seen:
+        by_type.setdefault(event["type"], []).append(event)
+        assert event["at"].endswith("+00:00")
+    start = by_type["tool_start"][0]["call"]
+    assert (start["call_id"], start["title"], start["kind"], start["status"]) == (
+        "c1", "Running tests", "shell", "running")
+    assert start["args"]["command"] == "pytest" and start["started_at"]
+    assert by_type["tool_output"][0] == {**by_type["tool_output"][0], "call_id": "c1",
+                                         "output": "..."}
+    assert by_type["queue"][0]["steering"] == ["hurry"]
+    end = by_type["tool_end"][0]["call"]
+    assert (end["title"], end["status"], end["exit_code"]) == ("Running tests", "error", 1)
+    assert end["args"]["command"] == "pytest" and end["duration_s"] >= 0 and end["ended_at"]
+    tool_step = by_type["step"][1]["steps"][0]
+    assert tool_step["kind"] == "tool" and tool_step["title"] == "Running tests"
+    assert by_type["error"][0]["text"] == "rate limit"

@@ -1,0 +1,314 @@
+"""Turns: saved sessions (Tau, pi, Claude Code) grouped into what the app shows."""
+
+import json
+from pathlib import Path
+
+from tests.test_cli import make_agent
+from tests.test_server import api, tau_session  # noqa: F401  (api is a fixture)
+from tlon import harnesses, registry, runs, threads
+
+T0 = 1796410800.0  # 2026-12-04T19:00:00Z
+
+
+def entry(id_, parent, ts, message):
+    return {"id": id_, "parent_id": parent, "type": "message", "timestamp": T0 + ts,
+            "message": message}
+
+
+def user(text):
+    return {"role": "user", "content": text}
+
+
+def assistant(*parts, stop="toolUse", tokens=100, ms=None, error=None):
+    message = {"role": "assistant", "content": list(parts), "model": "gpt-test",
+               "usage": {"totalTokens": tokens, "cost": {"total": 0.01}}, "stopReason": stop}
+    if ms is not None:
+        message["timing"] = {"timeToFirstOutputMs": 10, "totalDurationMs": ms}
+    if error:
+        message["errorMessage"] = error
+    return message
+
+
+def call(id_, name, **args):
+    return {"type": "toolCall", "id": id_, "name": name, "arguments": args}
+
+
+def result(id_, name, text, details=None, error=False, image=False):
+    content = [{"type": "text", "text": text}]
+    if image:
+        content.append({"type": "image", "data": "AAAA", "mimeType": "image/png"})
+    return {"role": "toolResult", "toolCallId": id_, "toolName": name, "content": content,
+            "details": details or {}, "isError": error}
+
+
+def chain(*items):
+    """Session entries, each the child of the one before; items are (seconds, message)."""
+    entries, parent = [{"id": "s0", "type": "session_info", "timestamp": T0}], "s0"
+    for i, (ts, message) in enumerate(items):
+        entries.append(entry(f"e{i}", parent, ts, message))
+        parent = f"e{i}"
+    return entries
+
+
+ROOT = Path("/agents/demo")
+
+SESSION = chain(
+    (0, user("Tidy the mission")),
+    (12, assistant({"type": "thinking", "thinking": "Let me look."}, ms=12000)),
+    (13, assistant(call("c1", "bash", command="git status", description="Checking the repo"))),
+    (14, result("c1", "bash", "clean", {"exit_code": 0, "duration_seconds": 0.8})),
+    (15, assistant(call("c2", "read", path="/agents/demo/MISSION.md"))),
+    (16, result("c2", "read", "one\ntwo", {"path": "/agents/demo/MISSION.md",
+                                            "truncation": {"output_lines": 48}})),
+    (17, assistant({"type": "text", "text": "Found it, editing."},
+                   call("c3", "edit", path="MISSION.md",
+                        edits=[{"oldText": "a\nb", "newText": "a\nc\nd"}]))),
+    (20, result("c3", "edit", "Successfully replaced 1 block(s).")),
+    (21, assistant(call("c4", "write", path="notes/new.md", content="x\ny\n"))),
+    (22, result("c4", "write", "ok")),
+    (23, assistant(call("c5", "bash", command="pytest", description="Running tests"))),
+    (64, result("c5", "bash", "1 failed\n\nCommand exited with code 1",
+                {"exit_code": 1, "duration_seconds": 41})),
+    (65, user("also check the README")),
+    (100, assistant({"type": "text", "text": "Done: **tidied**."}, stop="stop", tokens=200)),
+    # Turn 2: an attachment, an image read, no tools afterwards
+    (200, user("What's this?\n\nAttached files:\n- attachments/2026-12-04/chart.png")),
+    (201, assistant(call("c6", "read", path="attachments/2026-12-04/chart.png"))),
+    (202, result("c6", "read", "Read image file [image/png]",
+                 {"path": "/agents/demo/attachments/2026-12-04/chart.png",
+                  "mime_type": "image/png"}, image=True)),
+    (210, assistant({"type": "text", "text": "A chart."}, stop="stop")),
+    # Turn 3: stopped; turn 4: a model error; turn 5: thinking only
+    (300, user("slow")),
+    (301, assistant(call("c7", "bash", command="sleep 100", description="Waiting"))),
+    (309, assistant({"type": "text", "text": "partial"}, stop="aborted")),
+    (400, user("again")),
+    (401, assistant(stop="error", error="rate limit reached")),
+    (500, user("hmm")),
+    (501, assistant({"type": "thinking", "thinking": "Easy."}, ms=12000)),
+    (512, assistant({"type": "text", "text": "Yes."}, stop="stop")),
+)
+
+
+def text(entries):
+    return "\n".join(json.dumps(e) for e in entries)
+
+
+def test_turns_group_a_tau_session():
+    messages = harnesses.get("tau").messages(text(SESSION))
+    turns = threads.turns(messages, ROOT)
+    assert [t["status"] for t in turns] == ["done", "done", "stopped", "error", "done"]
+
+    first = turns[0]
+    assert first["user"]["text"] == "Tidy the mission" and first["user"]["attachments"] == []
+    assert first["started_at"] == "2026-12-04T19:00:00+00:00"
+    kinds = [(w["type"], w.get("title") or w.get("text")) for w in first["work"]]
+    assert kinds == [
+        ("thinking", "Let me look."), ("tool", "Checking the repo"), ("tool", "Read MISSION.md"),
+        ("text", "Found it, editing."), ("tool", "Edited MISSION.md"),
+        ("tool", "Wrote notes/new.md"), ("tool", "Running tests"),
+        ("steer", "also check the README")]
+    thinking, bash, read, _, edit, write, tests, _ = first["work"]
+    assert thinking["duration_s"] == 12
+    assert bash | {"output": "clean"} == bash and bash["kind"] == "shell"
+    assert (bash["status"], bash["exit_code"], bash["duration_s"]) == ("ok", 0, 0.8)
+    assert bash["args"] == {"command": "git status", "description": "Checking the repo"}
+    assert (read["kind"], read["path"], read["lines"], read["duration_s"]) == (
+        "read", "MISSION.md", 48, 1)
+    assert (edit["added"], edit["removed"], edit["change"]) == (2, 1, "edited")
+    assert edit["diff"].splitlines()[1:] == [" a", "-b", "+c", "+d"]
+    assert (write["kind"], write["added"], write["change"]) == ("write", 2, "new")
+    assert (tests["status"], tests["exit_code"], tests["duration_s"]) == ("error", 1, 41)
+    assert first["reply"]["text"] == "Done: **tidied**."
+    assert first["reply"]["tokens"] == 800 and first["reply"]["model"] == "gpt-test"
+    assert first["usage"]["tokens"] == 800
+    assert first["summary"] == {"tool_calls": 5, "failed": 1, "steers": 1, "stopped": False,
+                                "elapsed_s": 100, "thinking_s": 12}
+    assert first["files"] == [{"path": "MISSION.md", "change": "edited"},
+                              {"path": "notes/new.md", "change": "new"}]
+
+    second = turns[1]
+    assert second["user"]["text"] == "What's this?"
+    assert second["user"]["attachments"] == [
+        {"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "kind": "image"}]
+    image = second["work"][0]
+    assert image["title"] == "Read attachments/2026-12-04/chart.png"
+    assert image["image"] == {"mime_type": "image/png"} and "lines" not in image
+    assert second["files"] == [] and second["reply"]["text"] == "A chart."
+
+    stopped = turns[2]
+    assert stopped["reply"] is None and stopped["summary"]["stopped"] is True
+    assert [w["type"] for w in stopped["work"]] == ["tool", "text"]
+    assert stopped["work"][0]["status"] == "stopped"
+
+    assert turns[3]["error"] == "rate limit reached" and turns[3]["reply"] is None
+
+    thought = turns[4]
+    assert thought["summary"]["tool_calls"] == 0 and thought["summary"]["thinking_s"] == 12
+    assert thought["summary"]["elapsed_s"] == 12 and thought["reply"]["text"] == "Yes."
+
+
+def test_live_turn_runs_and_new_runs_start_new_turns():
+    entries = chain(
+        (0, user("go")),
+        (1, assistant(call("c1", "bash", command="make", description="Building"))),
+    )
+    messages = harnesses.get("tau").messages(text(entries))
+    (turn,) = threads.turns(messages, ROOT, live=True)
+    assert turn["status"] == "running" and turn["ended_at"] is None
+    assert turn["work"][0]["status"] == "running" and turn["reply"] is None
+    (turn,) = threads.turns(messages, ROOT, live=False)
+    assert turn["status"] == "stopped" and turn["work"][0]["status"] == "stopped"
+
+    # The process died mid-turn; a later run's message is a new turn, not a steer.
+    entries = chain(
+        (0, user("go")),
+        (1, assistant(call("c1", "bash", command="make", description="Building"))),
+        (2, result("c1", "bash", "ok", {"exit_code": 0})),
+        (60, user("are you there?")),
+    )
+    messages = harnesses.get("tau").messages(text(entries))
+    assert [t["user"]["text"] for t in threads.turns(messages, ROOT)] == ["go"]
+    later = threads.turns(messages, ROOT, run_starts=["2026-12-04T19:00:30+00:00"])
+    assert [t["user"]["text"] for t in later] == ["go", "are you there?"]
+
+
+def test_long_output_is_cut_and_served_whole():
+    big = "line\n" * 3000
+    entries = chain(
+        (0, user("go")),
+        (1, assistant(call("c1", "bash", command="cat big", description="Reading big",
+                           ))),
+        (2, result("c1", "bash", big, {"exit_code": 0})),
+        (3, assistant(call("c2", "write", path="big.md", content="x" * 5000))),
+        (4, result("c2", "write", "ok")),
+        (5, assistant({"type": "text", "text": "ok"}, stop="stop")),
+    )
+    messages = harnesses.get("tau").messages(text(entries))
+    tool, write = threads.turns(messages, ROOT)[0]["work"]
+    assert tool["output_truncated"] is True and tool["output_chars"] == len(big)
+    assert len(tool["output"]) < 4100 and "more characters" in tool["output"]
+    assert write["args_truncated"] is True and len(write["args"]["content"]) < 2100
+    full = threads.find_call(messages, "c1", ROOT)
+    assert full["output"] == big and "output_truncated" not in full
+    assert threads.find_call(messages, "c2", ROOT)["args"]["content"] == "x" * 5000
+    assert threads.find_call(messages, "nope", ROOT) is None
+
+
+def test_claude_and_pi_sessions_make_turns():
+    claude = [
+        {"type": "user", "uuid": "u1", "parentUuid": None, "timestamp": "2026-12-06T10:00:00Z",
+         "message": {"role": "user", "content": "Dream."}},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+         "timestamp": "2026-12-06T10:00:05Z",
+         "message": {"id": "msg1", "role": "assistant", "stop_reason": "tool_use",
+                     "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                  "input": {"command": "false", "description": "Failing"}}],
+                     "usage": {"input_tokens": 10, "output_tokens": 5}}},
+        {"type": "assistant", "uuid": "a2", "parentUuid": "a1",
+         "timestamp": "2026-12-06T10:00:06Z",
+         "message": {"id": "msg1", "role": "assistant", "stop_reason": "tool_use",
+                     "content": [{"type": "tool_use", "id": "t2", "name": "Write",
+                                  "input": {"file_path": "/agents/demo/MEMORY.md",
+                                            "content": "a\n"}}],
+                     "usage": {"input_tokens": 10, "output_tokens": 5}}},
+        # Parallel calls: this result hangs off a side branch, but its call is on the branch.
+        {"type": "user", "uuid": "r1", "parentUuid": "a1", "timestamp": "2026-12-06T10:00:07Z",
+         "toolUseResult": {"stdout": "", "stderr": "", "interrupted": False},
+         "message": {"role": "user", "content": [
+             {"type": "tool_result", "tool_use_id": "t1", "content": "Exit code 1",
+              "is_error": True}]}},
+        {"type": "user", "uuid": "r2", "parentUuid": "a2", "timestamp": "2026-12-06T10:00:08Z",
+         "toolUseResult": {"type": "update", "filePath": "/agents/demo/MEMORY.md"},
+         "message": {"role": "user", "content": [
+             {"type": "tool_result", "tool_use_id": "t2", "content": "Updated"}]}},
+        {"type": "assistant", "uuid": "a3", "parentUuid": "r2",
+         "timestamp": "2026-12-06T10:01:42Z",
+         "message": {"id": "msg2", "role": "assistant", "stop_reason": "end_turn",
+                     "content": [{"type": "text", "text": "Done."}],
+                     "usage": {"input_tokens": 100, "output_tokens": 20}}},
+        {"type": "user", "uuid": "u2", "parentUuid": "a3", "timestamp": "2026-12-06T10:02:00Z",
+         "message": {"role": "user", "content": "more"}},
+        {"type": "assistant", "uuid": "a4", "parentUuid": "u2",
+         "timestamp": "2026-12-06T10:02:01Z",
+         "message": {"id": "msg3", "role": "assistant", "stop_reason": "tool_use",
+                     "content": [{"type": "tool_use", "id": "t3", "name": "Grep",
+                                  "input": {"pattern": "TODO"}}]}},
+        {"type": "user", "uuid": "u3", "parentUuid": "a4", "timestamp": "2026-12-06T10:02:03Z",
+         "message": {"role": "user", "content": [
+             {"type": "text", "text": "[Request interrupted by user for tool use]"}]}},
+    ]
+    turns = threads.turns(harnesses.get("claude").messages(text(claude)), ROOT)
+    first, second = turns
+    bash, write = first["work"]
+    assert (bash["title"], bash["status"], bash["exit_code"]) == ("Failing", "error", 1)
+    assert bash["duration_s"] == 1  # from the last model call entry to its result
+    assert (write["title"], write["change"]) == ("Wrote MEMORY.md", "edited")
+    assert first["files"] == [{"path": "MEMORY.md", "change": "edited"}]
+    assert first["reply"]["text"] == "Done." and first["usage"]["tokens"] == 135
+    assert first["summary"]["elapsed_s"] == 102 and first["summary"]["failed"] == 1
+    assert second["status"] == "stopped" and second["work"][0]["title"] == "Searched TODO"
+
+    pi = [
+        {"type": "session", "id": "p0", "timestamp": "2026-12-06T10:00:00Z"},
+        {"type": "message", "id": "p1", "parentId": "p0", "timestamp": "2026-12-06T10:00:00Z",
+         "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]}},
+        {"type": "message", "id": "p2", "parentId": "p1", "timestamp": "2026-12-06T10:00:02Z",
+         "message": assistant(call("k1", "bash", command="ls"))},
+        {"type": "message", "id": "p3", "parentId": "p2", "timestamp": "2026-12-06T10:00:09Z",
+         "message": {**result("k1", "bash", "a.md"), "durationMs": 1500}},
+        {"type": "message", "id": "p4", "parentId": "p3", "timestamp": "2026-12-06T10:00:10Z",
+         "message": assistant({"type": "text", "text": "One file."}, stop="stop")},
+    ]
+    (turn,) = threads.turns(harnesses.get("pi").messages(text(pi)), ROOT)
+    tool = turn["work"][0]
+    assert (tool["title"], tool["duration_s"], tool["exit_code"]) == ("Ran ls", 1.5, 0)
+    assert turn["reply"]["text"] == "One file."
+
+
+def test_titles_and_attachments():
+    assert threads.tool_title("bash", {"command": "ls -la\nmore"}) == "Ran ls -la"
+    assert threads.tool_title("Glob", {"pattern": "**/*.md"}) == "Searched **/*.md"
+    assert threads.tool_title("WebFetch", {"url": "https://x.dev"}) == "Fetched https://x.dev"
+    assert threads.tool_title("edit", {"path": "/elsewhere/x.md"}, ROOT) == "Edited /elsewhere/x.md"
+    assert threads.tool_title("mcp_thing", {"q": "cats"}) == "mcp_thing cats"
+    assert threads.tool_title("anything", {"description": "Doing it"}) == "Doing it"
+    message = threads.attach("look", ["attachments/2026-12-04/a.pdf"])
+    assert message == "look\n\nAttached files:\n- attachments/2026-12-04/a.pdf"
+    assert threads.split_attachments(message) == ("look", [
+        {"path": "attachments/2026-12-04/a.pdf", "name": "a.pdf", "kind": "file"}])
+    assert threads.split_attachments(threads.attach("", ["attachments/x/b.png"]))[0] == ""
+    assert threads.split_attachments("Attached files: none") == ("Attached files: none", [])
+
+
+def test_thread_route_returns_turns_and_full_calls(tmp_path, api):  # noqa: F811
+    registry.add(make_agent(tmp_path / "a"))
+    runs.start("r1", agent="demo", harness="tau", session_id="sess", mode="chat")
+    runs.end("r1", 0)
+    big = "x" * 9000
+    root = str((tmp_path / "a").resolve())
+    tau_session(tmp_path, "sess", chain(
+        (0, user("go\n\nAttached files:\n- attachments/2026-12-04/a.txt")),
+        (1, assistant(call("c1", "read", path=f"{root}/MISSION.md"))),
+        (2, result("c1", "read", big)),
+        (3, assistant({"type": "text", "text": "done"}, stop="stop")),
+        (4, user("again")),
+        (5, assistant({"type": "text", "text": "ok"}, stop="stop")),
+    ))
+    code, data, _ = api("/api/v1/threads/sess")
+    assert code == 200 and data["turn_total"] == 2 and len(data["turns"]) == 2
+    turn = data["turns"][0]
+    assert turn["work"][0]["title"] == "Read MISSION.md"
+    assert turn["work"][0]["output_truncated"] is True
+    assert turn["user"]["attachments"][0]["name"] == "a.txt"
+    tool_step = data["steps"][1]
+    assert tool_step["call_id"] == "c1" and tool_step["title"] == "Read MISSION.md"
+    assert data["steps"][2]["is_error"] is False and data["steps"][2]["duration_s"] == 1
+    code, data, _ = api("/api/v1/threads/sess?from_turn=1")
+    assert data["from_turn"] == 1 and [t["index"] for t in data["turns"]] == [1]
+    code, data, _ = api("/api/v1/threads/sess/calls/c1")
+    assert code == 200 and data["output"] == big
+    assert api("/api/v1/threads/sess/calls/nope")[0] == 404
+    assert api("/api/v1/threads/sess?from_turn=-1")[0] == 400
+    code, data, _ = api("/api/v1/agents/demo/threads")
+    assert data[0]["title"] == "go"

@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from tlon import AgentError, __version__, harnesses, paths, registry, runs, status
+from tlon import AgentError, __version__, harnesses, paths, registry, runs, status, threads
 from tlon.chat import Chat, Chats
 
 API = "v1"
@@ -105,33 +105,78 @@ def _opening(harness_name: str | None, session_id: str) -> str:
 @functools.lru_cache(maxsize=256)
 def _opening_of(harness_name: str, file: str, mtime_ns: int, size: int) -> str:
     """Cached per file version: a session is parsed again only when it changes."""
+    for m in _messages_of(harness_name, file, mtime_ns, size):
+        if m["role"] == "user":
+            text, files = threads.split_attachments(m["text"])
+            title = _first_line(text) or (files[0]["name"] if files else "")
+            if title:
+                return title
+    return ""
+
+
+@functools.lru_cache(maxsize=32)
+def _messages_of(harness_name: str, file: str, mtime_ns: int, size: int) -> list[dict]:
+    """A session file's messages, parsed once per file version. Callers must not change
+    them."""
     text = Path(file).read_text(encoding="utf-8", errors="replace")
-    steps = harnesses.ADAPTERS[harness_name].thread(text)
-    return next((_first_line(s["text"]) for s in steps if s["kind"] == "user"), "")
+    return harnesses.ADAPTERS[harness_name].messages(text)
 
 
-def thread(session_id: str, since: int = 0) -> dict:
-    """A conversation as the harness saved it, with the tlon runs that took part. `since`
-    skips steps the client already has, so a live view can fetch only what's new."""
-    now = _now()
+def _session(session_id: str) -> tuple[list[dict], Path | None, list[dict]]:
+    """A recorded session: its runs, the harness's file and its messages."""
     group = [r for r in runs.history() if r.get("session_id") == session_id]
     if not group:
         raise NotFound(f"no run recorded session {session_id!r}")
-    harness = harnesses.ADAPTERS.get(group[0].get("harness", ""))
+    harness_name = group[0].get("harness", "")
+    harness = harnesses.ADAPTERS.get(harness_name)
     file = harness.session_file(session_id) if harness else None
-    steps = harness.thread(file.read_text(encoding="utf-8", errors="replace")) if file else []
+    messages = []
+    if file:
+        stat = file.stat()
+        messages = _messages_of(harness_name, str(file), stat.st_mtime_ns, stat.st_size)
+    return group, file, messages
+
+
+def _root(agent_name: str | None) -> Path | None:
+    """The agent's folder, so tool paths inside it read as relative ones."""
+    agent = registry.load().get(agent_name or "")
+    return Path(agent) if agent else None
+
+
+def thread(session_id: str, since: int = 0, from_turn: int = 0) -> dict:
+    """A conversation as the harness saved it, with the tlon runs that took part: as a flat
+    list of steps (`since` skips the ones the client has) and as turns (`from_turn` skips
+    finished turns the client has)."""
+    now = _now()
+    group, file, messages = _session(session_id)
+    root = _root(group[0].get("agent"))
+    steps = threads.steps(messages, root)
     summaries = [status.run_summary(r, now) for r in group]
+    live = any(s["status"] == "running" for s in summaries)
+    turns = threads.turns(messages, root, live, [r["started_at"] for r in summaries])
     return {
         "session_id": session_id,
         "agent": group[0].get("agent"),
         "harness": group[0].get("harness"),
         "file": str(file) if file else None,
         "runs": summaries,
-        "live": any(s["status"] == "running" for s in summaries),
+        "live": live,
         "total": len(steps),
         "since": since,
         "steps": steps[since:],
+        "turn_total": len(turns),
+        "from_turn": from_turn,
+        "turns": turns[from_turn:],
     }
+
+
+def thread_call(session_id: str, call_id: str) -> dict:
+    """One tool call of a conversation, with its whole arguments and output."""
+    group, _, messages = _session(session_id)
+    call = threads.find_call(messages, call_id, _root(group[0].get("agent")))
+    if call is None:
+        raise NotFound(f"no tool call {call_id!r} in session {session_id!r}")
+    return call
 
 
 def run_detail(ref: str) -> dict:
@@ -243,7 +288,10 @@ def route(parts: list[str], query: dict, chats: Chats | None = None):
         case ["runs", ref]:
             return run_detail(ref)
         case ["threads", session_id]:
-            return thread(session_id, _int(query, "since", 0, 0, 10**7))
+            return thread(session_id, _int(query, "since", 0, 0, 10**7),
+                          _int(query, "from_turn", 0, 0, 10**7))
+        case ["threads", session_id, "calls", call_id]:
+            return thread_call(session_id, call_id)
         case ["chats"] if chats:
             return [c.info() for c in chats.all()]
         case ["chats", chat_id] if chats:

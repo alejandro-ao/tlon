@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 from tlon import AgentError, harnesses, registry, runs
 
@@ -19,6 +20,10 @@ START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
 IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long; reopening continues it
 MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are dropped
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
 
 
 class Chat:
@@ -42,6 +47,7 @@ class Chat:
         self._next_request = 0
         self._stderr = ""
         self._write = threading.Lock()
+        self._calls: dict[str, tuple[dict, float]] = {}  # running tool calls by call id
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -127,12 +133,27 @@ class Chat:
                         self._replies[event["id"]] = event
                         self._cond.notify_all()
                     continue
-                for out in self.harness.rpc_events(event):
+                for out in self.harness.rpc_events(event, self.agent.path):
                     if out["type"] == "busy":
                         self.busy = out["busy"]
-                    self._emit(out)
+                    self._emit(self._track(out))
         self._emit({"type": "closed"})
         self.close()
+
+    def _track(self, event: dict) -> dict:
+        """Tool calls: a call's end carries what its start said (arguments, title) and how
+        long it ran; the start carries when it began."""
+        call = event.get("call")
+        if event["type"] == "tool_start" and call:
+            call["started_at"] = _now()
+            self._calls[call.get("call_id") or ""] = (call, time.monotonic())
+        elif event["type"] == "tool_end" and call:
+            started = self._calls.pop(call.get("call_id") or "", None)
+            if started:
+                event["call"] = call = {**started[0], **call}
+                call.setdefault("duration_s", round(time.monotonic() - started[1], 3))
+            call["ended_at"] = _now()
+        return event
 
     def _read_stderr(self) -> None:
         for line in self.proc.stderr:
@@ -141,7 +162,7 @@ class Chat:
     def _emit(self, event: dict) -> None:
         with self._cond:
             self._seq += 1
-            self.events.append({"seq": self._seq, **event})
+            self.events.append({"seq": self._seq, "at": _now(), **event})
             del self.events[:-MAX_EVENTS]
             self.activity = time.monotonic()
             self._cond.notify_all()
