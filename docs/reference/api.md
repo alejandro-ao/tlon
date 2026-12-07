@@ -145,7 +145,7 @@ A tool call:
 | `title` | The call's `description` argument when it has one (Tau's bash always does), else a verb and its target: "Read MISSION.md", "Edited notes/x.md", "Wrote …", "Searched …", "Ran …" |
 | `args` | Its arguments; strings over 2,000 characters are cut and `args_truncated` is `true` |
 | `path` | The file a read, write or edit works on, relative to the agent's folder when inside it |
-| `status` | `ok`, `error` (the tool failed, or a shell command exited non-zero), `running`, or `stopped` (it never finished) |
+| `status` | `ok`, `error` (the tool failed, or a shell command exited non-zero), `running`, or `stopped` (it never finished, or stopping the agent cancelled it; not counted in `failed`) |
 | `exit_code` | Shell calls only |
 | `duration_s` | How long it ran: the harness's own figure when it records one (Tau's bash, pi), else the time from the model's request to the result, approximate when calls ran in parallel |
 | `output` | What it returned, as text. Over 4,000 characters it's cut to its first 1,000 and last 3,000, with `output_truncated: true` and `output_chars`; `/threads/<session_id>/calls/<call_id>` returns it whole. `full_output_path` is where the harness saved an output too long for its own record. |

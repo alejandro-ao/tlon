@@ -517,7 +517,11 @@ def finish(call: dict, result: dict, limit: int | None = TEXT_LIMIT) -> dict:
     if code is not None and kind == "shell":
         call["exit_code"] = code
     failed = result.get("is_error") or (kind == "shell" and code not in (0, None))
-    call["status"] = "error" if failed else "ok"
+    # Stopping the agent cancels the running call (Tau: `details.cancelled`, exit -9): that's
+    # the stop, not a failure.
+    stopped = details.get("cancelled") is True
+    call["status"] = "stopped" if stopped else "error" if failed else "ok"
+    failed = failed and not stopped
     duration = details.get("duration_seconds") if isinstance(
         details.get("duration_seconds"), int | float) else result.get("duration_s")
     if duration is not None:

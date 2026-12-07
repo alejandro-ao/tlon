@@ -474,3 +474,25 @@ def test_edit_diffs_from_json_edits_and_saved_patches():
     threads.finish(call_, {"text": "ok", "details": claude})
     assert call_["diff"] == "@@ -7,2 +7,3 @@\n keep\n-old\n+new\n+more"
     assert (call_["added"], call_["removed"]) == (2, 1)
+
+
+def test_a_call_cancelled_by_a_stop_is_stopped_not_failed():
+    call_ = threads.tool_call({"call_id": "c1", "name": "bash",
+                               "args": {"command": "sleep 30", "description": "Waiting"}}, ROOT)
+    threads.finish(call_, {"text": "(no output)\n\nCommand cancelled", "is_error": False,
+                           "details": {"exit_code": -9, "cancelled": True,
+                                       "duration_seconds": 0.27}})
+    assert call_["status"] == "stopped"
+    assert call_["exit_code"] == -9
+
+    session = chain(
+        (0, user("wait")),
+        (1, assistant(call("c1", "bash", command="sleep 30", description="Waiting"))),
+        (2, result("c1", "bash", "(no output)\n\nCommand cancelled",
+                   {"exit_code": -9, "cancelled": True})),
+        (3, assistant(stop="aborted")),
+    )
+    (turn,) = threads.turns(harnesses.get("tau").messages(text(session)), ROOT)
+    assert turn["status"] == "stopped"
+    assert turn["work"][0]["status"] == "stopped"
+    assert (turn["summary"]["failed"], turn["summary"]["stopped"]) == (0, True)
