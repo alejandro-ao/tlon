@@ -29,11 +29,24 @@ def assistant(text, tokens=100):
     return {"role": "assistant", "content": [{"type": "text", "text": text}],
             "model": "gpt-test", "usage": {"totalTokens": tokens, "cost": {"total": 0.001}}}
 busy = False
+models = [{"id": "gpt-test", "name": "GPT Test", "provider": "openai", "api": "x"},
+          {"id": "qwen-test", "provider": "hf", "api": "x"}]
+model = models[0]
 for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy})
+        reply(cmd, {"sessionId": session, "isStreaming": busy, "model": model})
+    elif kind == "get_available_models":
+        reply(cmd, {"models": models})
+    elif kind == "set_model":
+        found = [m for m in models if m["id"] == cmd["modelId"]
+                 and m["provider"] == cmd.get("provider")]
+        if not found:
+            reply(cmd, ok=False, error=f"unknown model {cmd['modelId']}")
+            continue
+        model = found[0]
+        reply(cmd, model)
     elif kind == "prompt":
         if busy:
             reply(cmd, ok=False, error="already streaming")
@@ -219,6 +232,29 @@ def test_chat_errors(tmp_path, monkeypatch, api):
     assert api("GET", "/api/v1/chats/nope")[0] == 404
     assert api("DELETE", "/api/v1/chats/nope")[0] == 404
     assert api("GET", f"/api/v1/chats/nope/events?token={TOKEN}")[0] == 404
+
+
+def test_chat_models(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {})
+    gpt = {"provider": "openai", "id": "gpt-test", "name": "GPT Test"}
+    qwen = {"provider": "hf", "id": "qwen-test", "name": "qwen-test"}
+    assert chat["model"] == gpt
+    cid = chat["chat_id"]
+    assert api("GET", f"/api/v1/chats/{cid}/models") == (200, {"current": gpt,
+                                                              "models": [gpt, qwen]})
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        == (200, {"current": qwen})
+    assert api("GET", f"/api/v1/chats/{cid}")[1]["model"] == qwen
+    assert api("GET", f"/api/v1/chats/{cid}/models")[1]["current"] == qwen
+    code, data = api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "nope"})
+    assert code == 502 and "unknown model" in data["error"]
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf"})[0] == 400
+    monkeypatch.setattr(harnesses.Tau, "rpc_models", False)
+    code, data = api("GET", f"/api/v1/chats/{cid}/models")
+    assert code == 400 and "can't switch models" in data["error"]
+    assert api("GET", "/api/v1/chats/nope/models")[0] == 404
 
 
 def test_harness_that_fails_to_start(tmp_path, monkeypatch, api):

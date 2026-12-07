@@ -22,6 +22,7 @@ class Harness(Protocol):
     # True if `chat` can start the session under an id tlon picks; otherwise the CLI finds
     # the session a chat created with `sessions`.
     presets_chat_session: bool
+    rpc_models: bool  # its RPC mode lists models and switches a chat's model
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
 
@@ -299,6 +300,7 @@ def last_assistant_text(output: str) -> str:
 class Tau:
     name = "tau"
     presets_chat_session = False
+    rpc_models = True
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
@@ -374,6 +376,7 @@ class Pi:
 
     name = "pi"
     presets_chat_session = True
+    rpc_models = False
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`."""
@@ -438,6 +441,7 @@ class Claude:
 
     name = "claude"
     presets_chat_session = True
+    rpc_models = False
     permission_mode = "bypassPermissions"
 
     def _context(self, agent: Agent) -> str:

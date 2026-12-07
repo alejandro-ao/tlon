@@ -224,12 +224,16 @@ def thread_call(session_id: str, call_id: str) -> dict:
     return call
 
 
+STDERR_TAIL = 4000  # characters of a run's stderr that run details include
+
+
 def run_detail(ref: str) -> dict:
     try:
         run = runs.find(ref)
     except AgentError as exc:
         raise NotFound(str(exc)) from None
-    detail = status.run_summary(run, _now())
+    now = _now()
+    detail = status.run_summary(run, now)
     detail.update(agent=run.get("agent"), prompt=run.get("prompt"),
                   session_id=run.get("session_id"), final_text="", transcript=[])
     log = Path(run["log"]) if run.get("log") else None
@@ -238,7 +242,57 @@ def run_detail(ref: str) -> dict:
         output = log.read_text(encoding="utf-8", errors="replace")
         detail["final_text"] = harness.final_text(output)
         detail["transcript"] = harness.transcript(output)
+    history = runs.history()
+    detail["stderr"] = _stderr_tail(run, history)
+    detail["error"] = _error_line(detail) if detail["status"] == "failed" else None
+    detail["retries"] = [status.run_summary(r, now, read_log=False)
+                         for r in _automatic_retries(run, history)]
     return detail
+
+
+def _stderr_tail(run: dict, history: list[dict]) -> str:
+    """The end of a run's stderr: its own file for runs started from the API, else its job's
+    (launchd appends every run of a job to one file, so only for the job's latest run)."""
+    agent = run.get("agent") or ""
+    own = paths.logs_dir() / agent / f"{run['run_id']}.err.log"
+    file = own
+    if not own.is_file() and run.get("job") and not run.get("retry"):
+        after = history[next((i for i, r in enumerate(history)
+                              if r["run_id"] == run["run_id"]), len(history)) + 1:]
+        if any(r.get("agent") == agent and r.get("job") == run["job"] and not r.get("retry")
+               for r in after):
+            return ""
+        file = paths.logs_dir() / agent / f"{run['job']}.err.log"
+    try:
+        text = file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text[-STDERR_TAIL:].strip("\n")
+
+
+def _error_line(detail: dict) -> str:
+    """Why a failed run failed, in one line: its last error step, else the last line of its
+    stderr, else its exit code."""
+    for step in reversed(detail["transcript"]):
+        text = str(step.get("text") or "").strip()
+        if step.get("kind") == "error" and text:
+            return text.splitlines()[0][:300]
+    lines = [line for line in detail["stderr"].splitlines() if line.strip()]
+    if lines:
+        return lines[-1].strip().removeprefix("tlon: ")[:300]
+    return f"exit {detail['exit_code']}"
+
+
+def _automatic_retries(run: dict, history: list[dict]) -> list[dict]:
+    """The automatic retries that followed a run (each resumes the one before), in order."""
+    chain, previous = [], run["run_id"]
+    while True:
+        nxt = next((r for r in history if r.get("retry") and r.get("resumed_from") == previous),
+                   None)
+        if nxt is None:
+            return chain
+        chain.append(nxt)
+        previous = nxt["run_id"]
 
 
 def agent_file(name: str, relative: str) -> dict:
@@ -466,6 +520,9 @@ def post(chats: Chats, parts: list[str], body: dict):
         case ["chats", chat_id, "abort"]:
             _chat(chats, chat_id).abort()
             return {}
+        case ["chats", chat_id, "model"]:
+            chat = _model_chat(chats, chat_id)
+            return chat.set_model(_text(body, "provider"), _text(body, "model"))
     raise NotFound("not found")
 
 
@@ -505,13 +562,20 @@ def _chat(chats: Chats, chat_id: str) -> Chat:
     return chat
 
 
+def _model_chat(chats: Chats, chat_id: str) -> Chat:
+    chat = _chat(chats, chat_id)
+    if not chat.harness.rpc_models:
+        raise BadRequest(f"{chat.harness.name} chats can't switch models")
+    return chat
+
+
 def route(parts: list[str], query: dict, chats: Chats | None = None,
           max_upload: int = attachments.DEFAULT_LIMIT):
     """The JSON for a GET under /api/v1; `parts` are the path segments after it."""
     match parts:
         case []:
             return {"name": "tlon", "api": API, "version": __version__,
-                    "max_upload_bytes": max_upload}
+                    "max_upload_bytes": max_upload, "home": str(paths.home())}
         case ["status"]:
             return status.collect()
         case ["agents", name]:
@@ -537,6 +601,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
                 return chats.get(chat_id).info()
             except LookupError as exc:
                 raise NotFound(str(exc)) from None
+        case ["chats", chat_id, "models"] if chats:
+            return _model_chat(chats, chat_id).models()
     raise NotFound("not found")
 
 

@@ -37,7 +37,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 
 | Route | Returns |
 | --- | --- |
-| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600}` |
+| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600, "home": "/Users/you/.tlon"}` (`home` is the tlon home folder this server reads) |
 | `/api/v1/status` | Every agent, the same as `tlon status --json` |
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
@@ -73,7 +73,11 @@ The objects `tlon status --json` prints: `name`, `path`, `description`, `harness
 }
 ```
 
-`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text` and `transcript`.
+`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
+
+- `stderr`: the end of what the run wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`); a scheduled job's runs share `logs/<agent>/<job>.err.log`, so only the job's latest run gets it.
+- `error`: for a failed run, why, in one line: its last error step, else the last line of `stderr`, else `exit N`. `null` otherwise.
+- `retries`: the automatic retries that followed it (run summaries, in order), so an app can say "retry 1 of 1 failed too".
 
 ### Threads
 
@@ -219,6 +223,8 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
+| `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
+| `POST /api/v1/chats/<chat_id>/model` `{"provider": "hf", "model": "Qwen/Qwen3-Coder"}` | Switches the chat's model (Tau's `set_model`); its next model call uses it. Returns `{"current": {…}}`; 502 if the harness refuses it. |
 
 `POST` bodies must be JSON objects sent with `Content-Type: application/json` (1 MB at most).
 
@@ -226,8 +232,11 @@ A chat:
 
 ```json
 {"chat_id": "0a2766c4-…", "agent": "content-bot", "harness": "tau",
- "session_id": "dda63b6c…", "busy": false, "closed": false, "last_seq": 7}
+ "session_id": "dda63b6c…", "model": {"provider": "hf", "id": "Qwen/Qwen3-Coder",
+ "name": "Qwen3 Coder"}, "busy": false, "closed": false, "last_seq": 7}
 ```
+
+`model` is the model the chat uses now (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models.
 
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 

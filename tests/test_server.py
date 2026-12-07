@@ -61,6 +61,7 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1")
     assert code == 200 and data["api"] == "v1"
+    assert data["home"] == os.environ["TLON_HOME"]
     code, data, _ = api("/api/v1/status")
     assert data["agents"][0]["name"] == "demo"
     code, data, _ = api("/api/v1/agents/demo")
@@ -73,6 +74,7 @@ def test_routes(tmp_path, monkeypatch, api):
     assert data["prompt"] == "write a post" and data["final_text"] == "Hello there"
     assert data["session_id"] == run_id
     assert [s["kind"] for s in data["transcript"]] == ["user", "text", "thinking", "text"]
+    assert data["error"] is None and data["retries"] == [] and data["stderr"] == ""
 
     code, data, _ = api("/api/v1/agents/demo/threads")
     assert data == [{"session_id": run_id, "harness": "tau", "title": "write a post",
@@ -97,6 +99,31 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1/agents/demo/files?path=MISSION.md")
     assert data["text"] == "mission"
+
+
+def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
+    registry.add(make_agent(tmp_path / "a"))
+    runs.start("r1", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r1", 1)
+    runs.start("r2", agent="demo", harness="tau", job="dream", mode="resume", retry=True,
+               resumed_from="r1")
+    runs.end("r2", 1)
+    err = server.paths.logs_dir() / "demo" / "dream.err.log"
+    err.parent.mkdir(parents=True, exist_ok=True)
+    err.write_text("starting\nRate limit reached.\n")
+    code, data, _ = api("/api/v1/runs/r1")
+    assert code == 200 and data["status"] == "failed"
+    assert data["stderr"] == "starting\nRate limit reached."
+    assert data["error"] == "Rate limit reached."
+    assert [(r["run_id"], r["status"]) for r in data["retries"]] == [("r2", "failed")]
+    # A later run of the job writes to the same file: older runs don't claim it.
+    runs.start("r3", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r3", 2)
+    assert api("/api/v1/runs/r1")[1]["stderr"] == ""
+    assert api("/api/v1/runs/r1")[1]["error"] == "exit 1"
+    # A run started from the API has its own stderr file.
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text("tlon: tau not found\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau not found"
 
 
 def test_auth_host_and_cors(tmp_path, api):

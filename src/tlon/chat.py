@@ -26,6 +26,15 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _model(wire) -> dict | None:
+    """A model as the harness's RPC describes it (Tau: `provider`, `id`, `name`, ...),
+    reduced to what apps show."""
+    if not isinstance(wire, dict) or not wire.get("id"):
+        return None
+    return {"provider": str(wire.get("provider") or ""), "id": str(wire["id"]),
+            "name": str(wire.get("name") or wire["id"])}
+
+
 class Chat:
     def __init__(self, agent_name: str, session_id: str | None = None):
         self.agent = registry.get(agent_name)
@@ -65,6 +74,7 @@ class Chat:
             self.close(record=False)
             raise
         self.session_id = state.get("sessionId") or session_id
+        self.model = _model(state.get("model"))
         record = {"resumed_from_session": session_id} if session_id else {}
         runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                    session_id=self.session_id, log=str(self.log), mode="chat", via="api",
@@ -121,6 +131,19 @@ class Chat:
         kind = "steer" if self.busy else "prompt"
         self.request(kind, message=text)
         return kind
+
+    def models(self) -> dict:
+        """The models the harness offers this chat, and the one it uses now."""
+        data = self.request("get_available_models")
+        models = [m for m in map(_model, data.get("models") or []) if m]
+        return {"current": self.model, "models": models}
+
+    def set_model(self, provider: str, model: str) -> dict:
+        """Switch the chat's model; its next model call uses it."""
+        self.activity = time.monotonic()
+        self.model = _model(self.request("set_model", provider=provider, modelId=model)) or {
+            "provider": provider, "id": model, "name": model}
+        return {"current": self.model}
 
     def abort(self) -> None:
         self.activity = time.monotonic()
@@ -227,8 +250,8 @@ class Chat:
 
     def info(self) -> dict:
         return {"chat_id": self.id, "agent": self.agent.name, "harness": self.harness.name,
-                "session_id": self.session_id, "busy": self.busy, "closed": self.closed,
-                "last_seq": self._seq}
+                "session_id": self.session_id, "model": self.model, "busy": self.busy,
+                "closed": self.closed, "last_seq": self._seq}
 
 
 class Chats:
