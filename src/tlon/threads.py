@@ -177,6 +177,23 @@ def pi_messages(text: str) -> list[dict]:
 CLAUDE_STOPS = {"tool_use": "tool", "end_turn": "end", "max_tokens": "end",
                 "stop_sequence": "end", "refusal": "end"}
 INTERRUPTED = "[Request interrupted by user"
+COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+COMMAND_OUTPUT = ("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>")
+
+
+def claude_user_text(text: str) -> str | None:
+    """What you typed, as Claude Code saves it: a slash command is `/name args`; a local
+    command's output or caveat is `None` (left out, it isn't a message)."""
+    head = text.lstrip()
+    if head.startswith(COMMAND_OUTPUT):
+        return None
+    if head.startswith(("<command-name>", "<command-message>")):
+        name = COMMAND.search(text)
+        if name:
+            args = COMMAND_ARGS.search(text)
+            return f"{name.group(1).strip()} {args.group(1).strip() if args else ''}".strip()
+    return text
 
 
 def claude_messages(text: str) -> list[dict]:
@@ -206,14 +223,16 @@ def claude_messages(text: str) -> list[dict]:
     chosen = [e for e in entries if id(e) in on_branch or (is_message(e) and stray_result(e))]
     found = []
     for entry in chosen:
-        if entry.get("isMeta"):
+        if entry.get("isMeta") or entry.get("isCompactSummary"):
             continue
         message, at = entry["message"], iso(entry.get("timestamp"))
         base = {"entry": str(entry.get("uuid", "")), "at": at}
         content = message.get("content")
         if entry["type"] == "user":
             if isinstance(content, str):
-                found.append({"role": "user", "text": content, "images": 0, **base})
+                said_text = claude_user_text(content)
+                if said_text is not None:
+                    found.append({"role": "user", "text": said_text, "images": 0, **base})
                 continue
             extra = entry.get("toolUseResult")
             said: dict | None = None  # the entry's text and pasted images, as one message
@@ -235,6 +254,12 @@ def claude_messages(text: str) -> list[dict]:
                         said["images"] += 1
                     elif part.get("text"):
                         said["text"] = "\n\n".join(t for t in (said["text"], part["text"]) if t)
+            if said is not None:
+                said_text = claude_user_text(said["text"])
+                if said_text is None and not said["images"]:
+                    found = [m for m in found if m is not said]
+                else:
+                    said["text"] = said_text or ""
             continue
         parts = []
         for part in content or []:
@@ -347,7 +372,13 @@ def _edits(name: str | None, args: dict) -> list[tuple[str, str]]:
     """The (old, new) text pairs of an edit call, in any harness's argument shape."""
     pairs = []
     raw = args.get("edits")
-    for edit in raw if isinstance(raw, list) else [args]:
+    if isinstance(raw, str):  # Tau accepts the list as a JSON string too
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = None
+    edits = [*raw, args] if isinstance(raw, list) else [args]
+    for edit in edits:
         if not isinstance(edit, dict):
             continue
         old = edit.get("oldText", edit.get("old_string", edit.get("old_str")))
@@ -363,15 +394,49 @@ def diff(name: str | None, args: dict) -> tuple[str, int, int]:
     if tool_kind(name) == "write":
         content = _string(args, "content")
         return "", len(content.splitlines()) if content else 0, 0
-    lines, added, removed = [], 0, 0
+    lines = []
     for old, new in _edits(name, args):
-        for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2):
-            if line.startswith(("---", "+++")):
+        lines += _hunks(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="",
+                                             n=2))
+    return _counted(lines)
+
+
+def _hunks(lines) -> list[str]:
+    """A unified diff's lines from its first `@@` on: the `---`/`+++` file headers go."""
+    found, started = [], False
+    for line in lines:
+        started = started or line.startswith("@@")
+        if started:
+            found.append(line.rstrip("\r\n"))
+    return found
+
+
+def _counted(lines: list[str]) -> tuple[str, int, int]:
+    body = [line for line in lines if not line.startswith("@@")]
+    return ("\n".join(lines), sum(line.startswith("+") for line in body),
+            sum(line.startswith("-") for line in body))
+
+
+def saved_diff(details: dict) -> tuple[str, int, int] | None:
+    """An edit's diff as the harness saved it with the result, with the file's own line
+    numbers: Tau's `patch` (a unified diff), Claude Code's `structuredPatch` (hunks)."""
+    patch = details.get("patch")
+    if isinstance(patch, str) and patch.strip():
+        lines = _hunks(patch.splitlines())
+        return _counted(lines) if lines else None
+    hunks = details.get("structuredPatch")
+    if isinstance(hunks, list) and hunks:
+        lines = []
+        for hunk in hunks:
+            if not isinstance(hunk, dict):
                 continue
-            lines.append(line)
-            added += line.startswith("+")
-            removed += line.startswith("-")
-    return "\n".join(lines), added, removed
+            numbers = [hunk.get(k) for k in ("oldStart", "oldLines", "newStart", "newLines")]
+            if not all(isinstance(n, int) for n in numbers):
+                continue
+            lines.append("@@ -{},{} +{},{} @@".format(*numbers))
+            lines += [str(line) for line in hunk.get("lines") or []]
+        return _counted(lines) if lines else None
+    return None
 
 
 def cut(text: str, limit: int | None = TEXT_LIMIT) -> tuple[str, bool]:
@@ -471,6 +536,14 @@ def finish(call: dict, result: dict, limit: int | None = TEXT_LIMIT) -> dict:
             file_lines = file.get("numLines") if isinstance(file.get("numLines"), int) else None
             lines = file_lines if file_lines is not None else len(output.splitlines())
         call["lines"] = lines
+    saved = saved_diff(details) if kind == "edit" and not failed else None
+    if saved:
+        text, added, removed = saved
+        call.update(added=added, removed=removed)
+        call["diff"], diff_cut = cut(text, limit)
+        call.pop("diff_truncated", None)
+        if diff_cut:
+            call["diff_truncated"] = True
     if kind == "write" and details.get("type") in ("create", "update"):
         call["change"] = "new" if details["type"] == "create" else "edited"
     for key in ("full_output_path", "persistedOutputPath"):
@@ -518,6 +591,30 @@ def _usage_add(total: dict, usage: dict) -> None:
 def _span(start: str | None, end: str | None) -> float | None:
     a, b = seconds(start), seconds(end)
     return round(max(b - a, 0.0), 3) if a is not None and b is not None else None
+
+
+def merged(parts: list[dict]):
+    """An assistant message's parts with its streamed pieces joined: between two tool calls,
+    all its thinking is one part and all its text another, thinking first (models can stream
+    them interleaved: thinking, text, thinking, text). Yields each with the position of its
+    first piece."""
+    group: dict[str, tuple[int, dict]] = {}
+
+    def flush():
+        found = [group[k] for k in ("thinking", "text") if k in group]
+        group.clear()
+        return found
+
+    for i, part in enumerate(parts):
+        if part["type"] not in ("text", "thinking"):
+            yield from flush()
+            yield i, part
+        elif part["text"]:
+            if part["type"] in group:
+                group[part["type"]][1]["text"] += part["text"]
+            else:
+                group[part["type"]] = (i, {"type": part["type"], "text": part["text"]})
+    yield from flush()
 
 
 def turns(messages: list[dict], root: Path | None = None, live: bool = False,
@@ -582,7 +679,7 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
             if thinking_s is None:
                 thinking_s = _span(last_at, m["at"])
             has_tools = False
-            for i, part in enumerate(m["parts"]):
+            for i, part in merged(m["parts"]):
                 item_id = f"{m['entry']}.{i}"
                 if part["type"] in ("text", "thinking"):
                     if not part["text"].strip():
@@ -593,6 +690,7 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
                     item = {"type": part["type"], "text": shown, "at": m["at"], "id": item_id}
                     if part["type"] == "thinking" and thinking_s is not None:
                         item["duration_s"] = thinking_s
+                        thinking_s = None  # the model call's time counts once
                     turn["work"].append(item)
                     continue
                 has_tools = True
@@ -645,7 +743,12 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
         elif turn["error"]:
             turn["status"] = "error"
         elif turn["_open"]:
-            turn["status"] = "running" if last and live else "stopped"
+            if last and live:
+                turn["status"] = "running"
+            elif turn["work"] or last:
+                turn["status"] = "stopped"
+            # else: no work and another message came (a slash command, a shell command's
+            # output you added): nothing was stopped
         work = turn["work"]
         # The reply: the last note, if no tool call came after it, once the turn is done.
         if turn["status"] == "done" and work and work[-1]["type"] == "text":
@@ -726,7 +829,13 @@ def steps(messages: list[dict], root: Path | None = None,
         elif role == "error":
             add(m, {"kind": "error", "text": m.get("text") or ""})
         elif role == "assistant":
-            for part in m["parts"]:
+            parts: list[dict] = []
+            for part in m["parts"]:  # adjacent text parts are one step
+                if part["type"] == "text" and parts and parts[-1]["type"] == "text":
+                    parts[-1] = {"type": "text", "text": parts[-1]["text"] + part["text"]}
+                else:
+                    parts.append(part)
+            for part in parts:
                 if part["type"] in ("text", "thinking"):
                     add(m, {"kind": part["type"], "text": part["text"]})
                     continue

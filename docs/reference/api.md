@@ -118,9 +118,9 @@ A turn is one message you sent and everything the agent did about it:
 | Field | Means |
 | --- | --- |
 | `user` | Your message: `text` (markdown, without the attachment list), `at`, `attachments` (see [Attachments in messages](#attachments-in-messages)), and `images` when it carried pasted images. `null` for steps before your first message. |
-| `work` | What the agent did, in order: `thinking` (with `duration_s`, the model call's time; cut at 4,000 characters), `text` (notes written between tool calls), `tool` calls, and `steer` (a message you sent while it worked). Messages, notes and replies are never cut. |
+| `work` | What the agent did, in order: `thinking` (with `duration_s`, the model call's time, on the call's first thinking only; cut at 4,000 characters), `text` (notes written between tool calls), `tool` calls, and `steer` (a message you sent while it worked). Messages, notes and replies are never cut. Models stream thinking and text in pieces, sometimes interleaved: between two tool calls of one model call, its thinking is one item and its text another, thinking first. |
 | `reply` | The agent's final answer: the last note of a finished turn, when no tool call came after it. `tokens` and `cost_usd` are the whole turn's. `null` while it runs, and for stopped or failed turns. |
-| `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. |
+| `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. A message the agent didn't work on, followed by another one, is `done` with empty `work`: a slash command such as `/compact`, or a shell command's output you added to the context. |
 | `summary` | For the folded line: `tool_calls`, `failed`, `steers`, `stopped`, `elapsed_s` (from your message to the turn's last step) and `thinking_s` (all its thinking). |
 | `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`. |
 
@@ -139,7 +139,7 @@ A tool call:
 | `output` | What it returned, as text. Over 4,000 characters it's cut to its first 1,000 and last 3,000, with `output_truncated: true` and `output_chars`; `/threads/<session_id>/calls/<call_id>` returns it whole. `full_output_path` is where the harness saved an output too long for its own record. |
 | `lines` | Reads: the lines it returned |
 | `image` | Reads of an image: `{"mime_type": "image/png"}` (the picture itself isn't included) |
-| `added`, `removed`, `diff`, `diff_truncated` | Edits: lines added and removed, and the change as unified diff lines (`@@`, ` `, `-`, `+`), cut like `output` with `diff_truncated: true` when it's long. Writes: `added` is the file's line count. |
+| `added`, `removed`, `diff`, `diff_truncated` | Edits: lines added and removed, and the change as unified diff lines (`@@`, ` `, `-`, `+`), cut like `output` with `diff_truncated: true` when it's long. Once the edit worked, the diff is the one the harness saved with the result (Tau's `patch`, Claude Code's `structuredPatch`), with the file's own line numbers and context; before that (a running call, or a harness that saves none) it's computed from the edit's old and new text, so its `@@` line numbers count from the snippet. Writes: `added` is the file's line count. |
 | `change` | Writes and edits that worked: `new` or `edited`. Claude Code says which; for other harnesses a write is `new` unless the conversation touched that file before. |
 
 A message you send while the agent is working is a steer: it's in the turn's `work`, not a new turn. tlon tells them apart from the session: a message that comes after the agent's first step and before its final answer, with no new tlon run starting in between, is a steer.
@@ -181,7 +181,7 @@ Turns show that message as `"text": "What's in this chart?"` with `"attachments"
 
 #### Where sessions come from
 
-Sessions can branch (an edited or retried message starts a new one). The thread follows the current branch: from the newest message back through its parents. Claude Code's subagent work and the context it injects aren't shown; results of its parallel tool calls are kept even when the session files them on a side branch.
+Sessions can branch (an edited or retried message starts a new one). The thread follows the current branch: from the newest message back through its parents. Claude Code's subagent work, the context it injects, compaction summaries and local commands' output aren't shown; a slash command you ran reads as `/name args`. Results of its parallel tool calls are kept even when the session files them on a side branch.
 
 Where each harness keeps sessions:
 
