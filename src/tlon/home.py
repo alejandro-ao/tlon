@@ -10,6 +10,7 @@ from tlon import paths
 GITIGNORE = """\
 # Written by tlon: machine-local run history and logs.
 runs.jsonl
+paused.json
 logs/
 .cache/
 .DS_Store
@@ -43,23 +44,24 @@ def git(*args: str, cwd: Path) -> subprocess.CompletedProcess | None:
         return None
 
 
-def commit(message: str, *pathspecs: str, stage: bool = True) -> bool:
-    """Commit only these paths of the home repository, then push. False if nothing was
-    committed."""
-    root = paths.home()
+def commit(message: str, *pathspecs: str, stage: bool = True, root: Path | None = None) -> bool:
+    """Commit only these paths of the home repository (or the repository at `root`), then
+    push. False if nothing was committed."""
+    root = root or paths.home()
     if stage:
         git("add", "-A", "--", *pathspecs, cwd=root)
     result = git("commit", "-q", "-m", message, "--", *pathspecs, cwd=root)
     if not result or result.returncode != 0:
         return False
-    push()
+    push(root)
     return True
 
 
-def push() -> None:
-    """Push the home repository if its branch tracks a remote. Agents commit to it too, so a
-    rejected push is rebased once and retried. Failures only warn: the commit is safe."""
-    root = paths.home()
+def push(root: Path | None = None) -> None:
+    """Push the home repository (or the one at `root`) if its branch tracks a remote. Agents
+    commit to it too, so a rejected push is rebased once and retried. Failures only warn: the
+    commit is safe."""
+    root = root or paths.home()
     upstream = git("rev-parse", "--abbrev-ref", "@{upstream}", cwd=root)
     if not upstream or upstream.returncode != 0:
         return

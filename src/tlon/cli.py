@@ -3,11 +3,11 @@
 import argparse
 import json
 import os
-import plistlib
 import shlex
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime
 
@@ -16,6 +16,7 @@ from tlon import (
     create,
     harnesses,
     home,
+    jobs,
     launchd,
     paths,
     registry,
@@ -208,17 +209,38 @@ def cmd_chat(args, extra) -> int:
 
 def cmd_run(args, extra) -> int:
     agent = registry.get(args.name)
+    if args.scheduled:
+        if not args.job:
+            raise AgentError("--scheduled needs --job")
+        if jobs.is_paused(agent.name, args.job):
+            print(f"{agent.name}: {args.job} is paused, so this scheduled run was skipped; "
+                  f"`tlon unpause {agent.name} {args.job}` resumes it", file=sys.stderr)
+            return 0
+    if args.prompt is not None:
+        prompt = _prompt(args.prompt)
+    elif not args.job:
+        raise AgentError("pass the task with -p, or run one of the agent's jobs with --job")
+    elif args.job not in agent.jobs:
+        raise AgentError(f"{agent.name} has no job {args.job!r}; pass its task with -p")
+    else:
+        prompt = agent.jobs[args.job]["prompt"]
     harness = harnesses.get(args.harness or agent.harness)
-    run_id = runs.new_id()
-    prompt = _prompt(args.prompt)
+    return _run(agent, harness, args.run_id or runs.new_id(), prompt, args.job, args.retries,
+                extra, args.json, args.dry_run)
+
+
+def _run(agent: Agent, harness: harnesses.Harness, run_id: str, prompt: str, job: str | None,
+         retries: int | None, extra: list[str], as_json: bool, dry_run: bool,
+         **record) -> int:
+    """A headless run, resumed up to `retries` times if it fails (default: the job's
+    `retries`, else none)."""
     cmd = harness.run(agent, run_id, prompt, extra)
-    if args.dry_run:
+    if dry_run:
         return _show(cmd)
-    code = _headless(agent, harness, run_id, run_id, cmd, args.json, mode="run", job=args.job,
-                     prompt=prompt)
-    retries = args.retries
+    code = _headless(agent, harness, run_id, run_id, cmd, as_json, mode="run", job=job,
+                     prompt=prompt, **record)
     if retries is None:
-        retries = agent.jobs.get(args.job, {}).get("retries", 1) if args.job else 0
+        retries = agent.jobs.get(job, {}).get("retries", 1) if job else 0
     previous = run_id
     for _ in range(retries):
         if code in (0, 130):
@@ -231,28 +253,98 @@ def cmd_run(args, extra) -> int:
         retry_id = runs.new_id()
         retry_prompt = RETRY_PROMPT.format(harness=harness.name, code=code)
         cmd = harness.resume(agent, run_id, retry_prompt, extra)
-        code = _headless(agent, harness, retry_id, run_id, cmd, args.json, mode="resume",
-                         job=args.job, resumed_from=previous, retry=True, prompt=retry_prompt)
+        code = _headless(agent, harness, retry_id, run_id, cmd, as_json, mode="resume",
+                         job=job, resumed_from=previous, retry=True, prompt=retry_prompt)
         previous = retry_id
     return code
 
 
 def cmd_resume(args, extra) -> int:
     previous = runs.find(args.run, args.agent)
+    prompt = _prompt(args.prompt) if args.prompt is not None else None
+    return _resume(previous, prompt, extra, args.json, args.dry_run,
+                   args.run_id or runs.new_id())
+
+
+def _resume(previous: dict, prompt: str | None, extra: list[str], as_json: bool,
+            dry_run: bool, run_id: str, **record) -> int:
+    """Continue `previous`'s session: headless with `prompt`, else in the interface."""
     agent = registry.get(previous["agent"])
     harness = harnesses.get(previous["harness"])
     session_id = previous.get("session_id")
     if not session_id:
         raise AgentError(f"run {previous['run_id'][:8]} has no recorded session to resume")
-    run_id = runs.new_id()
-    prompt = _prompt(args.prompt) if args.prompt is not None else None
     cmd = harness.resume(agent, session_id, prompt, extra)
-    if args.dry_run:
+    if dry_run:
         return _show(cmd)
-    record = {"mode": "resume", "resumed_from": previous["run_id"]}
+    record = {"mode": "resume", "resumed_from": previous["run_id"], **record}
     if prompt is None:
         return _interactive(agent, harness.name, run_id, session_id, cmd, **record)
-    return _headless(agent, harness, run_id, session_id, cmd, args.json, prompt=prompt, **record)
+    return _headless(agent, harness, run_id, session_id, cmd, as_json, prompt=prompt, **record)
+
+
+def first_attempt(run: dict) -> dict:
+    """The run an automatic retry retried (following retries of retries)."""
+    by_id = {r["run_id"]: r for r in runs.history()}
+    seen = {run["run_id"]}
+    while run.get("retry") and run.get("resumed_from") in by_id \
+            and run["resumed_from"] not in seen:
+        run = by_id[run["resumed_from"]]
+        seen.add(run["run_id"])
+    return run
+
+
+def retry_plan(run: dict) -> tuple[dict, str | None]:
+    """What retrying `run` does: (the run whose prompt is sent again, the job to run instead,
+    if it's one of the agent's jobs). Raises AgentError if it can't be retried."""
+    short = run["run_id"][:8]
+    if status.run_summary(run, datetime.now().astimezone(), read_log=False)["status"] \
+            == "running":
+        raise AgentError(f"run {short} is still running")
+    first = first_attempt(run)
+    agent = registry.get(first["agent"])
+    mode, job = first.get("mode"), first.get("job")
+    if mode == "run" and job in agent.jobs:
+        return first, job
+    if mode not in ("run", "resume") or not first.get("prompt"):
+        raise AgentError(f"run {short} is a {mode or 'run'} without a task to send again; "
+                         f"continue it with `tlon resume {short}`")
+    if len(first["prompt"]) >= PROMPT_LIMIT:
+        raise AgentError(f"run {short}'s task was longer than tlon keeps "
+                         f"({PROMPT_LIMIT} characters); start it again with `tlon run`")
+    return first, None
+
+
+def cmd_retry(args, extra) -> int:
+    run = runs.find(args.run, args.agent)
+    first, job = retry_plan(run)
+    agent = registry.get(first["agent"])
+    run_id = args.run_id or runs.new_id()
+    record = {"retry_of": run["run_id"]}
+    if job:  # the job as agent.toml defines it now, with its own retries
+        harness = harnesses.get(first.get("harness") or agent.harness)
+        return _run(agent, harness, run_id, agent.jobs[job]["prompt"], job, None, extra,
+                    args.json, args.dry_run, **record)
+    if first.get("mode") == "resume":  # a follow-up failed: send it again in that session
+        return _resume(first, first["prompt"], extra, args.json, args.dry_run, run_id, **record)
+    harness = harnesses.get(first.get("harness") or agent.harness)
+    return _run(agent, harness, run_id, first["prompt"], first.get("job"), 0, extra, args.json,
+                args.dry_run, **record)
+
+
+def cmd_pause(args, extra) -> int:
+    agent = registry.get(args.name)
+    names = jobs.set_paused(agent, args.jobs or None, True)
+    print(f"paused {agent.name}: {', '.join(names)}; scheduled runs are skipped until "
+          f"`tlon unpause {agent.name}`")
+    return 0
+
+
+def cmd_unpause(args, extra) -> int:
+    agent = registry.get(args.name)
+    names = jobs.set_paused(agent, args.jobs or None, False)
+    print(f"unpaused {agent.name}: {', '.join(names)}; they run on schedule again")
+    return 0
 
 
 def _local(stamp: str | None) -> str:
@@ -284,11 +376,11 @@ def cmd_runs(args, extra) -> int:
 
 
 def _all_jobs() -> list[tuple[Agent, str]]:
-    jobs = []
+    found = []
     for name in sorted(registry.load()):
         agent = registry.get(name)
-        jobs += [(agent, job) for job in sorted(agent.jobs)]
-    return jobs
+        found += [(agent, job) for job in sorted(agent.jobs)]
+    return found
 
 
 def cmd_schedule(args, extra) -> int:
@@ -297,19 +389,11 @@ def cmd_schedule(args, extra) -> int:
     wanted = set()
     changes = 0
     for agent, job in _all_jobs():
-        path = launchd.plist_path(agent.name, job)
-        wanted.add(path)
-        data = plistlib.dumps(launchd.plist(agent, job, exe, path_env))
-        if path.exists() and path.read_bytes() == data:
-            continue
-        changes += 1
-        print(f"{'update' if path.exists() else 'add'}: {agent.name} {job} "
-              f"({agent.jobs[job]['schedule']})")
-        if not args.dry_run:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            launchd.job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            launchd.load(path)
+        wanted.add(launchd.plist_path(agent.name, job))
+        change = launchd.install(agent, job, exe, path_env, args.dry_run)
+        if change:
+            changes += 1
+            print(f"{change}: {agent.name} {job} ({agent.jobs[job]['schedule']})")
     for path in launchd.installed():
         if path not in wanted:
             changes += 1
@@ -323,14 +407,14 @@ def cmd_schedule(args, extra) -> int:
 
 
 def cmd_jobs(args, extra) -> int:
-    jobs = _all_jobs()
-    if not jobs:
+    listed = _all_jobs()
+    if not listed:
         print("no jobs; add [jobs.<name>] to an agent.toml, then run `tlon schedule`")
         return 0
     history = runs.history()
     exe, now = launchd.executable(), datetime.now()
     rows = [["AGENT", "JOB", "SCHEDULE", "NEXT", "LAST RUN", "EXIT", "STATE"]]
-    for agent, job in jobs:
+    for agent, job in listed:
         spec = agent.jobs[job]
         state = status.job_state(agent, job, exe)
         last = next((r for r in reversed(history)
@@ -338,7 +422,8 @@ def cmd_jobs(args, extra) -> int:
         last_run = f"{last['run_id'][:8]} {_local(last['started_at'])}" if last else "-"
         exit_code = ("running" if "exit_code" not in last else str(last["exit_code"])) if last \
             else "-"
-        upcoming = schedule.parse(spec["schedule"]).next_run(now).strftime("%a %d %b %H:%M")
+        upcoming = "paused" if jobs.is_paused(agent.name, job) else \
+            schedule.parse(spec["schedule"]).next_run(now).strftime("%a %d %b %H:%M")
         rows.append([agent.name, job, spec["schedule"], upcoming, last_run, exit_code, state])
     _table(rows)
     if any(row[-1] != "scheduled" for row in rows[1:]):
@@ -359,6 +444,13 @@ def cmd_serve(args, extra) -> int:
     if args.max_upload <= 0:
         raise AgentError("--max-upload must be at least 1 (MB)")
     return server.serve(args.port, args.max_upload * 1024 * 1024)
+
+
+def _run_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a run id") from None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -416,14 +508,18 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("run", help="run one task headless and record it")
     s.add_argument("name")
-    s.add_argument("-p", "--prompt", required=True, help="the task, or - to read stdin")
+    s.add_argument("-p", "--prompt",
+                   help="the task, or - to read stdin (default with --job: the job's prompt)")
     s.add_argument("--harness", choices=harnesses.NAMES)
-    s.add_argument("--job", help="record the run under this job name")
+    s.add_argument("--job", help="run this job of the agent, or record the run under this name")
+    s.add_argument("--scheduled", action="store_true",
+                   help="skip the run if the job is paused (launchd jobs pass this)")
     s.add_argument("--retries", type=int, choices=range(6), metavar="N",
                    help="if it fails, resume the session up to N times "
                         "(default: the job's `retries`, 1; 0 without --job)")
     s.add_argument("--json", action="store_true", help="print the result as JSON")
     s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.add_argument("--run-id", type=_run_id, help=argparse.SUPPRESS)  # set by `tlon serve`
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("resume", help="continue a run's conversation")
@@ -432,10 +528,31 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("-p", "--prompt", help="follow up headless instead of opening the interface")
     s.add_argument("--json", action="store_true", help="print the result as JSON")
     s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.add_argument("--run-id", type=_run_id, help=argparse.SUPPRESS)
     s.set_defaults(func=cmd_resume)
+
+    s = sub.add_parser("retry", help="run a finished run's task again: a job runs as defined "
+                       "now, a one-off with the same prompt")
+    s.add_argument("run", help="run id or prefix, or `last`")
+    s.add_argument("--agent", help="with `last`: the newest run of this agent")
+    s.add_argument("--json", action="store_true", help="print the result as JSON")
+    s.add_argument("--dry-run", action="store_true", help="print the command instead")
+    s.add_argument("--run-id", type=_run_id, help=argparse.SUPPRESS)
+    s.set_defaults(func=cmd_retry)
 
     s = sub.add_parser("jobs", help="list every agent's scheduled jobs")
     s.set_defaults(func=cmd_jobs)
+
+    s = sub.add_parser("pause", help="skip an agent's scheduled runs (all its jobs, or these) "
+                       "until `tlon unpause`; launchd keeps them")
+    s.add_argument("name")
+    s.add_argument("jobs", nargs="*", metavar="job")
+    s.set_defaults(func=cmd_pause)
+
+    s = sub.add_parser("unpause", help="run paused jobs on schedule again")
+    s.add_argument("name")
+    s.add_argument("jobs", nargs="*", metavar="job")
+    s.set_defaults(func=cmd_unpause)
 
     s = sub.add_parser("schedule", help="install, update or remove launchd jobs from manifests")
     s.add_argument("--dry-run", action="store_true", help="show changes without making them")

@@ -56,7 +56,9 @@ def plist(agent: Agent, job: str, exe: str, path_env: str) -> dict:
     spec = agent.jobs[job]
     return {
         "Label": label(agent.name, job),
-        "ProgramArguments": [exe, "run", agent.name, "--job", job, "-p", spec["prompt"]],
+        # The prompt and retries are read from agent.toml when it runs; `--scheduled` lets a
+        # paused job skip the run.
+        "ProgramArguments": [exe, "run", agent.name, "--job", job, "--scheduled"],
         "WorkingDirectory": str(agent.path),
         "StartCalendarInterval": schedule.parse(spec["schedule"]).launchd(),
         "EnvironmentVariables": {"PATH": path_env},
@@ -82,6 +84,34 @@ def same_job(existing: dict | None, wanted: dict) -> bool:
     if not args or not Path(args[0]).exists() or args[1:] != want[1:]:
         return False
     return all(existing.get(k) == wanted.get(k) for k in DEFINING if k != "ProgramArguments")
+
+
+def install(agent: Agent, job: str, exe: str, path_env: str, dry_run: bool = False) -> str | None:
+    """Write the job's plist and load it: `add` or `update`, or None if it was up to date."""
+    path = plist_path(agent.name, job)
+    data = plistlib.dumps(plist(agent, job, exe, path_env))
+    if path.exists() and path.read_bytes() == data:
+        return None
+    change = "update" if path.exists() else "add"
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        load(path)
+    return change
+
+
+def reinstall(agent: Agent, job: str) -> bool:
+    """Update an installed job after its agent.toml changed, keeping the `tlon` and PATH that
+    `tlon schedule` gave it. A job that isn't installed is left alone. True if it changed."""
+    path = plist_path(agent.name, job)
+    existing = read(path) if path.exists() else None
+    if existing is None:
+        return False
+    args = existing.get("ProgramArguments") or []
+    exe = args[0] if args and Path(args[0]).exists() else executable()
+    path_env = (existing.get("EnvironmentVariables") or {}).get("PATH") or durable_path()
+    return install(agent, job, exe, path_env) is not None
 
 
 def installed() -> list[Path]:

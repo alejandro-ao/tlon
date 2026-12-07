@@ -57,37 +57,58 @@ content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0 
 
 | Column | Meaning |
 | --- | --- |
-| `NEXT` | When it runs next |
+| `NEXT` | When it runs next, or `paused` |
 | `LAST RUN` | The id and start time of its latest run; pass the id to `tlon resume` |
 | `EXIT` | `0` means success; `running` means it's still going |
 | `STATE` | `scheduled`, `not scheduled`, or `out of date` (run `tlon schedule`) |
 
 ## Change or remove a job
 
-Edit or delete the `[jobs.<name>]` table, then run `tlon schedule` again. It updates changed jobs and removes deleted ones. `tlon remove <agent>` removes all of an agent's jobs along with it.
+Edit or delete the `[jobs.<name>]` table. A job's `prompt` and `retries` are read from `agent.toml` each time it runs, so changing them needs nothing else. After changing a `schedule`, adding or deleting a job, run `tlon schedule` again: it updates changed jobs and removes deleted ones. `tlon remove <agent>` removes all of an agent's jobs along with it.
+
+Apps can edit a job's schedule, prompt and retries through the [API](../reference/api.md#edit-a-job): tlon rewrites only those lines of `agent.toml`, commits it, and updates the launchd job if it's installed.
+
+## Pause a job
+
+To stop a job for a while without deleting it:
+
+```bash
+tlon pause content-bot          # every job of the agent
+tlon pause content-bot dream    # just this one
+```
+
+```console
+paused content-bot: dream; scheduled runs are skipped until `tlon unpause content-bot`
+```
+
+While it's paused, launchd still starts it at its time, but the run exits right away without running the agent (a line in `<job>.err.log` says so). `tlon jobs` and `tlon status` show `paused` instead of the next run. You can still run it yourself. Undo it with `tlon unpause content-bot` (or `tlon unpause content-bot dream`).
+
+The flag lives in `~/.tlon/paused.json`, on this Mac only (it isn't committed).
 
 ## Run a job now
 
-To test a job without waiting for its time:
+To run a job without waiting for its time:
+
+```bash
+tlon run content-bot --job dream
+```
+
+This sends the job's prompt and retries it as a scheduled run would, but in your terminal, and even if the job is paused. To run it exactly as launchd would (in the background, skipped while paused):
 
 ```bash
 launchctl kickstart gui/$(id -u)/com.alejandro.tlon.content-bot.dream
 ```
 
-This runs it exactly as launchd would. To run the same prompt in your terminal instead:
-
-```bash
-tlon run content-bot --job dream -p "…the same prompt…"
-```
-
 ## What happens at the scheduled time
 
-1. launchd starts `tlon run <agent> --job <job> -p "<prompt>"` in the agent's folder.
-2. It's a normal headless run: recorded in `tlon runs` with the job's name, with its transcript saved as a log.
+1. launchd starts `tlon run <agent> --job <job> --scheduled` in the agent's folder. If the job is [paused](#pause-a-job), it stops here.
+2. It sends the job's `prompt` from `agent.toml`. It's a normal headless run: recorded in `tlon runs` with the job's name, with its transcript saved as a log.
 3. If the run fails, `tlon` waits 30 seconds and resumes the same session once. The agent is told the last attempt stopped with an error and asked to check its partial work and finish. Set `retries` on the job to change how many times (0 turns it off).
 4. Output from the `tlon` command itself goes to `~/.tlon/logs/<agent>/<job>.out.log` and `<job>.err.log`.
 
 Retries are for transient failures, such as a provider timeout in the middle of a turn. Resuming keeps the conversation, so the agent doesn't redo work it already did. A retry shows up in `tlon runs` as `<job> (retry)`, and `tlon jobs` shows the exit code of the last attempt.
+
+To run a failed job again from the start, use `tlon retry <run>`: it runs the job as `agent.toml` defines it now, in a new session. To continue the failed run's conversation instead, use `tlon resume <run> -p "carry on"`.
 
 If the Mac is asleep at the scheduled time, launchd runs the job when it wakes. If the Mac is off, that run is skipped.
 

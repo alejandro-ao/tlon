@@ -1,6 +1,6 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents and [attach files](#attachments) to messages. Actions (run a job now, resume, pause) come next.
+`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, and [act](#actions): run a job now, retry or resume a run, pause and edit jobs.
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
@@ -29,11 +29,11 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, run, session, tool call, chat or path), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, or 502 (the harness failed to start or answer).
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, or 502 (the harness failed to start or answer).
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, and [Attachments](#attachments) a `POST` for uploads. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, and [Actions](#actions) `POST` and `PATCH` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -50,7 +50,17 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `git`, `context` and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context` and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+
+`paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
+
+```json
+{"name": "dream", "schedule": "daily 07:00", "prompt": "Dream: follow the dreaming skill…",
+ "retries": 1, "paused": false, "state": "scheduled", "next_run": "2026-12-08T07:00:00+01:00",
+ "last_run": {"…": "a run summary"}}
+```
+
+`state` is `scheduled`, `not scheduled`, `out of date` (run `tlon schedule`) or `unknown`. `next_run` is when its time comes next, even while it's paused (that run is then skipped).
 
 ### A run summary
 
@@ -63,7 +73,7 @@ The objects `tlon status --json` prints: `name`, `path`, `description`, `harness
 }
 ```
 
-`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Retries have `"retry": true` and resumes have `resumed_from`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text` and `transcript`.
+`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text` and `transcript`.
 
 ### Threads
 
@@ -286,3 +296,48 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 - Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing file or a folder gets 404.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+## Actions
+
+Apps can start runs and change jobs. Runs start in the background as `tlon` processes of their own, the same as from the CLI, so they keep going if `tlon serve` stops. A route that starts one answers once the run is recorded, with status 202 and the new run.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running. |
+| `POST /api/v1/agents/<name>/runs` `{"prompt": "…"}` | A one-off run with this prompt, as `tlon run <name> -p`. |
+| `POST /api/v1/runs/<id>/retry` `{}` | Runs it again from the start, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt. 409 while it's still running; 400 for a chat. |
+| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open (send the message there) or a run is still working in it. |
+| `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job. |
+| `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
+| `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}`. 400 if it has none. |
+| `PATCH /api/v1/agents/<name>/jobs/<job>` | [Edits a job](#edit-a-job). |
+
+`<id>` may be a unique prefix of a run id. A started run (202):
+
+```json
+{"run_id": "1f0c…", "agent": "content-bot", "session_id": "1f0c…", "kind": "dream",
+ "job": "dream", "mode": "run", "status": "running", "started_at": "…", "retry_of": "9f31…", "…": "…"}
+```
+
+That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error.
+
+### Pause and resume jobs
+
+Pausing only sets a flag in tlon (`~/.tlon/paused.json`, the same as [`tlon pause`](cli.md#tlon-pause-name-job)): launchd keeps the job, and its scheduled runs exit without running while it's paused. Jobs show it as `paused` in [agent status](#agent-status). Runs you start (run now, retry) still run.
+
+### Edit a job
+
+`PATCH /api/v1/agents/<name>/jobs/<job>` with any of `schedule`, `prompt` and `retries`:
+
+```json
+{"schedule": "weekdays 08:30", "prompt": "Dream: follow the dreaming skill.", "retries": 2}
+```
+
+tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the file was committed with no changes of its own, the edit is committed (and pushed, if the branch tracks a remote) as `<agent>: edit <job> job (<fields>)`. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+
+```json
+{"job": {"name": "dream", "schedule": "weekdays 08:30", "…": "…"},
+ "changed": true, "committed": true, "reinstalled": true}
+```
+
+`changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.

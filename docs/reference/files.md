@@ -9,8 +9,10 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `shared/skills/dreaming/` | The dreaming skill agents link to | Yes |
 | `agents/<name>/` | One agent each; found automatically | Yes |
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
+| `paused.json` | Paused jobs, by agent (`tlon pause`) | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when launchd runs a job | No |
+| `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |
 | `.cache/` | Files tlon can rebuild: Claude Code plugin folders, and `serve.json` (the running `tlon serve`'s URL and token) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `tlon schedule` manage them |
 
@@ -43,4 +45,4 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats from `tlon chat` have none, since tlon doesn't see their output; chats from apps (`"via": "api"`) do. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
-Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Times are stored in UTC and shown in local time.
+Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.

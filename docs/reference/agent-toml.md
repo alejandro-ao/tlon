@@ -49,7 +49,7 @@ The job name uses the same characters as agent names.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `schedule` | string | When to run: `daily 07:00`, `weekdays 09:30`, `weekends 10:00`, `mon 09:00`, `mon,thu 18:00`. Local time, 24-hour clock. |
-| `prompt` | string | The task sent to the agent, as with `tlon run -p`. |
+| `prompt` | string | The task sent to the agent, as with `tlon run -p`. Read when the job runs. |
 | `retries` | integer | Optional. How many times a failed run resumes its session to finish, 0 to 5. Default 1. |
 
-After changing jobs, run `tlon schedule`. See [Scheduled jobs](../guides/jobs.md).
+After adding or removing jobs or changing a `schedule`, run `tlon schedule`. See [Scheduled jobs](../guides/jobs.md).

@@ -1,7 +1,8 @@
-"""`tlon serve`: the local API that apps (tlon-app) use to read and, later, drive agents.
+"""`tlon serve`: the local API that apps (tlon-app) use to read and drive agents.
 
 Reads come from the same files as the CLI. Chats (`chat.py`) keep a harness running in its RPC
-mode; their live events stream as Server-Sent Events.
+mode; their live events stream as Server-Sent Events. Runs started from the API (run a job now,
+retry, resume) are `tlon` CLI processes of their own, so they outlive the server.
 
 Every route is under `/api/v1` and needs the token printed at startup, sent as
 `Authorization: Bearer <token>` (or `?token=` where headers can't be set, such as
@@ -17,7 +18,10 @@ import json
 import os
 import secrets
 import signal
+import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +32,7 @@ from tlon import (
     __version__,
     attachments,
     harnesses,
+    jobs,
     paths,
     registry,
     runs,
@@ -35,10 +40,12 @@ from tlon import (
     threads,
 )
 from tlon.chat import Chat, Chats
+from tlon.manifest import Agent
 
 API = "v1"
 RUNS_LIMIT = 100
 MAX_BODY = 1024 * 1024
+START_TIMEOUT = 15  # seconds for a started run to record itself
 
 
 class NotFound(LookupError):
@@ -282,11 +289,171 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
     return chats.open(name, session_id).info()
 
 
+# Actions: runs, pausing and editing jobs
+
+
+def _agent(name: str) -> Agent:
+    _known(name)
+    try:
+        return registry.get(name)
+    except AgentError as exc:  # its agent.toml has a problem
+        raise BadRequest(str(exc)) from None
+
+
+def _job_of(name: str, job: str) -> Agent:
+    agent = _agent(name)
+    if job not in agent.jobs:
+        raise NotFound(f"{name} has no job {job!r}")
+    return agent
+
+
+def _find_run(ref: str) -> dict:
+    try:
+        return runs.find(ref)
+    except AgentError as exc:
+        raise NotFound(str(exc)) from None
+
+
+def _running(match) -> dict | None:
+    """The newest run that `match`es and is still running."""
+    now = _now()
+    return next((r for r in reversed(runs.history()) if match(r)
+                 and status.run_summary(r, now, read_log=False)["status"] == "running"), None)
+
+
+def _text(body: dict, key: str) -> str:
+    value = body.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise BadRequest(f"`{key}` must be a non-empty string")
+    return value
+
+
+def start_run(agent: str, args: list[str], stdin: str | None = None,
+              timeout: float = START_TIMEOUT) -> dict:
+    """Start `tlon <args>` in the background with a new run id, and return the run once it
+    has recorded its start. It runs in its own session, so it outlives this server; its
+    stderr goes to `logs/<agent>/<run_id>.err.log`."""
+    run_id = runs.new_id()
+    err = paths.logs_dir() / agent / f"{run_id}.err.log"
+    err.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-P", "-m", "tlon.cli", *args, "--run-id", run_id]
+    with err.open("w", encoding="utf-8") as stderr:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True, text=True)
+    if stdin is not None:
+        try:
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+        except OSError:  # it ended early; its stderr says why
+            pass
+    threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it ends
+    deadline = time.monotonic() + timeout
+    while True:
+        ended = proc.poll() is not None
+        run = next((r for r in reversed(runs.history()) if r["run_id"] == run_id), None)
+        if run:
+            detail = status.run_summary(run, _now(), read_log=False)
+            detail.update(agent=run.get("agent"), session_id=run.get("session_id"))
+            return detail
+        if ended:
+            lines = [line for line in err.read_text(encoding="utf-8").splitlines()
+                     if line.strip()]
+            reason = lines[-1].removeprefix("tlon: ") if lines else f"exit {proc.returncode}"
+            raise AgentError(f"the run didn't start: {reason}")
+        if time.monotonic() > deadline:
+            raise AgentError(f"the run didn't start within {timeout:g}s; see {err}")
+        time.sleep(0.05)
+
+
+def run_job(name: str, job: str) -> dict:
+    _job_of(name, job)
+    busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
+    if busy:
+        raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
+    return start_run(name, ["run", name, "--job", job])
+
+
+def run_prompt(name: str, body: dict) -> dict:
+    _agent(name)
+    return start_run(name, ["run", name, "-p", "-"], _text(body, "prompt"))
+
+
+def retry_run(chats: Chats, ref: str) -> dict:
+    from tlon import cli  # cli imports this module
+
+    run = _find_run(ref)
+    if status.run_summary(run, _now(), read_log=False)["status"] == "running":
+        raise HTTPError(409, f"run {run['run_id'][:8]} is still running")
+    _agent(run.get("agent", ""))
+    try:
+        first, job = cli.retry_plan(run)
+    except AgentError as exc:
+        raise BadRequest(str(exc)) from None
+    if job:
+        busy = _running(lambda r: r.get("agent") == first["agent"] and r.get("job") == job)
+        if busy:
+            raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
+    elif first.get("mode") == "resume":
+        _session_free(chats, first.get("session_id"))
+    return start_run(run["agent"], ["retry", run["run_id"]])
+
+
+def _session_free(chats: Chats, session_id: str | None) -> None:
+    if any(c.session_id == session_id for c in chats.all()):
+        raise HTTPError(409, "the conversation is open in a chat; send the message there")
+    busy = _running(lambda r: r.get("session_id") == session_id)
+    if busy:
+        raise HTTPError(409, f"the conversation is busy with run {busy['run_id'][:8]}")
+
+
+def resume_run(chats: Chats, ref: str, body: dict) -> dict:
+    run = _find_run(ref)
+    message = _text(body, "message")
+    _agent(run.get("agent", ""))
+    if not run.get("session_id"):
+        raise BadRequest(f"run {run['run_id'][:8]} has no recorded session to resume")
+    _session_free(chats, run["session_id"])
+    return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message)
+
+
+def pause(name: str, job: str | None, flag: bool) -> dict:
+    """Pause or resume one job, or every job of the agent."""
+    agent = _job_of(name, job) if job else _agent(name)
+    if not agent.jobs:
+        raise BadRequest(f"{name} has no jobs")
+    jobs.set_paused(agent, [job] if job else None, flag)
+    if job:
+        return status.job_summary(agent, job)
+    return {"paused": flag, "jobs": [status.job_summary(agent, j) for j in sorted(agent.jobs)]}
+
+
+def edit_job(name: str, job: str, body: dict) -> dict:
+    agent = _job_of(name, job)
+    try:
+        result = jobs.edit(agent, job, body)
+    except AgentError as exc:
+        raise BadRequest(str(exc)) from None
+    return {"job": status.job_summary(registry.get(name), job), **result}
+
+
 def post(chats: Chats, parts: list[str], body: dict):
     """The JSON for a POST under /api/v1."""
     match parts:
         case ["agents", name, "chats"]:
             return open_chat(chats, name, body)
+        case ["agents", name, "runs"]:
+            return run_prompt(name, body)
+        case ["agents", name, ("pause" | "resume") as action]:
+            return pause(name, None, action == "pause")
+        case ["agents", name, "jobs", job, "run"]:
+            return run_job(name, job)
+        case ["agents", name, "jobs", job, ("pause" | "resume") as action]:
+            return pause(name, job, action == "pause")
+        case ["runs", ref, "retry"]:
+            return retry_run(chats, ref)
+        case ["runs", ref, "resume"]:
+            return resume_run(chats, ref, body)
         case ["chats", chat_id, "messages"]:
             text = body.get("text", "")
             files = body.get("attachments") or []
@@ -299,6 +466,25 @@ def post(chats: Chats, parts: list[str], body: dict):
         case ["chats", chat_id, "abort"]:
             _chat(chats, chat_id).abort()
             return {}
+    raise NotFound("not found")
+
+
+def post_status(parts: list[str]) -> int:
+    """201 for a new chat, 202 for a run started in the background, else 200."""
+    match parts:
+        case ["agents", _, "chats"]:
+            return 201
+        case ["agents", _, "runs"] | ["agents", _, "jobs", _, "run"] | ["runs", _, "retry"] \
+                | ["runs", _, "resume"]:
+            return 202
+    return 200
+
+
+def patch(parts: list[str], body: dict):
+    """The JSON for a PATCH under /api/v1."""
+    match parts:
+        case ["agents", name, "jobs", job]:
+            return edit_job(name, job, body)
     raise NotFound("not found")
 
 
@@ -390,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
@@ -459,8 +645,13 @@ class Handler(BaseHTTPRequestHandler):
         parts, query = started
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
             return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
-        code = 201 if parts[-1:] == ["chats"] else 200
-        self._answer(code, lambda: post(self.chats, parts, self._body()))
+        self._answer(post_status(parts), lambda: post(self.chats, parts, self._body()))
+
+    def do_PATCH(self):
+        started = self._start()
+        if not started:
+            return
+        self._answer(200, lambda: patch(started[0], self._body()))
 
     def _upload(self, agent: str, name: str) -> dict:
         """Save the raw request body as one of the agent's attachments."""
