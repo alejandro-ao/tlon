@@ -143,10 +143,10 @@ def _root(agent_name: str | None) -> Path | None:
     return Path(agent) if agent else None
 
 
-def thread(session_id: str, since: int = 0, from_turn: int = 0) -> dict:
+def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool = True) -> dict:
     """A conversation as the harness saved it, with the tlon runs that took part: as a flat
-    list of steps (`since` skips the ones the client has) and as turns (`from_turn` skips
-    finished turns the client has)."""
+    list of steps (`since` skips the ones the client has; `with_steps=False` sends none) and
+    as turns (`from_turn` skips finished turns the client has)."""
     now = _now()
     group, file, messages = _session(session_id)
     root = _root(group[0].get("agent"))
@@ -163,7 +163,7 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0) -> dict:
         "live": live,
         "total": len(steps),
         "since": since,
-        "steps": steps[since:],
+        "steps": steps[since:] if with_steps else [],
         "turn_total": len(turns),
         "from_turn": from_turn,
         "turns": turns[from_turn:],
@@ -289,7 +289,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None):
             return run_detail(ref)
         case ["threads", session_id]:
             return thread(session_id, _int(query, "since", 0, 0, 10**7),
-                          _int(query, "from_turn", 0, 0, 10**7))
+                          _int(query, "from_turn", 0, 0, 10**7),
+                          bool(_int(query, "steps", 1, 0, 1)))
         case ["threads", session_id, "calls", call_id]:
             return thread_call(session_id, call_id)
         case ["chats"] if chats:

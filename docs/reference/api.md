@@ -43,7 +43,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/threads` | Its conversations, newest first |
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md` |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
-| `/api/v1/threads/<session_id>?since=0&from_turn=0` | A conversation as the harness saved it, as turns and as steps |
+| `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
 
 ### Agent status
@@ -120,7 +120,7 @@ A turn is one message you sent and everything the agent did about it:
 | `user` | Your message: `text` (markdown, without the attachment list), `at`, `attachments` (see [Attachments in messages](#attachments-in-messages)), and `images` when it carried pasted images. `null` for steps before your first message. |
 | `work` | What the agent did, in order: `thinking` (with `duration_s`, the model call's time; cut at 4,000 characters), `text` (notes written between tool calls), `tool` calls, and `steer` (a message you sent while it worked). Messages, notes and replies are never cut. |
 | `reply` | The agent's final answer: the last note of a finished turn, when no tool call came after it. `tokens` and `cost_usd` are the whole turn's. `null` while it runs, and for stopped or failed turns. |
-| `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). |
+| `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. |
 | `summary` | For the folded line: `tool_calls`, `failed`, `steers`, `stopped`, `elapsed_s` (from your message to the turn's last step) and `thinking_s` (all its thinking). |
 | `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`. |
 
@@ -139,12 +139,12 @@ A tool call:
 | `output` | What it returned, as text. Over 4,000 characters it's cut to its first 1,000 and last 3,000, with `output_truncated: true` and `output_chars`; `/threads/<session_id>/calls/<call_id>` returns it whole. `full_output_path` is where the harness saved an output too long for its own record. |
 | `lines` | Reads: the lines it returned |
 | `image` | Reads of an image: `{"mime_type": "image/png"}` (the picture itself isn't included) |
-| `added`, `removed`, `diff` | Edits: lines added and removed, and the change as unified diff lines (`@@`, ` `, `-`, `+`). Writes: `added` is the file's line count. |
+| `added`, `removed`, `diff`, `diff_truncated` | Edits: lines added and removed, and the change as unified diff lines (`@@`, ` `, `-`, `+`), cut like `output` with `diff_truncated: true` when it's long. Writes: `added` is the file's line count. |
 | `change` | Writes and edits that worked: `new` or `edited`. Claude Code says which; for other harnesses a write is `new` unless the conversation touched that file before. |
 
 A message you send while the agent is working is a steer: it's in the turn's `work`, not a new turn. tlon tells them apart from the session: a message that comes after the agent's first step and before its final answer, with no new tlon run starting in between, is a steer.
 
-To follow a live conversation, pass `from_turn` set to the `index` of the last turn you have: finished turns don't change, so only that turn and newer ones come back. Both `turns` and `steps` are recomputed from the session file each time; it's parsed once per change.
+To follow a live conversation, pass `from_turn` set to the `index` of the last turn you have: finished turns don't change, so only that turn and newer ones come back. Add `steps=0` if you only show turns: `steps` is then empty (`total` still counts them), so each refetch stays small. Both `turns` and `steps` are recomputed from the session file each time; it's parsed once per change.
 
 #### Steps
 
@@ -229,11 +229,11 @@ A chat:
 | `partial` | The message being written, so far; `steps` as in a thread. Each one replaces the last. |
 | `step` | A finished message (yours, the agent's, or a tool result); `steps` as in a thread |
 | `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at` |
-| `tool_output` | Output so far of a running call, when the tool streams it: `call_id`, `output` |
+| `tool_output` | A call's streamed output: `call_id`, `output`. Tau sends it only once the call has finished (just before `tool_end`), and its built-in tools send none, so show a running call's elapsed time rather than wait for output. |
 | `tool_end` | A tool call finished: `call` with everything from its start plus `status`, `output`, `exit_code`, `duration_s` and `ended_at` |
 | `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up` |
 | `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
-| `error` | The harness reported an error, or a model call failed |
+| `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
 | `closed` | The harness process ended; the chat is over |
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.

@@ -306,9 +306,50 @@ def test_thread_route_returns_turns_and_full_calls(tmp_path, api):  # noqa: F811
     assert data["steps"][2]["is_error"] is False and data["steps"][2]["duration_s"] == 1
     code, data, _ = api("/api/v1/threads/sess?from_turn=1")
     assert data["from_turn"] == 1 and [t["index"] for t in data["turns"]] == [1]
+    assert len(data["steps"]) == data["total"] == 6
+    code, data, _ = api("/api/v1/threads/sess?from_turn=1&steps=0")
+    assert data["steps"] == [] and data["total"] == 6 and len(data["turns"]) == 1
+    assert api("/api/v1/threads/sess?steps=2")[0] == 400
     code, data, _ = api("/api/v1/threads/sess/calls/c1")
     assert code == 200 and data["output"] == big
     assert api("/api/v1/threads/sess/calls/nope")[0] == 404
     assert api("/api/v1/threads/sess?from_turn=-1")[0] == 400
     code, data, _ = api("/api/v1/agents/demo/threads")
     assert data[0]["title"] == "go"
+
+
+def test_claude_text_and_pasted_image_are_one_message():
+    claude = [
+        {"type": "user", "uuid": "u1", "parentUuid": None, "timestamp": "2026-12-06T10:00:00Z",
+         "message": {"role": "user", "content": [
+             {"type": "text", "text": "what is this?"},
+             {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                          "data": "AAAA"}}]}},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+         "timestamp": "2026-12-06T10:00:04Z",
+         "message": {"id": "msg1", "role": "assistant", "stop_reason": "end_turn",
+                     "content": [{"type": "text", "text": "A cat."}]}},
+    ]
+    messages = harnesses.get("claude").messages(text(claude))
+    assert [(m["role"], m.get("text"), m.get("images")) for m in messages] == [
+        ("user", "what is this?", 1), ("assistant", None, None)]
+    (turn,) = threads.turns(messages, ROOT)
+    assert turn["status"] == "done" and turn["reply"]["text"] == "A cat."
+    assert turn["user"]["text"] == "what is this?" and turn["user"]["images"] == 1
+
+
+def test_a_retried_model_error_does_not_fail_the_turn():
+    # Tau saves the failed call, compacts the context, and saves the retry's answer.
+    session = chain(
+        (0, user("hi")),
+        (1, assistant(stop="error", error="context overflow")),
+        (5, assistant(call("c1", "read", path="MISSION.md"))),
+        (6, result("c1", "read", "one")),
+        (8, assistant({"type": "text", "text": "Hello"}, stop="stop")),
+        (10, user("again")),
+        (11, assistant(stop="error", error="rate limit reached")),
+    )
+    retried, failed = threads.turns(harnesses.get("tau").messages(text(session)), ROOT)
+    assert (retried["status"], retried["error"]) == ("done", None)
+    assert retried["reply"]["text"] == "Hello" and retried["summary"]["tool_calls"] == 1
+    assert (failed["status"], failed["error"]) == ("error", "rate limit reached")

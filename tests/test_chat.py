@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_cli import make_agent
-from tlon import registry, runs, server
+from tlon import harnesses, registry, runs, server
 from tlon.chat import Chats
 
 TOKEN = "secret-token"
@@ -62,9 +62,10 @@ for line in sys.stdin:
             out({"type": "message_end", "message": {
                 "role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": False,
                 "content": [{"type": "text", "text": "1 failed"}], "details": {"exit_code": 1}}})
-            out({"type": "message_end", "message": {
-                "role": "assistant", "stopReason": "error", "errorMessage": "rate limit",
-                "content": []}})
+            failed = {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit",
+                      "content": []}
+            out({"type": "message_end", "message": failed})
+            out({"type": "agent_end", "messages": [failed], "willRetry": False})
             out({"type": "agent_settled"})
             busy = False
             continue
@@ -272,3 +273,24 @@ def test_chat_events_show_tool_calls_live(tmp_path, monkeypatch, api):
     tool_step = by_type["step"][1]["steps"][0]
     assert tool_step["kind"] == "tool" and tool_step["title"] == "Running tests"
     assert by_type["error"][0]["text"] == "rate limit"
+
+
+def test_a_retried_model_error_is_not_reported():
+    events = harnesses.pi_rpc_events
+    failed = {"role": "assistant", "stopReason": "error", "errorMessage": "context overflow",
+              "content": []}
+    answer = {"role": "assistant", "stopReason": "stop",
+              "content": [{"type": "text", "text": "Hello"}]}
+    # Tau compacts and retries: no error, though the failed call ended a message.
+    assert [e["type"] for e in events({"type": "message_end", "message": failed})] == ["step"]
+    assert events({"type": "agent_end", "messages": [failed], "willRetry": True}) == []
+    assert events({"type": "compaction_end", "reason": "overflow", "willRetry": True}) == []
+    assert events({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 1,
+                   "errorMessage": "context overflow"})[0]["type"] == "activity"
+    assert events({"type": "agent_end", "messages": [answer], "willRetry": False}) == []
+    # It gives up: then it's an error.
+    assert events({"type": "agent_end", "messages": [failed]}) == [
+        {"type": "error", "text": "context overflow"}]
+    assert events({"type": "compaction_end", "reason": "overflow", "willRetry": False,
+                   "aborted": True, "errorMessage": "Overflow compaction failed"}) == [
+        {"type": "error", "text": "Overflow compaction failed"}]

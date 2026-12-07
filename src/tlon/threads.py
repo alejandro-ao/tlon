@@ -216,6 +216,7 @@ def claude_messages(text: str) -> list[dict]:
                 found.append({"role": "user", "text": content, "images": 0, **base})
                 continue
             extra = entry.get("toolUseResult")
+            said: dict | None = None  # the entry's text and pasted images, as one message
             for part in content or []:
                 if not isinstance(part, dict):
                     continue
@@ -226,11 +227,14 @@ def claude_messages(text: str) -> list[dict]:
                                   "is_error": bool(part.get("is_error")),
                                   "details": extra if isinstance(extra, dict) else {},
                                   "duration_s": None, **base})
-                elif part.get("type") == "text":
-                    found.append({"role": "user", "text": part.get("text", ""),
-                                  "images": 0, **base})
-                elif part.get("type") == "image":
-                    found.append({"role": "user", "text": "", "images": 1, **base})
+                elif part.get("type") in ("text", "image"):
+                    if said is None:
+                        said = {"role": "user", "text": "", "images": 0, **base}
+                        found.append(said)
+                    if part["type"] == "image":
+                        said["images"] += 1
+                    elif part.get("text"):
+                        said["text"] = "\n\n".join(t for t in (said["text"], part["text"]) if t)
             continue
         parts = []
         for part in content or []:
@@ -567,6 +571,10 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
             continue
         if turn is None:  # messages before the first one you sent
             turn = new_turn(m["at"], m["entry"])
+        if turn["error"] and role in ("assistant", "result"):
+            # The harness retried the failed call (Tau does after compacting an overflowing
+            # context, or on another route): the turn goes on.
+            turn["error"], turn["_open"] = None, True
         turn["ended_at"] = m["at"] or turn["ended_at"]
         if role == "assistant":
             _usage_add(turn["usage"], m["usage"])

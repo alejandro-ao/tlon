@@ -210,16 +210,24 @@ def _tool_result(result) -> dict:
 def pi_rpc_events(event: dict, root: Path | None = None) -> list[dict]:
     """Tau and pi RPC: while the agent writes, each `message_update` carries the whole
     message so far; `message_end` finishes a message; `tool_execution_*` run its tool calls;
-    `agent_settled` ends the turn."""
+    `agent_end` reports a failed model call it won't retry; `agent_settled` ends the turn."""
     kind, message = event.get("type"), event.get("message")
     if kind == "message_update" and isinstance(message, dict):
         return [{"type": "partial", "steps": _live_steps(message, root)}]
     if kind == "message_end" and isinstance(message, dict):
-        found = [{"type": "step", "steps": _live_steps(message, root)}]
-        if message.get("role") == "assistant" and message.get("stopReason") == "error":
-            found.append({"type": "error", "text": str(message.get("errorMessage")
-                                                       or "the model call failed")})
-        return found
+        return [{"type": "step", "steps": _live_steps(message, root)}]
+    if kind == "agent_end" and not event.get("willRetry"):
+        # A failed model call is an error once the harness gives up on it: Tau retries some
+        # (after compacting an overflowing context, or on another route) and says so here.
+        messages = [m for m in event.get("messages") or [] if isinstance(m, dict)]
+        last = messages[-1] if messages else {}
+        if last.get("role") == "assistant" and last.get("stopReason") == "error":
+            return [{"type": "error", "text": str(last.get("errorMessage")
+                                                  or "the model call failed")}]
+        return []
+    if kind == "compaction_end" and event.get("reason") == "overflow" \
+            and not event.get("willRetry") and event.get("errorMessage"):
+        return [{"type": "error", "text": str(event["errorMessage"])}]
     if kind == "tool_execution_start":
         args = event.get("args")
         call = threads.tool_call({"call_id": event.get("toolCallId"),
