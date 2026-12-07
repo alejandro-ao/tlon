@@ -124,6 +124,14 @@ def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
     # A run started from the API has its own stderr file.
     (server.paths.logs_dir() / "demo" / "r3.err.log").write_text("tlon: tau not found\n")
     assert api("/api/v1/runs/r3")[1]["error"] == "tau not found"
+    # tlon's own lines (started, exited, resuming) give way to the harness's.
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text(
+        "demo: run r3 started; log: /x.jsonl\nfake tau: only --mode rpc is supported\n"
+        "demo: tau exited with 2; see /x.jsonl\ndemo: resuming run r3 in 30s to retry\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "fake tau: only --mode rpc is supported"
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text(
+        "demo: run r3 started; log: /x.jsonl\ndemo: tau exited with 2; see /x.jsonl\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau exited with 2"
 
 
 def test_auth_host_and_cors(tmp_path, api):

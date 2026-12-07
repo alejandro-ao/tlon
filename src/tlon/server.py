@@ -16,6 +16,7 @@ import functools
 import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -272,14 +273,23 @@ def _stderr_tail(run: dict, history: list[dict]) -> str:
 
 def _error_line(detail: dict) -> str:
     """Why a failed run failed, in one line: its last error step, else the last line of its
-    stderr, else its exit code."""
+    stderr that isn't tlon's own bookkeeping (run started, exited, resuming), else tlon's
+    "exited with" line, else its exit code."""
     for step in reversed(detail["transcript"]):
         text = str(step.get("text") or "").strip()
         if step.get("kind") == "error" and text:
             return text.splitlines()[0][:300]
-    lines = [line for line in detail["stderr"].splitlines() if line.strip()]
-    if lines:
-        return lines[-1].strip().removeprefix("tlon: ")[:300]
+    own = re.compile(rf"^{re.escape(detail['agent'])}: (run \w+ started|continue with|resuming run"
+                     rf"|\S+ exited with)")
+    lines = [line.strip().removeprefix("tlon: ") for line in detail["stderr"].splitlines()
+             if line.strip()]
+    for line in reversed(lines):
+        if not own.match(line):
+            return line[:300]
+    for line in reversed(lines):
+        exited = re.match(rf"^{re.escape(detail['agent'])}: (\S+ exited with \d+)", line)
+        if exited:
+            return exited.group(1)
     return f"exit {detail['exit_code']}"
 
 
