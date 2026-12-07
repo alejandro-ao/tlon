@@ -131,12 +131,15 @@ def test_resolve_stays_in_the_folder(tmp_path):
     (root / "notes" / "a.md").write_text("a")
     (root / ".git").mkdir()
     (root / ".git" / "config").write_text("[core]")
+    (root / "sub" / ".git").mkdir(parents=True)  # a nested repository
+    (root / "sub" / ".git" / "HEAD").write_text("ref: refs/heads/main")
     (tmp_path / "secret.txt").write_text("no")
     (root / "link.txt").symlink_to(tmp_path / "secret.txt")
     assert attachments.resolve(root, "notes/a.md") == (root / "notes/a.md").resolve()
     assert attachments.resolve(root, str(root / "notes/a.md")) == (root / "notes/a.md").resolve()
     for bad in ["../secret.txt", "notes/../../secret.txt", str(tmp_path / "secret.txt"),
-                "link.txt", ".git/config", "/etc/passwd", "~/secret.txt"]:
+                "link.txt", ".git/config", ".GIT/config", "sub/.Git/HEAD", "/etc/passwd",
+                "~/secret.txt"]:
         with pytest.raises(attachments.Outside):
             attachments.resolve(root, bad)
     for missing in ["", "nope.md", "notes", "a\x00b"]:
@@ -286,6 +289,8 @@ def test_upload_errors(tmp_path, api):
     ("/etc/passwd", 403),
     ("link.txt", 403),
     (".git/config", 403),
+    (".GIT/config", 403),
+    ("sub/.Git/HEAD", 403),
     ("nope.md", 404),
     ("", 404),
     ("attachments", 404),
@@ -297,6 +302,8 @@ def test_raw_traversal(tmp_path, api, path, code):
     (root / "link.txt").symlink_to(tmp_path / "secret.txt")
     (root / ".git").mkdir()
     (root / ".git" / "config").write_text("[core]")
+    (root / "sub" / ".git").mkdir(parents=True)  # a nested repository
+    (root / "sub" / ".git" / "HEAD").write_text("ref: refs/heads/main")
     (root / "attachments").mkdir()
     status, body, _ = api("GET", "/api/v1/agents/demo/raw?path=" + path.format(tmp=tmp_path),
                           raw=True)

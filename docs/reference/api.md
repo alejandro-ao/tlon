@@ -283,6 +283,6 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 
 `GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). Use `?token=` in an `<img src>`, where headers can't be set.
 
-- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into its `.git` folder, gets 403. A missing file or a folder gets 404.
+- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing file or a folder gets 404.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.

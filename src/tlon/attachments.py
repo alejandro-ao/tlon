@@ -52,9 +52,11 @@ def safe_name(name: str) -> str:
 
 
 def _inside(root: Path, path: Path) -> Path:
-    """`path` resolved, if it's in `root` and not in its .git; else Outside."""
+    """`path` resolved, if it's in `root` and not in a .git folder; else Outside. The .git check
+    ignores case: on case-insensitive file systems (macOS's default) `.GIT` is the same folder."""
     real_root, real = root.resolve(), path.resolve()
-    if not real.is_relative_to(real_root) or ".git" in real.relative_to(real_root).parts:
+    if not real.is_relative_to(real_root) or any(
+            part.casefold() == ".git" for part in real.relative_to(real_root).parts):
         raise Outside(f"{path} isn't in the agent's folder")
     return real
 
