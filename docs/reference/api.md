@@ -1,10 +1,11 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents. Actions (run a job now, resume, pause) come next.
+`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents and [attach files](#attachments) to messages. Actions (run a job now, resume, pause) come next.
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
 tlon serve --port 0     # any free port
+tlon serve --max-upload 500   # allow attachments up to 500 MB (default 100)
 ```
 
 ## Starting it from an app
@@ -28,20 +29,21 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host), 404 (unknown agent, run, session, tool call, chat or path), 500, or 502 (the harness failed to start or answer).
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, run, session, tool call, chat or path), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, or 502 (the harness failed to start or answer).
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, and [Attachments](#attachments) a `POST` for uploads. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
-| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0"}` |
+| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600}` |
 | `/api/v1/status` | Every agent, the same as `tlon status --json` |
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
 | `/api/v1/agents/<name>/threads` | Its conversations, newest first |
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md` |
+| `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
@@ -177,7 +179,7 @@ Attached files:
 - attachments/2026-12-04/chart.png
 ```
 
-Turns show that message as `"text": "What's in this chart?"` with `"attachments": [{"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "kind": "image"}]` (`kind` is `image` or `file`). A thread's title leaves the list out too.
+To send one, [upload the file](#attachments) and pass its `path` in the message's `attachments`. Turns show that message as `"text": "What's in this chart?"` with `"attachments": [{"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "kind": "image"}]` (`kind` is `image` or `file`). A thread's title leaves the list out too.
 
 #### Where sessions come from
 
@@ -203,7 +205,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
-| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step |
+| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
 | `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
@@ -239,3 +241,47 @@ A chat:
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
 A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle. Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+
+## Attachments
+
+Files go to the agent in two steps: upload each one, then send a message that names them.
+
+```bash
+curl -X POST --data-binary @chart.png \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  "http://127.0.0.1:7777/api/v1/agents/content-bot/attachments?name=chart.png"
+```
+
+```json
+{"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "size": 48213,
+ "mime": "image/png", "kind": "image"}
+```
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "What is in this chart?", "attachments": ["attachments/2026-12-04/chart.png"]}' \
+  "http://127.0.0.1:7777/api/v1/chats/$CHAT/messages"
+```
+
+tlon adds the paths to the end of the message, as shown in [Attachments in messages](#attachments-in-messages), and the agent reads them with its own tools (Tau's `read` shows it images).
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/agents/<name>/attachments?name=<file name>` | Saves the request body, as is, in the agent's folder. Returns the attachment (201). |
+
+How uploads work:
+
+- The body is the file's bytes, nothing else (not a form), with a `Content-Length`. `Content-Type` isn't used; `mime` comes from the file name.
+- The file is saved as `attachments/<YYYY-MM-DD>/<name>` in the agent's folder, under today's local date. `path` is relative to the agent's folder, and is what you pass in a message's `attachments`.
+- Only the last part of `name` is kept, without characters that are unsafe in file names or leading dots: `../../x.txt` is saved as `x.txt`. If the name is taken that day, the next free one is used: `chart-2.png`, `chart-3.png`.
+- Files over the limit get 413 before anything is saved. The limit is 100 MB, set with `tlon serve --max-upload <MB>`; `GET /api/v1` returns it as `max_upload_bytes`, so check a file's size before you send it. An upload that stops early (or sends nothing for 60 seconds) gets 400 and leaves no file.
+- `attachments/` holds a `.gitignore` that ignores everything in it, so uploads don't make the agent's repository dirty and aren't pushed with it.
+
+A message's `attachments` must be files in the agent's folder (relative paths, or absolute ones inside it); anything else is a 400 and the message isn't sent.
+
+### Fetching files
+
+`GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). Use `?token=` in an `<img src>`, where headers can't be set.
+
+- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into its `.git` folder, gets 403. A missing file or a folder gets 404.
+- HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.

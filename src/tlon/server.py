@@ -16,14 +16,25 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import signal
 import sys
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from tlon import AgentError, __version__, harnesses, paths, registry, runs, status, threads
+from tlon import (
+    AgentError,
+    __version__,
+    attachments,
+    harnesses,
+    paths,
+    registry,
+    runs,
+    status,
+    threads,
+)
 from tlon.chat import Chat, Chats
 
 API = "v1"
@@ -37,6 +48,18 @@ class NotFound(LookupError):
 
 class BadRequest(ValueError):
     pass
+
+
+class Forbidden(PermissionError):
+    pass
+
+
+class HTTPError(Exception):
+    """An error with its own status code, such as 411 or 413."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def _now() -> datetime:
@@ -135,6 +158,22 @@ def _session(session_id: str) -> tuple[list[dict], Path | None, list[dict]]:
         stat = file.stat()
         messages = _messages_of(harness_name, str(file), stat.st_mtime_ns, stat.st_size)
     return group, file, messages
+
+
+def agent_folder(name: str) -> Path:
+    _known(name)
+    return registry.load()[name]
+
+
+def raw_file(name: str, path: str) -> Path:
+    """A file in the agent's folder, for `/raw`: attachments, files a thread mentions."""
+    root = agent_folder(name)
+    try:
+        return attachments.resolve(root, path)
+    except attachments.Outside:
+        raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
+    except FileNotFoundError as exc:
+        raise NotFound(str(exc)) from None
 
 
 def _root(agent_name: str | None) -> Path | None:
@@ -250,14 +289,25 @@ def post(chats: Chats, parts: list[str], body: dict):
         case ["agents", name, "chats"]:
             return open_chat(chats, name, body)
         case ["chats", chat_id, "messages"]:
-            text = body.get("text")
-            if not isinstance(text, str) or not text.strip():
+            text = body.get("text", "")
+            files = body.get("attachments") or []
+            if not isinstance(text, str) or not (text.strip() or files):
                 raise BadRequest("`text` must be a non-empty string")
-            return {"sent": _chat(chats, chat_id).say(text)}
+            chat = _chat(chats, chat_id)
+            if files:
+                text = threads.attach(text, _message_files(chat.agent.path, files))
+            return {"sent": chat.say(text)}
         case ["chats", chat_id, "abort"]:
             _chat(chats, chat_id).abort()
             return {}
     raise NotFound("not found")
+
+
+def _message_files(root: Path, given) -> list[str]:
+    try:
+        return attachments.message_paths(root, given)
+    except (ValueError, OSError) as exc:  # not a list of paths, no such file, outside
+        raise BadRequest(str(exc)) from None
 
 
 def _chat(chats: Chats, chat_id: str) -> Chat:
@@ -270,11 +320,13 @@ def _chat(chats: Chats, chat_id: str) -> Chat:
     return chat
 
 
-def route(parts: list[str], query: dict, chats: Chats | None = None):
+def route(parts: list[str], query: dict, chats: Chats | None = None,
+          max_upload: int = attachments.DEFAULT_LIMIT):
     """The JSON for a GET under /api/v1; `parts` are the path segments after it."""
     match parts:
         case []:
-            return {"name": "tlon", "api": API, "version": __version__}
+            return {"name": "tlon", "api": API, "version": __version__,
+                    "max_upload_bytes": max_upload}
         case ["status"]:
             return status.collect()
         case ["agents", name]:
@@ -307,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "tlon"
     token = ""  # set by make_server
     chats: Chats
+    max_upload = attachments.DEFAULT_LIMIT
+    upload_timeout = 60  # seconds without bytes before an upload is dropped
 
     def log_message(self, format, *args):
         pass
@@ -365,6 +419,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": str(exc).strip("'\"")})
         except BadRequest as exc:
             self._send(400, {"error": str(exc)})
+        except Forbidden as exc:
+            self._send(403, {"error": str(exc)})
+        except HTTPError as exc:
+            self._send(exc.code, {"error": str(exc)})
         except AgentError as exc:  # the harness failed to start or answer
             self._send(502, {"error": str(exc)})
         except OSError as exc:
@@ -377,7 +435,9 @@ class Handler(BaseHTTPRequestHandler):
         parts, query = started
         if len(parts) == 3 and parts[0] == "chats" and parts[2] == "events":
             return self._events(parts[1], query)
-        self._answer(200, lambda: route(parts, query, self.chats))
+        if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
+            return self._raw(parts[1], query.get("path", [""])[0])
+        self._answer(200, lambda: route(parts, query, self.chats, self.max_upload))
 
     def _body(self) -> dict:
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -395,10 +455,66 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         started = self._start()
-        if started:
-            parts = started[0]
-            code = 201 if parts[-1:] == ["chats"] else 200
-            self._answer(code, lambda: post(self.chats, parts, self._body()))
+        if not started:
+            return
+        parts, query = started
+        if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
+            return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
+        code = 201 if parts[-1:] == ["chats"] else 200
+        self._answer(code, lambda: post(self.chats, parts, self._body()))
+
+    def _upload(self, agent: str, name: str) -> dict:
+        """Save the raw request body as one of the agent's attachments."""
+        self.close_connection = True  # an error may leave the body unread
+        root = agent_folder(agent)
+        if not name.strip():
+            raise BadRequest("pass the file's name as `?name=`")
+        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length") is None:
+            raise HTTPError(411, "send the file as the body, with Content-Length")
+        try:
+            length = int(self.headers["Content-Length"])
+        except ValueError:
+            raise BadRequest("Content-Length must be a whole number") from None
+        if length < 0:
+            raise BadRequest("Content-Length must be a whole number")
+        if length > self.max_upload:
+            raise HTTPError(413, f"the file is over the {_size(self.max_upload)} limit")
+        self.connection.settimeout(self.upload_timeout)
+        try:
+            return attachments.save(root, name, self.rfile, length, self.max_upload)
+        except (attachments.Incomplete, TimeoutError) as exc:
+            raise BadRequest(str(exc) or "the upload stalled") from None
+        except attachments.Outside as exc:
+            raise Forbidden(str(exc)) from None
+
+    def _raw(self, agent: str, path: str) -> None:
+        """A file's bytes, with its type, for previews and opening."""
+        try:
+            file = raw_file(agent, path)
+            size = file.stat().st_size
+            stream = file.open("rb")
+        except NotFound as exc:
+            return self._send(404, {"error": str(exc).strip("'\"")})
+        except Forbidden as exc:
+            return self._send(403, {"error": str(exc)})
+        except OSError as exc:
+            return self._send(500, {"error": str(exc)})
+        kind = attachments.mime(file)
+        with stream:
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(file.name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if kind.startswith("text/html") or "xml" in kind or "javascript" in kind:
+                self.send_header("Content-Security-Policy", "sandbox")  # never runs as a page
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(stream, self.wfile, attachments.CHUNK)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def do_DELETE(self):
         started = self._start()
@@ -443,12 +559,19 @@ class Handler(BaseHTTPRequestHandler):
             pass  # the app went away; the chat goes on
 
 
+def _size(n: int) -> str:
+    mb = n / (1024 * 1024)
+    return f"{mb:g} MB" if mb >= 1 else f"{n} bytes"
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True  # open event streams don't keep the process alive
 
 
-def make_server(port: int, token: str, chats: Chats | None = None) -> Server:
-    handler = type("TokenHandler", (Handler,), {"token": token, "chats": chats or Chats()})
+def make_server(port: int, token: str, chats: Chats | None = None,
+                max_upload: int = attachments.DEFAULT_LIMIT) -> Server:
+    handler = type("TokenHandler", (Handler,), {"token": token, "chats": chats or Chats(),
+                                                "max_upload": max_upload})
     try:
         return Server(("127.0.0.1", port), handler)
     except OSError as exc:
@@ -461,9 +584,9 @@ def info_file() -> Path:
     return paths.cache_dir() / "serve.json"
 
 
-def serve(port: int) -> int:
+def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT) -> int:
     token = os.environ.get("TLON_SERVE_TOKEN") or secrets.token_urlsafe(24)
-    server = make_server(port, token)
+    server = make_server(port, token, max_upload=max_upload)
     info = {"url": f"http://127.0.0.1:{server.server_address[1]}/api/{API}", "token": token,
             "api": API, "pid": os.getpid()}
     file = info_file()

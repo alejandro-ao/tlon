@@ -71,6 +71,7 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 | Option | |
 | --- | --- |
 | `--port N` | Port to listen on (default 7777; `0` picks a free one). |
+| `--max-upload MB` | Largest file apps can attach to a message (default 100). |
 
 ## Conversations
 
