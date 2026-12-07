@@ -39,7 +39,7 @@ from tlon import (
     status,
     threads,
 )
-from tlon.chat import Chat, Chats
+from tlon.chat import IDLE_LIMIT, Chat, Chats
 from tlon.manifest import Agent
 
 API = "v1"
@@ -575,7 +575,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
     match parts:
         case []:
             return {"name": "tlon", "api": API, "version": __version__,
-                    "max_upload_bytes": max_upload, "home": str(paths.home())}
+                    "max_upload_bytes": max_upload, "home": str(paths.home()),
+                    "idle_limit_s": int(chats.idle_limit) if chats else IDLE_LIMIT}
         case ["status"]:
             return status.collect()
         case ["agents", name]:
@@ -841,9 +842,10 @@ def info_file() -> Path:
     return paths.cache_dir() / "serve.json"
 
 
-def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT) -> int:
+def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
+          idle_limit: float = IDLE_LIMIT) -> int:
     token = os.environ.get("TLON_SERVE_TOKEN") or secrets.token_urlsafe(24)
-    server = make_server(port, token, max_upload=max_upload)
+    server = make_server(port, token, Chats(idle_limit), max_upload=max_upload)
     info = {"url": f"http://127.0.0.1:{server.server_address[1]}/api/{API}", "token": token,
             "api": API, "pid": os.getpid()}
     file = info_file()

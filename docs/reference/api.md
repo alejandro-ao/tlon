@@ -37,7 +37,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 
 | Route | Returns |
 | --- | --- |
-| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600, "home": "/Users/you/.tlon"}` (`home` is the tlon home folder this server reads) |
+| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600, "home": "/Users/you/.tlon", "idle_limit_s": 1800}` (`home` is the tlon home folder this server reads; `idle_limit_s` is `--idle-limit` in seconds, 0 for never) |
 | `/api/v1/status` | Every agent, the same as `tlon status --json` |
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
@@ -259,7 +259,7 @@ A chat:
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
-A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle. Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle (`tlon serve --idle-limit`). Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
 
 ## Attachments
 

@@ -72,6 +72,7 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 | --- | --- |
 | `--port N` | Port to listen on (default 7777; `0` picks a free one). |
 | `--max-upload MB` | Largest file apps can attach to a message (default 100). |
+| `--idle-limit MIN` | Ends a chat's harness process after this many idle minutes (default 30; `0` never). Writing in the conversation again reopens it on the same session. |
 
 ## Conversations
 

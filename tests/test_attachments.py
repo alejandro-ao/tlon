@@ -341,9 +341,11 @@ def test_messages_carry_attachment_paths(tmp_path, monkeypatch, api):
 
 def test_serve_max_upload_option(monkeypatch):
     seen = {}
-    monkeypatch.setattr(server, "serve", lambda port, max_upload: seen.update(
-        port=port, max_upload=max_upload) or 0)
+    monkeypatch.setattr(server, "serve", lambda port, max_upload, idle_limit: seen.update(
+        port=port, max_upload=max_upload, idle_limit=idle_limit) or 0)
     assert cli.main(["serve", "--port", "0", "--max-upload", "5"]) == 0
-    assert seen == {"port": 0, "max_upload": 5 * 1024 * 1024}
+    assert seen == {"port": 0, "max_upload": 5 * 1024 * 1024, "idle_limit": 30 * 60}
+    assert cli.main(["serve", "--idle-limit", "0"]) == 0 and seen["idle_limit"] == 0
     assert cli.main(["serve", "--max-upload", "0"]) != 0
+    assert cli.main(["serve", "--idle-limit", "-1"]) != 0
 

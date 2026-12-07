@@ -443,7 +443,9 @@ def cmd_status(args, extra) -> int:
 def cmd_serve(args, extra) -> int:
     if args.max_upload <= 0:
         raise AgentError("--max-upload must be at least 1 (MB)")
-    return server.serve(args.port, args.max_upload * 1024 * 1024)
+    if args.idle_limit < 0:
+        raise AgentError("--idle-limit must be 0 (never) or more minutes")
+    return server.serve(args.port, args.max_upload * 1024 * 1024, args.idle_limit * 60)
 
 
 def _run_id(value: str) -> str:
@@ -495,6 +497,9 @@ def parser() -> argparse.ArgumentParser:
                    help="port on 127.0.0.1 (default 7777; 0 picks a free one)")
     s.add_argument("--max-upload", type=int, default=100, metavar="MB",
                    help="largest file apps can attach to a message (default 100 MB)")
+    s.add_argument("--idle-limit", type=int, default=30, metavar="MIN",
+                   help="end a chat's harness process after this many idle minutes "
+                        "(default 30; 0 never)")
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("ls", help="list registered agents")

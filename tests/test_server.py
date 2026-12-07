@@ -157,7 +157,8 @@ def test_errors(tmp_path, api, path, code):
 
 def test_serve_process(tmp_path):
     """`tlon serve` prints its URL and token, leaves them in serve.json, and cleans up."""
-    proc = subprocess.Popen([sys.executable, "-m", "tlon.cli", "serve", "--port", "0"],
+    proc = subprocess.Popen([sys.executable, "-m", "tlon.cli", "serve", "--port", "0",
+                             "--idle-limit", "120"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             env={**os.environ, "TLON_SERVE_TOKEN": TOKEN})
     try:
@@ -168,7 +169,8 @@ def test_serve_process(tmp_path):
         port = int(info["url"].split(":")[2].split("/")[0])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/api/v1", headers={"Authorization": f"Bearer {TOKEN}"})
-        assert conn.getresponse().status == 200
+        res = conn.getresponse()
+        assert res.status == 200 and json.loads(res.read())["idle_limit_s"] == 7200
     finally:
         proc.send_signal(signal.SIGTERM)  # how an app stops it
         proc.wait(timeout=10)

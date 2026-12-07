@@ -286,6 +286,19 @@ def test_idle_chats_are_closed(tmp_path, monkeypatch):
     assert runs.history()[-1]["exit_code"] == 0
 
 
+def test_idle_limit_zero_keeps_chats_open(tmp_path, monkeypatch):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    chats = Chats(idle_limit=0)
+    chat = chats.open("demo")
+    try:
+        assert chats.idle(time.monotonic() + 10**6) == []
+        chats.idle_limit = 60
+        assert chats.idle(time.monotonic() + 10**6) == [chat]
+    finally:
+        chats.close_all()
+
+
 def test_chat_events_show_tool_calls_live(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)
     registry.add(make_agent(tmp_path / "a"))

@@ -18,7 +18,8 @@ from tlon import AgentError, harnesses, registry, runs
 
 START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
-IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long; reopening continues it
+IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long (0: never); reopening
+# continues it
 MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are dropped
 
 
@@ -296,14 +297,17 @@ class Chats:
         for chat in chats:
             chat.close()
 
+    def idle(self, now: float) -> list[Chat]:
+        """Chats to close: ended ones, and those idle longer than the limit (if any)."""
+        with self._lock:
+            return [c for c in self._chats.values()
+                    if c.closed or (self.idle_limit and not c.busy
+                                    and now - c.activity > self.idle_limit)]
+
     def _reap(self) -> None:
         while True:
-            time.sleep(min(60, max(self.idle_limit / 4, 0.05)))
-            now = time.monotonic()
-            with self._lock:
-                idle = [c for c in self._chats.values()
-                        if c.closed or (not c.busy and now - c.activity > self.idle_limit)]
-            for chat in idle:
+            time.sleep(min(60, max(self.idle_limit / 4, 0.05)) if self.idle_limit else 60)
+            for chat in self.idle(time.monotonic()):
                 chat.close()
                 with self._lock:
                     self._chats.pop(chat.id, None)
