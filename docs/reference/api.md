@@ -542,6 +542,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 `path` is what `/files?path=` takes: a context file as `agent.toml` lists it (`MEMORY.md`), or `skills/<skill>/SKILL.md`.
 
 - **A symlink is followed.** In the tlon home every agent's `USER.md` links to the shared `~/.tlon/USER.md`: its history and diffs are the real file's, saving writes the real file, and it's `shared: true`. A skill folder that links elsewhere in the same repository (such as `shared/skills/dreaming`) works the same way.
+- **A file that isn't UTF-8 text** is shown with replacement characters (�) and has `editable: false`, since saving it would change bytes you didn't edit.
 - **A skill linked from another repository** (say `content-ledger -> ~/repos/content-ledger/skills/content-ledger`) has `link` set to that folder and `editable: false`. Its history comes from the repository it's in, named by `repo`. Saving it, or undoing one of its commits, is a 400: change it in its own repository.
 
 **The agent's files** are everything in its folder, plus the real files of its context files and skills that live elsewhere in the same repository (so the shared `USER.md` counts). Other agents' folders never count, even when a commit changes them too: a dream of one agent that also touched another agent's `MEMORY.md` shows only its own files, counts only their lines, and an undo leaves the other agent's change alone.
@@ -616,14 +617,14 @@ A file's `path` is its context path (`MEMORY.md`, `skills/dreaming/SKILL.md`) wh
 
 - Only the agent's files are listed. 404 if the sha is unknown or changed none of them. A commit of a linked skill's repository (from its history) works too: its files are named `skills/<skill>/…`.
 - `body` is the message without its subject. `parent` is the first parent (`null` for the first commit).
-- `run_id` is the agent's run that was going when the commit was made (its start and end contain the commit's author date), or `null`.
+- `run_id` is the agent's run that was going when the commit was made (its start and end contain the commit's author date), or `null`. Commits made from an app (`by: "you"`) have `null`.
 - `context` says whether `path` is one of the agent's context files or skills. `change` is `added`, `modified`, `deleted` or `renamed` (`path` is the new name).
 - `diff` holds the unified diff's lines from the first `@@` on, the same lines as an edit in a [thread](#turns): `@@` hunk headers, then lines starting with ` `, `-` or `+`. It stops after 4,000 lines, with `diff_truncated: true`. Binary files have `binary: true` and no diff.
 - `changed_since` lists the later commits (up to `HEAD`) that changed the same file, newest first, so an app can warn that undoing this may not be clean.
 
 ### Diff and merge
 
-Both read the file as it is on disk now and write nothing. Each returns the file's current `hash`, the sha256 of its bytes, which is what saving checks.
+Both read the file as it is on disk now and write nothing. Each returns the file's current `hash`, the sha256 of its bytes, which is what saving checks. A change to the newline at the end of the file counts as a changed line, as it does in the commit.
 
 `POST /files/diff?path=` with `{"text": "…"}` compares the file with `text`:
 
@@ -651,7 +652,9 @@ Both read the file as it is on disk now and write nothing. Each returns the file
  "message": "fix the Buffer note", "push": false}
 ```
 
-tlon writes the file (keeping its mode; through the `USER.md` link to the real file) and commits only that file, as `git commit -m "<name>: <message>" -m "Edited-in: tlon-app" -- <file>`: other files' staged or unstaged changes (an agent's work in progress) stay as they are. A message that already starts with `<name>: ` isn't prefixed twice.
+tlon commits only that file, with the message `<name>: <message>` and an `Edited-in: tlon-app` line, then writes it (keeping its mode; through the `USER.md` link to the real file). A message that already starts with `<name>: ` isn't prefixed twice.
+
+The commit is built without touching the repository's index (in a temporary one, with `commit-tree`), and the branch moves only if nobody committed meanwhile. So other agents' staged or unstaged work stays exactly as it is, and an agent committing at the same moment can't take your change into its commit. Then the file is written and only its own index entry is updated. Git hooks don't run for these commits.
 
 ```json
 {"path": "MEMORY.md", "hash": "<new hash>",
@@ -662,12 +665,24 @@ tlon writes the file (keeping its mode; through the `USER.md` link to the real f
 
 | Answer | When |
 | --- | --- |
-| 400 | The file isn't `editable` (a linked skill), `text` isn't a string or is over 1 MB, `message` is empty, `base` is missing, or `push` isn't a boolean. |
-| 409 | The file changed since `base`. The error has the current `hash` and `changed_by`, the newest commit that changed the file (or `null`): `{"error": "MEMORY.md changed since you opened it", "hash": "…", "changed_by": {"sha": "…", "…": "…"}}`. [Merge](#diff-and-merge) your edits onto it and save again with the new hash. |
-| 503 | Another git process (often an agent committing) held the repository's `index.lock` for 10 seconds. Nothing changed; try again. tlon never deletes the lock. |
+| 400 | The file isn't `editable` (a linked skill, or a file that isn't UTF-8 text), `text` isn't a string or is over 1 MB, `message` is empty, `base` is missing, or `push` isn't a boolean. |
+| 409 | Nothing was written. `reason` says why (see the table below); for `changed` the error also has the current `hash` and `changed_by`, the newest commit that changed the file (or `null`): `{"error": "MEMORY.md changed since you opened it", "reason": "changed", "hash": "…", "changed_by": {"sha": "…", "…": "…"}}`. [Merge](#diff-and-merge) your edits onto it and save again with the new hash. |
+| 503 | Another git process (often an agent committing) held the repository's locks for 10 seconds in all. Nothing changed; try again. tlon never deletes a lock. |
 | 200, `commit: null` | `text` is what the file already holds (nothing is written), or the file isn't in a git repository (it's written, not committed). |
 
-With `"push": true` tlon runs `git push` after committing, without pulling first. If that fails, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
+With `"push": true` tlon runs `git push` after committing (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
+
+Every 409 from saving or undoing has a `reason`:
+
+| `reason` | Means |
+| --- | --- |
+| `changed` | Save: the file changed since `base` (it has `hash` and `changed_by`). |
+| `uncommitted` | The file has changes git hasn't committed (on disk or staged), so the agent may be writing it: `{"error": "MEMORY.md has uncommitted changes (the agent may be writing it); try again after it commits", "reason": "uncommitted", "files": ["MEMORY.md"]}`. Saving would commit the agent's half-done work as yours, so try again after it commits. |
+| `repo_busy` | The repository is on a detached HEAD or in the middle of a rebase, merge, cherry-pick or revert (an agent pulling). Try again when it's done. |
+| `repo_moved` | Someone committed while tlon was saving. Try again. |
+| `overlap` | Undo: later commits changed the same lines (`files`). |
+| `already_undone` | Undo: the files already are as the undo would make them (`files`). |
+| `symlink` | A folder on the way to the file is now a symlink (say a skill that became a link to another repository), so writing it could change files outside the repository (`files`). |
 
 ### Undo a change
 
@@ -677,7 +692,7 @@ With `"push": true` tlon runs `git push` after committing, without pulling first
 {"paths": ["MEMORY.md"], "reason": "the dream dropped a rule I want", "push": false}
 ```
 
-tlon makes a new commit that reverses what `sha` changed in the agent's files, or only in `paths` (paths as the [commit](#one-commit) lists them). Like `git revert`, it keeps later changes elsewhere in the same files. It commits only those files, as `<name>: undo “<subject>” (<short>)` (plus ` in <path>` when `paths` has one), with `reason` as the body and the `Edited-in: tlon-app` line.
+tlon makes a new commit that reverses what `sha` changed in the agent's files, or only in `paths` (paths as the [commit](#one-commit) lists them). Like `git revert`, it keeps later changes elsewhere in the same files. It commits only those files, as `<name>: undo “<subject>” (<short>)` (plus ` in <path>` when `paths` has one), with `reason` as the body and the `Edited-in: tlon-app` line. The commit is built the same way as a [save](#save-a-file)'s, so other agents' work in the repository is never touched.
 
 ```json
 {"commit": {"sha": "…", "subject": "content-bot: undo “…” (dd7a4e8) in MEMORY.md", "by": "you", "…": "…"},
@@ -689,9 +704,9 @@ To redo, undo the undo: revert the commit it returned.
 
 | Answer | When |
 | --- | --- |
-| 400 | The repository's first commit, a merge commit, a linked skill's commit, or a path the commit didn't change. |
+| 400 | The repository's first commit, a merge commit, a commit that isn't in the current branch's history, a linked skill's commit, or a path the commit didn't change. |
 | 404 | The sha is unknown or changed none of the agent's files. |
-| 409 | A later commit changed the same lines: `{"error": "Later changes to MEMORY.md overlap this one; edit the file instead", "files": ["MEMORY.md"]}`. Or one of the files has uncommitted changes (`files` lists them). Nothing is changed. |
-| 503 | `index.lock` is held, as for saving. |
+| 409 | Nothing is changed; `reason` says why. A later commit changed the same lines: `{"error": "Later changes to MEMORY.md overlap this one; edit the file instead", "reason": "overlap", "files": ["MEMORY.md"]}`. Or one of the files has uncommitted changes (`uncommitted`), it's already undone (`already_undone`), it's behind a symlink now (`symlink`), or the repository is busy or moved (`repo_busy`, `repo_moved`). |
+| 503 | The repository's locks are held, as for saving. |
 
 Saves and undos run one at a time; reads don't wait for them.
