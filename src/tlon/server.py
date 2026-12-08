@@ -37,14 +37,17 @@ from tlon import (
     paths,
     registry,
     runs,
+    search,
     status,
     threads,
+    titles,
 )
 from tlon.chat import IDLE_LIMIT, Chat, Chats
 from tlon.manifest import Agent
 
 API = "v1"
 RUNS_LIMIT = 100
+AROUND = 2  # turns before and after the one `around_turn` asks for
 MAX_BODY = 1024 * 1024
 START_TIMEOUT = 15  # seconds for a started run to record itself
 # Held from an action's busy check until its run has recorded its start, so two requests at
@@ -95,22 +98,23 @@ def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
 
 def agent_threads(name: str) -> list[dict]:
     """The agent's conversations: runs grouped by harness session, newest first. A run, its
-    retries and later resumes share one session, so they are one thread."""
+    retries and later resumes share one session, so they are one thread. Every recorded run
+    counts, however old."""
     _known(name)
     now = _now()
     groups: dict[str, list[dict]] = {}
     for run in runs.history():
         if run.get("agent") == name and run.get("session_id"):
             groups.setdefault(run["session_id"], []).append(run)
+    custom = titles.custom()
     threads = []
     for session_id, group in groups.items():
         first, last = group[0], status.run_summary(group[-1], now)
-        title = _first_line(first.get("prompt")) or _opening(first.get("harness"), session_id) \
-            or first.get("job") or first.get("mode") or "-"
         threads.append({
             "session_id": session_id,
             "harness": first.get("harness"),
-            "title": title,
+            "title": custom.get(session_id) or _auto_title(first, session_id),
+            "title_is_custom": session_id in custom,
             "kinds": sorted({r.get("job") or r.get("mode") or "-" for r in group}),
             "runs": len(group),
             "started_at": first["started_at"],
@@ -120,9 +124,12 @@ def agent_threads(name: str) -> list[dict]:
     return sorted(threads, key=lambda t: t["last_at"], reverse=True)
 
 
-def _first_line(text: str | None) -> str:
-    lines = (text or "").strip().splitlines()
-    return lines[0][:80] if lines else ""
+def _auto_title(first: dict, session_id: str) -> str:
+    """The automatic title: the first run's prompt, else (a chat) the session's first
+    message, read only when needed."""
+    if titles.first_line(first.get("prompt")):
+        return titles.automatic(first)
+    return titles.automatic(first, _opening(first.get("harness"), session_id))
 
 
 def _opening(harness_name: str | None, session_id: str) -> str:
@@ -138,13 +145,7 @@ def _opening(harness_name: str | None, session_id: str) -> str:
 @functools.lru_cache(maxsize=256)
 def _opening_of(harness_name: str, file: str, mtime_ns: int, size: int) -> str:
     """Cached per file version: a session is parsed again only when it changes."""
-    for m in _messages_of(harness_name, file, mtime_ns, size):
-        if m["role"] == "user":
-            text, files = threads.split_attachments(m["text"])
-            title = _first_line(text) or (files[0]["name"] if files else "")
-            if title:
-                return title
-    return ""
+    return titles.opening(_messages_of(harness_name, file, mtime_ns, size))
 
 
 @functools.lru_cache(maxsize=32)
@@ -192,10 +193,13 @@ def _root(agent_name: str | None) -> Path | None:
     return Path(agent) if agent else None
 
 
-def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool = True) -> dict:
+def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool = True,
+           to_turn: int | None = None, around_turn: int | None = None) -> dict:
     """A conversation as the harness saved it, with the tlon runs that took part: as a flat
     list of steps (`since` skips the ones the client has; `with_steps=False` sends none) and
-    as turns (`from_turn` skips finished turns the client has)."""
+    as turns (`from_turn` skips finished turns the client has, `to_turn` stops before that
+    turn, and `around_turn` sends the turns around one: two before it and two after, for
+    opening a conversation at a search match)."""
     now = _now()
     group, file, messages = _session(session_id)
     root = _root(group[0].get("agent"))
@@ -203,10 +207,16 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
     summaries = [status.run_summary(r, now) for r in group]
     live = any(s["status"] == "running" for s in summaries)
     turns = threads.turns(messages, root, live, [r["started_at"] for r in summaries])
+    if around_turn is not None:
+        from_turn, to_turn = max(0, around_turn - AROUND), around_turn + AROUND + 1
+    end = len(turns) if to_turn is None else max(from_turn, min(to_turn, len(turns)))
+    custom = titles.custom()
     return {
         "session_id": session_id,
         "agent": group[0].get("agent"),
         "harness": group[0].get("harness"),
+        "title": custom.get(session_id) or _auto_title(group[0], session_id),
+        "title_is_custom": session_id in custom,
         "file": str(file) if file else None,
         "runs": summaries,
         "live": live,
@@ -215,8 +225,36 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
         "steps": steps[since:] if with_steps else [],
         "turn_total": len(turns),
         "from_turn": from_turn,
-        "turns": turns[from_turn:],
+        "to_turn": end,
+        "turns": turns[from_turn:end],
     }
+
+
+def rename_thread(session_id: str, body: dict) -> dict:
+    """Set a conversation's title; an empty or null `title` goes back to the automatic one."""
+    group = [r for r in runs.history() if r.get("session_id") == session_id]
+    if not group:
+        raise NotFound(f"no run recorded session {session_id!r}")
+    if "title" not in body:
+        raise BadRequest("send `title`: the new title, or \"\" for the automatic one")
+    try:
+        title = titles.rename(session_id, body["title"])
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from None
+    return {"session_id": session_id, "agent": group[0].get("agent"),
+            "title": title or _auto_title(group[0], session_id), "title_is_custom": bool(title)}
+
+
+def search_route(query: dict) -> dict:
+    group = query.get("group", ["message"])[0]
+    try:
+        return search.search(query.get("q", [""])[0], _int(query, "limit", 20, 1, 200),
+                             _int(query, "offset", 0, 0, 100_000), group,
+                             query.get("agent", [""])[0] or None)
+    except search.QueryError as exc:
+        raise BadRequest(str(exc)) from None
+    except search.sqlite3.Error as exc:  # the index is locked or broken
+        raise HTTPError(500, f"search index error: {exc}") from None
 
 
 def thread_call(session_id: str, call_id: str) -> dict:
@@ -615,6 +653,8 @@ def patch(parts: list[str], body: dict):
     match parts:
         case ["agents", name, "jobs", job]:
             return edit_job(name, job, body)
+        case ["threads", session_id]:
+            return rename_thread(session_id, body)
     raise NotFound("not found")
 
 
@@ -665,7 +705,12 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
         case ["threads", session_id]:
             return thread(session_id, _int(query, "since", 0, 0, 10**7),
                           _int(query, "from_turn", 0, 0, 10**7),
-                          bool(_int(query, "steps", 1, 0, 1)))
+                          bool(_int(query, "steps", 1, 0, 1)),
+                          _int(query, "to_turn", 0, 0, 10**7) if "to_turn" in query else None,
+                          _int(query, "around_turn", 0, 0, 10**7) if "around_turn" in query
+                          else None)
+        case ["search"]:
+            return search_route(query)
         case ["threads", session_id, "calls", call_id]:
             return thread_call(session_id, call_id)
         case ["chats"] if chats:

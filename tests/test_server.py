@@ -78,8 +78,9 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1/agents/demo/threads")
     assert data == [{"session_id": run_id, "harness": "tau", "title": "write a post",
-                     "kinds": ["run"], "runs": 1, "started_at": data[0]["started_at"],
-                     "last_at": data[0]["last_at"], "last_status": "ok"}]
+                     "title_is_custom": False, "kinds": ["run"], "runs": 1,
+                     "started_at": data[0]["started_at"], "last_at": data[0]["last_at"],
+                     "last_status": "ok"}]
 
     # A chat has no prompt: its title is its first message.
     runs.start("chat-1", agent="demo", harness="tau", session_id="sess-chat", mode="chat")
