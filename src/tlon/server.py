@@ -32,6 +32,7 @@ from tlon import (
     AgentError,
     __version__,
     attachments,
+    context,
     harnesses,
     jobs,
     paths,
@@ -68,11 +69,23 @@ class Forbidden(PermissionError):
 
 
 class HTTPError(Exception):
-    """An error with its own status code, such as 411 or 413."""
+    """An error with its own status code, such as 411 or 413; `extra` keys go into the error
+    JSON next to `error`."""
 
-    def __init__(self, code: int, message: str):
+    def __init__(self, code: int, message: str, **extra):
         super().__init__(message)
         self.code = code
+        self.extra = extra
+
+
+class Conflict(HTTPError):
+    def __init__(self, message: str, **extra):
+        super().__init__(409, message, **extra)
+
+
+class Unavailable(HTTPError):
+    def __init__(self, message: str, **extra):
+        super().__init__(503, message, **extra)
 
 
 def _now() -> datetime:
@@ -394,17 +407,44 @@ def agent_file(name: str, relative: str) -> dict:
         agent = registry.get(name)
     except AgentError as exc:
         raise NotFound(str(exc)) from None
-    allowed = {f.relative_to(agent.path).as_posix() if f.is_relative_to(agent.path) else str(f): f
-               for f in agent.context}
-    if agent.skills and agent.skills.is_dir():
-        for skill in sorted(agent.skills.iterdir()):
-            file = skill / "SKILL.md"
-            if file.is_file():
-                allowed[f"skills/{skill.name}/SKILL.md"] = file
-    if relative not in allowed:
-        raise NotFound(f"{relative!r} isn't one of {name}'s context files or skills")
-    file = allowed[relative]
-    return {"path": relative, "file": str(file), "text": file.read_text(encoding="utf-8")}
+    return _context(context.read, agent, relative)
+
+
+def _context(work, *args):
+    """Run a `context` function, its refusals as this module's errors."""
+    try:
+        return work(*args)
+    except context.NotFound as exc:
+        raise NotFound(str(exc)) from None
+    except context.Invalid as exc:
+        raise BadRequest(str(exc)) from None
+    except context.Conflict as exc:
+        raise Conflict(str(exc), **exc.extra) from None
+    except context.Busy as exc:
+        raise Unavailable(str(exc), **exc.extra) from None
+    except context.Refused as exc:
+        raise HTTPError(exc.code, str(exc), **exc.extra) from None
+
+
+def _path(query: dict) -> str:
+    return query.get("path", [""])[0]
+
+
+def context_get(name: str, rest: list[str], query: dict):
+    """GET /agents/<name>/context, /history, /commits and /commits/<sha>."""
+    agent = _agent(name)
+    match rest:
+        case ["context"]:
+            return _context(context.overview, agent)
+        case ["history"]:
+            return _context(context.history, agent, _path(query),
+                            _int(query, "limit", 50, 1, 500))
+        case ["commits"]:
+            return _context(context.commits, agent, _int(query, "limit", 20, 1, 500),
+                            query.get("by", [""])[0] or None)
+        case ["commits", sha]:
+            return _context(context.commit, agent, sha)
+    raise NotFound("not found")
 
 
 def _int(query: dict, key: str, default: int, low: int, high: int) -> int:
@@ -603,9 +643,15 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
-def post(chats: Chats, parts: list[str], body: dict):
+def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
     """The JSON for a POST under /api/v1."""
+    query = query or {}
     match parts:
+        case ["agents", name, "files", ("diff" | "merge") as action]:
+            work = context.preview if action == "diff" else context.merge
+            return _context(work, _agent(name), _path(query), body)
+        case ["agents", name, "commits", sha, "revert"]:
+            return _context(context.revert, _agent(name), sha, body)
         case ["agents", name, "chats"]:
             return open_chat(chats, name, body)
         case ["agents", name, "runs"]:
@@ -647,6 +693,14 @@ def post_status(parts: list[str]) -> int:
                 | ["runs", _, "resume"]:
             return 202
     return 200
+
+
+def put(parts: list[str], body: dict, query: dict):
+    """The JSON for a PUT under /api/v1."""
+    match parts:
+        case ["agents", name, "files"]:
+            return _context(context.save, _agent(name), _path(query), body)
+    raise NotFound("not found")
 
 
 def patch(parts: list[str], body: dict):
@@ -700,7 +754,9 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
         case ["agents", name, "threads"]:
             return agent_threads(name)
         case ["agents", name, "files"]:
-            return agent_file(name, query.get("path", [""])[0])
+            return agent_file(name, _path(query))
+        case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):
+            return context_get(name, rest, query)
         case ["runs", ref]:
             return run_detail(ref)
         case ["threads", session_id]:
@@ -762,7 +818,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
@@ -793,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
         except Forbidden as exc:
             self._send(403, {"error": str(exc)})
         except HTTPError as exc:
-            self._send(exc.code, {"error": str(exc)})
+            self._send(exc.code, {"error": str(exc), **exc.extra})
         except AgentError as exc:  # the harness failed to start or answer
             self._send(502, {"error": str(exc)})
         except OSError as exc:
@@ -831,7 +887,13 @@ class Handler(BaseHTTPRequestHandler):
         parts, query = started
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
             return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
-        self._answer(post_status(parts), lambda: post(self.chats, parts, self._body()))
+        self._answer(post_status(parts), lambda: post(self.chats, parts, self._body(), query))
+
+    def do_PUT(self):
+        started = self._start()
+        if not started:
+            return
+        self._answer(200, lambda: put(started[0], self._body(), started[1]))
 
     def do_PATCH(self):
         started = self._start()
