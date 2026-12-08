@@ -19,6 +19,8 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 
 `config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file.
 
+Apps can edit an agent's context files and undo changes to them through `tlon serve`. Each edit or undo is a commit of only the files it changes, marked with an `Edited-in: tlon-app` line in its message; see [Context files](api.md#context-files).
+
 Files you attach to a chat message from an app are saved in the agent's own folder, under `attachments/<YYYY-MM-DD>/`. That folder ignores itself in git, so they aren't committed or pushed. See [Attachments](api.md#attachments).
 
 Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`). The run history only keeps their ids; `tlon serve` reads the files to show [threads](api.md#threads).

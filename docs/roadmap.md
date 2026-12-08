@@ -15,7 +15,7 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 
 ## Next
 
-- [**tlon-app**](https://github.com/alejandro-ao/tlon-app): an Electron app (React, TypeScript) that talks only to the API. The dashboard, conversations and chat work, and the API has actions (run a job now, retry, resume, pause, edit jobs) for it.
+- [**tlon-app**](https://github.com/alejandro-ao/tlon-app): an Electron app (React, TypeScript) that talks only to the API. The dashboard, conversations and chat work, and the API has actions (run a job now, retry, resume, pause, edit jobs) and context file history (who changed what, dream diffs, editing and undo) for it.
 - **Chat for pi and Claude Code**: their RPC and streaming modes, like Tau's.
 
 ## Later
