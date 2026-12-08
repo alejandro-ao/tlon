@@ -78,7 +78,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "week": week,
         "jobs": jobs,
         "git": git,
-        "context": [_file(agent.path, f) for f in agent.context],
+        "context": [_file(agent.path, f) for f in agent.loaded],
         "skills": _skills(agent),
     }
 

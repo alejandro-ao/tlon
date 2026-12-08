@@ -1,6 +1,6 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, and [act](#actions): run a job now, retry or resume a run, pause and edit jobs.
+`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, [act](#actions) (run a job now, retry or resume a run, pause and edit jobs), and show, edit and undo changes to [context files](#context-files).
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
@@ -29,11 +29,11 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, or 502 (the harness failed to start or answer).
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409.
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, and [renaming](#rename-a-conversation) a `PATCH`. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -42,7 +42,11 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
 | `/api/v1/agents/<name>/threads` | Its conversations, newest first |
-| `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md` |
+| `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md`: `path`, `file`, `text`, `hash`, `editable`, `shared`, `link` (see [Context files](#context-files)) |
+| `/api/v1/agents/<name>/context` | Its [context files and skills](#context-and-skills) with their last change, and its last dream |
+| `/api/v1/agents/<name>/history?path=MEMORY.md&limit=50` | The [commits that changed one file](#history-of-a-file), newest first |
+| `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
+| `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
@@ -501,3 +505,208 @@ tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-
 ```
 
 `changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.
+
+## Context files
+
+An agent's context files (`MISSION.md`, `MEMORY.md`, `USER.md`, …) and its skills' `SKILL.md` are in git, so apps can show who changed them and when, what a dream changed, edit them, and undo a change. Everything here comes from git: in the tlon home that's the one repository all home agents share.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:7777/api/v1/agents/content-bot/history?path=MEMORY.md&limit=2"
+```
+
+```json
+{"path": "MEMORY.md",
+ "commits": [{"sha": "ce1d4b7…", "short": "ce1d4b7", "date": "2026-12-08T10:35:02+01:00",
+              "subject": "content-bot: record recent cross-platform post results", "by": "agent",
+              "added": 4, "removed": 0},
+             {"sha": "dd7a4e8…", "short": "dd7a4e8", "date": "2026-12-08T07:02:14+01:00",
+              "subject": "DREAM(content-bot): Record sent harness copy and clarify Buffer review",
+              "by": "dream", "added": 2, "removed": 0}]}
+```
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/agents/<name>/files?path=` | The file's text, plus `hash`, `editable`, `shared` and `link` (below). |
+| `GET /api/v1/agents/<name>/context` | Every context file and skill, with its last change, and the last dream. |
+| `GET /api/v1/agents/<name>/history?path=&limit=50` | The commits that changed one file, newest first, across renames (`limit` 1–500). 404 for a path that isn't one of its context files or skills. |
+| `GET /api/v1/agents/<name>/commits?limit=20&by=dream` | Commits that touch the agent's files, newest first (`limit` 1–500; `by` is optional: `dream`, `you` or `agent`). |
+| `GET /api/v1/agents/<name>/commits/<sha>` | One commit's changes to the agent's files, with diffs. |
+| `POST /api/v1/agents/<name>/files/diff?path=` `{"text": "…"}` | What saving `text` would change. Writes nothing. |
+| `POST /api/v1/agents/<name>/files/merge?path=` `{"base": "…", "text": "…"}` | Your edits merged onto the file as it is now. Writes nothing. |
+| `PUT /api/v1/agents/<name>/files?path=` | [Saves a file](#save-a-file) and commits only it. |
+| `POST /api/v1/agents/<name>/commits/<sha>/revert` | [Undoes a commit](#undo-a-change) in a new commit. |
+
+### Paths and links
+
+`path` is what `/files?path=` takes: a context file as `agent.toml` lists it (`MEMORY.md`), the agent folder's `AGENTS.md` (listed even when `agent.toml` doesn't name it, since every harness loads it), or `skills/<skill>/SKILL.md`.
+
+- **A symlink is followed.** In the tlon home every agent's `USER.md` links to the shared `~/.tlon/USER.md`: its history and diffs are the real file's, saving writes the real file, and it's `shared: true`. A skill folder that links elsewhere in the same repository (such as `shared/skills/dreaming`) works the same way.
+- **A file that isn't UTF-8 text** is shown with replacement characters (�) and has `editable: false`, since saving it would change bytes you didn't edit.
+- **A skill linked from another repository** (say `content-ledger -> ~/repos/content-ledger/skills/content-ledger`) has `link` set to that folder and `editable: false`. Its history comes from the repository it's in, named by `repo`. Saving it, or undoing one of its commits, is a 400: change it in its own repository.
+
+**The agent's files** are everything in its folder, plus the real files of its context files and skills that live elsewhere in the same repository (so the shared `USER.md` counts). Other agents' folders never count, even when a commit changes them too: a dream of one agent that also touched another agent's `MEMORY.md` shows only its own files, counts only their lines, and an undo leaves the other agent's change alone.
+
+### Who changed it
+
+Every commit is a Commit object. `by` says who made it:
+
+| `by` | When |
+| --- | --- |
+| `dream` | The subject starts with `DREAM(`, as the dreaming skill writes them. |
+| `you` | The message has the line `Edited-in: tlon-app`: tlon adds it to every commit it makes for an app (saves and undos). |
+| `agent` | Anything else. |
+
+```json
+{"sha": "dd7a4e803e1d…", "short": "dd7a4e8", "date": "2026-12-08T07:02:14+01:00",
+ "subject": "DREAM(content-bot): Record sent harness copy and clarify Buffer review",
+ "by": "dream", "added": 5, "removed": 3}
+```
+
+`date` is the committer date as git has it (ISO 8601, with its own offset). `added` and `removed` are the lines changed in the files the response is about: the one file in a history, the agent's files in a list of commits. Binary files count 0. Merge commits are left out of histories and lists.
+
+### Context and skills
+
+`GET /api/v1/agents/<name>/context`:
+
+```json
+{"files": [{"path": "MEMORY.md", "kind": "context", "name": "MEMORY.md",
+            "description": "Content results", "bytes": 5534,
+            "modified": "2026-12-08T09:35:02+00:00", "editable": true, "shared": false,
+            "link": null, "repo": "/Users/you/.tlon", "last": {"sha": "…", "by": "agent", "…": "…"}},
+           {"path": "skills/content-ledger/SKILL.md", "kind": "skill", "name": "content-ledger",
+            "description": "Search and analyze everything Alejandro has published…",
+            "editable": false, "shared": false,
+            "link": "/Users/you/repos/content-ledger/skills/content-ledger",
+            "repo": "/Users/you/repos/content-ledger", "last": {"…": "…"}, "…": "…"}],
+ "last_dream": {"sha": "dd7a4e8…", "by": "dream", "added": 5, "removed": 3, "…": "…",
+                "files": [{"path": "MEMORY.md", "added": 2, "removed": 0},
+                          {"path": "skills/buffer-publishing/SKILL.md", "added": 2, "removed": 2}]},
+ "git": true}
+```
+
+Context files come first: `AGENTS.md` (when the folder has one and `agent.toml` doesn't name it), then `agent.toml`'s order. Skills follow, by name. `description` is a skill's front-matter `description`, or a context file's first line (without `#`), and may be `""`. `last` is the newest commit that changed the file, and `last_dream` the newest dream commit, with the files it changed. An agent whose folder isn't in a git repository has `git: false`, `last: null` and `last_dream: null`.
+
+### History of a file
+
+`GET /history?path=` returns `{"path": …, "commits": [Commit, …]}` newest first, following the file across renames. `added` and `removed` are that file's lines.
+
+### Commits
+
+`GET /commits` returns `{"commits": [{Commit, "files": [{"path", "added", "removed"}]}]}`: commits that changed the agent's files, newest first, filtered by `by` if you pass it.
+
+A file's `path` is its context path (`MEMORY.md`, `skills/dreaming/SKILL.md`) when it is one; otherwise it's relative to the agent's folder (`drafts/x.md`), or relative to the repository for a shared file outside it.
+
+### One commit
+
+`GET /commits/<sha>` takes a full or short sha:
+
+```json
+{"sha": "dd7a4e8…", "short": "dd7a4e8", "date": "…", "subject": "DREAM(content-bot): …",
+ "by": "dream", "added": 5, "removed": 3,
+ "body": "- MEMORY.md: Record the five-to-nine-entry harness thread changes…",
+ "run_id": "be6ee0dc-55a4-4127-bd29-56712fbd5aaa", "parent": "1dd3be3…",
+ "files": [{"path": "MEMORY.md", "context": true, "change": "modified", "added": 2,
+            "removed": 0, "binary": false,
+            "diff": ["@@ -12,6 +12,8 @@ ## Content results", " ## Content results", "+- 2026-12-07 …"],
+            "diff_truncated": false,
+            "changed_since": [{"sha": "ce1d4b7…", "short": "ce1d4b7", "date": "…",
+                               "subject": "content-bot: record recent cross-platform post results",
+                               "by": "agent"}]}]}
+```
+
+- Only the agent's files are listed. 404 if the sha is unknown or changed none of them. A commit of a linked skill's repository (from its history) works too: its files are named `skills/<skill>/…`.
+- `body` is the message without its subject. `parent` is the first parent (`null` for the first commit).
+- `run_id` is the agent's run that was going when the commit was made (its start and end contain the commit's author date), or `null`. Commits made from an app (`by: "you"`) have `null`.
+- `context` says whether `path` is one of the agent's context files or skills. `change` is `added`, `modified`, `deleted` or `renamed` (`path` is the new name).
+- `diff` holds the unified diff's lines from the first `@@` on, the same lines as an edit in a [thread](#turns): `@@` hunk headers, then lines starting with ` `, `-` or `+`. It stops after 4,000 lines, with `diff_truncated: true`. Binary files have `binary: true` and no diff.
+- `changed_since` lists the later commits (up to `HEAD`) that changed the same file, newest first, so an app can warn that undoing this may not be clean.
+
+### Diff and merge
+
+Both read the file as it is on disk now and write nothing. Each returns the file's current `hash`, the sha256 of its bytes, which is what saving checks. A change to the newline at the end of the file counts as a changed line, as it does in the commit.
+
+`POST /files/diff?path=` with `{"text": "…"}` compares the file with `text`:
+
+```json
+{"diff": ["@@ -1,2 +1,3 @@", " # Mission", "-Write posts.", "+Write good posts.", "+Daily."],
+ "added": 2, "removed": 1, "hash": "9f2c…"}
+```
+
+`POST /files/merge?path=` with `{"base": "<the text you started from>", "text": "<your text>"}` applies your edits to the file as it is now, with `git merge-file`: `{"text": "<merged>", "conflicts": 0, "hash": "…"}`. Use it when a save got a 409 because the agent changed the file meanwhile. Overlapping edits are left as standard conflict markers, yours first:
+
+```text
+<<<<<<< yours
+- line nine
+=======
+- line 9
+>>>>>>> saved
+```
+
+### Save a file
+
+`PUT /api/v1/agents/<name>/files?path=MEMORY.md`:
+
+```json
+{"text": "<the whole new file>", "base": "<hash from when you opened it>",
+ "message": "fix the Buffer note", "push": false}
+```
+
+tlon commits only that file, with the message `<name>: <message>` and an `Edited-in: tlon-app` line, then writes it (keeping its mode; through the `USER.md` link to the real file). A message that already starts with `<name>: ` isn't prefixed twice.
+
+The commit is built without touching the repository's index (in a temporary one, with `commit-tree`), and the branch moves only if nobody committed meanwhile. So other agents' staged or unstaged work stays exactly as it is, and an agent committing at the same moment can't take your change into its commit. Then the file is written and only its own index entry is updated. Git hooks don't run for these commits.
+
+```json
+{"path": "MEMORY.md", "hash": "<new hash>",
+ "commit": {"sha": "…", "short": "5e1f2a0", "subject": "content-bot: fix the Buffer note", "by": "you",
+            "added": 1, "removed": 1, "date": "…"},
+ "pushed": false, "push_error": null}
+```
+
+| Answer | When |
+| --- | --- |
+| 400 | The file isn't `editable` (a linked skill, or a file that isn't UTF-8 text), `text` isn't a string or is over 1 MB, `message` is empty, `base` is missing, or `push` isn't a boolean. |
+| 409 | Nothing was written. `reason` says why (see the table below); for `changed` the error also has the current `hash` and `changed_by`, the newest commit that changed the file (or `null`): `{"error": "MEMORY.md changed since you opened it", "reason": "changed", "hash": "…", "changed_by": {"sha": "…", "…": "…"}}`. [Merge](#diff-and-merge) your edits onto it and save again with the new hash. |
+| 503 | Another git process (often an agent committing) held the repository's locks for 10 seconds in all. Nothing changed; try again. tlon never deletes a lock. |
+| 200, `commit: null` | `text` is what the file already holds (nothing is written), or the file isn't in a git repository (it's written, not committed). |
+
+With `"push": true` tlon runs `git push` after committing (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
+
+Every 409 from saving or undoing has a `reason`:
+
+| `reason` | Means |
+| --- | --- |
+| `changed` | Save: the file changed since `base` (it has `hash` and `changed_by`). |
+| `uncommitted` | The file has changes git hasn't committed (on disk or staged), so the agent may be writing it: `{"error": "MEMORY.md has uncommitted changes (the agent may be writing it); try again after it commits", "reason": "uncommitted", "files": ["MEMORY.md"]}`. Saving would commit the agent's half-done work as yours, so try again after it commits. |
+| `repo_busy` | The repository is on a detached HEAD or in the middle of a rebase, merge, cherry-pick or revert (an agent pulling). Try again when it's done. |
+| `repo_moved` | Someone committed while tlon was saving. Try again. |
+| `overlap` | Undo: later commits changed the same lines (`files`). |
+| `already_undone` | Undo: the files already are as the undo would make them (`files`). |
+| `symlink` | A folder on the way to the file is now a symlink (say a skill that became a link to another repository), so writing it could change files outside the repository (`files`). |
+
+### Undo a change
+
+`POST /api/v1/agents/<name>/commits/<sha>/revert`, with any of:
+
+```json
+{"paths": ["MEMORY.md"], "reason": "the dream dropped a rule I want", "push": false}
+```
+
+tlon makes a new commit that reverses what `sha` changed in the agent's files, or only in `paths` (paths as the [commit](#one-commit) lists them). Like `git revert`, it keeps later changes elsewhere in the same files. It commits only those files, as `<name>: undo “<subject>” (<short>)` (plus ` in <path>` when `paths` has one), with `reason` as the body and the `Edited-in: tlon-app` line. The commit is built the same way as a [save](#save-a-file)'s, so other agents' work in the repository is never touched.
+
+```json
+{"commit": {"sha": "…", "subject": "content-bot: undo “…” (dd7a4e8) in MEMORY.md", "by": "you", "…": "…"},
+ "reverted": "<full sha>", "files": ["MEMORY.md"],
+ "pushed": false, "push_error": null}
+```
+
+To redo, undo the undo: revert the commit it returned.
+
+| Answer | When |
+| --- | --- |
+| 400 | The repository's first commit, a merge commit, a commit that isn't in the current branch's history, a linked skill's commit, or a path the commit didn't change. |
+| 404 | The sha is unknown or changed none of the agent's files. |
+| 409 | Nothing is changed; `reason` says why. A later commit changed the same lines: `{"error": "Later changes to MEMORY.md overlap this one; edit the file instead", "reason": "overlap", "files": ["MEMORY.md"]}`. Or one of the files has uncommitted changes (`uncommitted`), it's already undone (`already_undone`), it's behind a symlink now (`symlink`), or the repository is busy or moved (`repo_busy`, `repo_moved`). |
+| 503 | The repository's locks are held, as for saving. |
+
+Saves and undos run one at a time; reads don't wait for them.

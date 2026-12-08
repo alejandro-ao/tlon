@@ -24,6 +24,22 @@ class Agent:
     models: dict[str, str] = field(default_factory=dict)
     jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    @property
+    def loaded(self) -> tuple[Path, ...]:
+        """Every context file the agent reads each session: its folder's AGENTS.md first
+        (harnesses load it on their own, so `context` needn't name it), then `context`."""
+        agents_md = self.path / "AGENTS.md"
+        if not agents_md.is_file() or any(_same(agents_md, f) for f in self.context):
+            return self.context
+        return (agents_md, *self.context)
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a == b
+
 
 def _string(data: dict, key: str, where: str, default: str | None = None) -> str:
     value = data.get(key, default)
