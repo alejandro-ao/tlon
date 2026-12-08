@@ -534,7 +534,7 @@ class Scope:
         prefix = agent.path.relative_to(self.repo).as_posix() if self.repo else ""
         self.prefix = "" if prefix == "." else prefix
         self.entries: dict[str, Entry] = {}
-        for file in agent.context:
+        for file in agent.loaded:
             key = file.relative_to(agent.path).as_posix() if file.is_relative_to(agent.path) \
                 else str(file)
             self.entries[key] = self._entry(key, "context", file.name, file, file)

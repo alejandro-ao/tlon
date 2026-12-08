@@ -892,3 +892,34 @@ def test_options_allow_put(world):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# AGENTS.md: loaded by every harness, so it's listed even when agent.toml doesn't name it
+
+
+def test_agents_md_listed_first(world):
+    write(world.alpha / "AGENTS.md", "# How alpha works\nCommit after each change.\n")
+    sha = commit(world.home, "alpha: add AGENTS.md", "2026-12-04T09:00:00+00:00")
+    data = context.overview(world.agent())
+    paths_ = [f["path"] for f in data["files"]]
+    assert paths_[:4] == ["AGENTS.md", "MISSION.md", "USER.md", "MEMORY.md"]
+    agents = data["files"][0]
+    assert agents["kind"] == "context" and agents["editable"] is True
+    assert agents["description"] == "How alpha works" and agents["last"]["sha"] == sha
+    assert context.read(world.agent(), "AGENTS.md")["text"].startswith("# How alpha works")
+    saved = _save(world, "AGENTS.md", "# How alpha works\nCommit and push.\n", "tweak")
+    assert saved["commit"]["subject"] == "alpha: tweak"
+    from tlon import status as status_mod
+    assert [c["file"] for c in status_mod.collect("alpha")["agents"][0]["context"]][0] \
+        == "AGENTS.md"
+
+
+def test_agents_md_named_in_toml_not_doubled(world):
+    write(world.alpha / "AGENTS.md", "# Alpha\n")
+    write(world.alpha / "agent.toml", 'name = "alpha"\ncontext = ["MISSION.md", "AGENTS.md"]\n')
+    assert [f["path"] for f in context.overview(world.agent())["files"]] == \
+        ["MISSION.md", "AGENTS.md"]
+
+
+def test_no_agents_md_nothing_added(world):
+    assert "AGENTS.md" not in [f["path"] for f in context.overview(world.agent())["files"]]

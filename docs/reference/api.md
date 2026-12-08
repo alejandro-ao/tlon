@@ -539,7 +539,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 ### Paths and links
 
-`path` is what `/files?path=` takes: a context file as `agent.toml` lists it (`MEMORY.md`), or `skills/<skill>/SKILL.md`.
+`path` is what `/files?path=` takes: a context file as `agent.toml` lists it (`MEMORY.md`), the agent folder's `AGENTS.md` (listed even when `agent.toml` doesn't name it, since every harness loads it), or `skills/<skill>/SKILL.md`.
 
 - **A symlink is followed.** In the tlon home every agent's `USER.md` links to the shared `~/.tlon/USER.md`: its history and diffs are the real file's, saving writes the real file, and it's `shared: true`. A skill folder that links elsewhere in the same repository (such as `shared/skills/dreaming`) works the same way.
 - **A file that isn't UTF-8 text** is shown with replacement characters (�) and has `editable: false`, since saving it would change bytes you didn't edit.
@@ -585,7 +585,7 @@ Every commit is a Commit object. `by` says who made it:
  "git": true}
 ```
 
-Context files come first, in `agent.toml`'s order, then skills by name. `description` is a skill's front-matter `description`, or a context file's first line (without `#`), and may be `""`. `last` is the newest commit that changed the file, and `last_dream` the newest dream commit, with the files it changed. An agent whose folder isn't in a git repository has `git: false`, `last: null` and `last_dream: null`.
+Context files come first: `AGENTS.md` (when the folder has one and `agent.toml` doesn't name it), then `agent.toml`'s order. Skills follow, by name. `description` is a skill's front-matter `description`, or a context file's first line (without `#`), and may be `""`. `last` is the newest commit that changed the file, and `last_dream` the newest dream commit, with the files it changed. An agent whose folder isn't in a git repository has `git: false`, `last: null` and `last_dream: null`.
 
 ### History of a file
 
