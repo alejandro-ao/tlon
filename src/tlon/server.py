@@ -226,6 +226,7 @@ def thread_call(session_id: str, call_id: str) -> dict:
 
 
 STDERR_TAIL = 4000  # characters of a run's stderr that run details include
+STDERR_WINDOW = 256 * 1024  # bytes read from the end of a job's shared stderr file
 
 
 def run_detail(ref: str) -> dict:
@@ -252,23 +253,50 @@ def run_detail(ref: str) -> dict:
 
 
 def _stderr_tail(run: dict, history: list[dict]) -> str:
-    """The end of a run's stderr: its own file for runs started from the API, else its job's
-    (launchd appends every run of a job to one file, so only for the job's latest run)."""
+    """The end of a run's own part of its stderr. A run started from the API writes to its
+    own file, and so do the automatic retries that follow it; scheduled runs share their
+    job's (launchd appends every run, and every skipped one, to one file). Either way the
+    run's part goes from its "run <id> started" line to the next run's (or skip's) line; a
+    shared file without that line has nothing of it."""
     agent = run.get("agent") or ""
-    own = paths.logs_dir() / agent / f"{run['run_id']}.err.log"
-    file = own
-    if not own.is_file() and run.get("job") and not run.get("retry"):
-        after = history[next((i for i, r in enumerate(history)
-                              if r["run_id"] == run["run_id"]), len(history)) + 1:]
-        if any(r.get("agent") == agent and r.get("job") == run["job"] and not r.get("retry")
-               for r in after):
-            return ""
-        file = paths.logs_dir() / agent / f"{run['job']}.err.log"
+    by_id = {r["run_id"]: r for r in history}
+    first, seen = run, {run["run_id"]}
+    while first.get("retry") and first.get("resumed_from") in by_id \
+            and first["resumed_from"] not in seen:
+        first = by_id[first["resumed_from"]]
+        seen.add(first["run_id"])
+    own = paths.logs_dir() / agent / f"{first['run_id']}.err.log"
+    if own.is_file():
+        file, shared = own, False
+    elif first.get("job"):
+        file, shared = paths.logs_dir() / agent / f"{first['job']}.err.log", True
+    else:
+        return ""
     try:
-        text = file.read_text(encoding="utf-8", errors="replace")
+        with file.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - STDERR_WINDOW))
+            text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-    return text[-STDERR_TAIL:].strip("\n")
+    owner = not shared and first is run  # what it wrote before its start line is its own too
+    return _section(text, agent, run["run_id"], owner)[-STDERR_TAIL:].strip("\n")
+
+
+def _section(text: str, agent: str, run_id: str, owner: bool) -> str:
+    """The lines of `text` that belong to this run (see `_stderr_tail`). The `owner` of a
+    file also has what comes before its start line, or the whole file if it has none."""
+    lines = text.splitlines()
+    name = re.escape(agent)
+    start = re.compile(rf"^{name}: run {re.escape(run_id[:8])} started")
+    found = next((i for i in range(len(lines) - 1, -1, -1) if start.match(lines[i])), None)
+    if found is None and not owner:
+        return ""
+    other = re.compile(rf"^{name}: (run \w+ started|\S+ is paused, so this scheduled run was "
+                       rf"skipped)")
+    after = -1 if found is None else found
+    end = next((i for i in range(after + 1, len(lines)) if other.match(lines[i])), len(lines))
+    return "\n".join(lines[0 if owner else found:end])
 
 
 def _error_line(detail: dict) -> str:
@@ -280,7 +308,7 @@ def _error_line(detail: dict) -> str:
         if step.get("kind") == "error" and text:
             return text.splitlines()[0][:300]
     own = re.compile(rf"^{re.escape(detail['agent'])}: (run \w+ started|continue with|resuming run"
-                     rf"|\S+ exited with)")
+                     rf"|\S+ exited with|\S+ is paused)")
     lines = [line.strip().removeprefix("tlon: ") for line in detail["stderr"].splitlines()
              if line.strip()]
     for line in reversed(lines):

@@ -75,8 +75,8 @@ The objects `tlon status --json` prints: `name`, `path`, `description`, `harness
 
 `status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
 
-- `stderr`: the end of what the run wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`); a scheduled job's runs share `logs/<agent>/<job>.err.log`, so only the job's latest run gets it.
-- `error`: for a failed run, why, in one line: its last error step, else the last line of `stderr` that isn't tlon's own bookkeeping (run started, resuming, exited), else tlon's "<harness> exited with N", else `exit N`. `null` otherwise.
+- `stderr`: the end of what the run itself wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`, which their automatic retries add to); a scheduled job's runs share `logs/<agent>/<job>.err.log`, with a line for each run skipped while paused. Either way a run gets only its own part: from its `<agent>: run <id> started` line to the next run's (or skipped run's) line. A shared file without that line (trimmed, or a run from before tlon wrote it) gives `""`.
+- `error`: for a failed run, why, in one line: its last error step, else the last line of `stderr` that isn't tlon's own bookkeeping (run started, resuming, exited, skipped while paused), else tlon's "<harness> exited with N", else `exit N`. `null` otherwise.
 - `retries`: the automatic retries that followed it (run summaries, in order), so an app can say "retry 1 of 1 failed too".
 
 ### Threads

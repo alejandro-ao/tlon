@@ -110,17 +110,43 @@ def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
     runs.end("r2", 1)
     err = server.paths.logs_dir() / "demo" / "dream.err.log"
     err.parent.mkdir(parents=True, exist_ok=True)
-    err.write_text("starting\nRate limit reached.\n")
+    err.write_text("demo: run r1 started; log: /r1.jsonl\nstarting\nRate limit reached.\n"
+                   "demo: tau exited with 1; see /r1.jsonl\n"
+                   "demo: resuming run r1 in 30s to retry\n"
+                   "demo: run r2 started; log: /r2.jsonl\nOverloaded.\n")
     code, data, _ = api("/api/v1/runs/r1")
     assert code == 200 and data["status"] == "failed"
-    assert data["stderr"] == "starting\nRate limit reached."
+    assert data["stderr"] == ("demo: run r1 started; log: /r1.jsonl\nstarting\n"
+                              "Rate limit reached.\ndemo: tau exited with 1; see /r1.jsonl\n"
+                              "demo: resuming run r1 in 30s to retry")
     assert data["error"] == "Rate limit reached."
     assert [(r["run_id"], r["status"]) for r in data["retries"]] == [("r2", "failed")]
-    # A later run of the job writes to the same file: older runs don't claim it.
+    # The retry has its own part of the file.
+    assert api("/api/v1/runs/r2")[1]["error"] == "Overloaded."
+    # Later runs, and skipped runs of a paused job, add to the same file: they aren't r1's.
     runs.start("r3", agent="demo", harness="tau", job="dream", mode="run")
     runs.end("r3", 2)
-    assert api("/api/v1/runs/r1")[1]["stderr"] == ""
-    assert api("/api/v1/runs/r1")[1]["error"] == "exit 1"
+    with err.open("a") as out:
+        out.write("demo: dream is paused, so this scheduled run was skipped; "
+                  "`tlon unpause demo dream` resumes it\n"
+                  "demo: run r3 started; log: /r3.jsonl\nInvalid API key.\n")
+    assert api("/api/v1/runs/r1")[1]["error"] == "Rate limit reached."
+    assert api("/api/v1/runs/r2")[1]["error"] == "Overloaded."
+    assert api("/api/v1/runs/r3")[1]["error"] == "Invalid API key."
+    # A quiet failed run doesn't take an earlier run's error.
+    runs.start("r4", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r4", 1)
+    with err.open("a") as out:
+        out.write("demo: run r4 started; log: /r4.jsonl\ndemo: tau exited with 1; see /r4.jsonl\n"
+                  "demo: dream is paused, so this scheduled run was skipped; "
+                  "`tlon unpause demo dream` resumes it\n")
+    assert api("/api/v1/runs/r4")[1]["error"] == "tau exited with 1"
+    # No start line in the shared file: nothing of it is the run's.
+    runs.start("r5", agent="demo", harness="tau", job="other", mode="run")
+    runs.end("r5", 1)
+    (server.paths.logs_dir() / "demo" / "other.err.log").write_text("Rate limit reached.\n")
+    assert api("/api/v1/runs/r5")[1]["stderr"] == ""
+    assert api("/api/v1/runs/r5")[1]["error"] == "exit 1"
     # A run started from the API has its own stderr file.
     (server.paths.logs_dir() / "demo" / "r3.err.log").write_text("tlon: tau not found\n")
     assert api("/api/v1/runs/r3")[1]["error"] == "tau not found"
@@ -132,6 +158,14 @@ def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
     (server.paths.logs_dir() / "demo" / "r3.err.log").write_text(
         "demo: run r3 started; log: /x.jsonl\ndemo: tau exited with 2; see /x.jsonl\n")
     assert api("/api/v1/runs/r3")[1]["error"] == "tau exited with 2"
+    # Its automatic retries write to that file too, each after its own start line.
+    runs.start("r6", agent="demo", harness="tau", job="dream", mode="resume", retry=True,
+               resumed_from="r3")
+    runs.end("r6", 1)
+    with (server.paths.logs_dir() / "demo" / "r3.err.log").open("a") as out:
+        out.write("demo: run r6 started; log: /r6.jsonl\nStill overloaded.\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau exited with 2"
+    assert api("/api/v1/runs/r6")[1]["error"] == "Still overloaded."
 
 
 def test_auth_host_and_cors(tmp_path, api):
