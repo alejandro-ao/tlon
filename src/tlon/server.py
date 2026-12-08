@@ -252,7 +252,20 @@ def run_detail(ref: str) -> dict:
     detail["error"] = _error_line(detail) if detail["status"] == "failed" else None
     detail["retries"] = [status.run_summary(r, now, read_log=False)
                          for r in _automatic_retries(run, history)]
+    detail["attempt"] = _attempt(run, history)
     return detail
+
+
+def _attempt(run: dict, history: list[dict]) -> int:
+    """Which attempt of its job's run this is: 1, or 2 for its first automatic retry, …"""
+    by_id = {r["run_id"]: r for r in history}
+    n, seen = 1, {run["run_id"]}
+    while run.get("retry") and run.get("resumed_from") in by_id \
+            and run["resumed_from"] not in seen:
+        run = by_id[run["resumed_from"]]
+        seen.add(run["run_id"])
+        n += 1
+    return n
 
 
 def _stderr_tail(run: dict, history: list[dict]) -> str:

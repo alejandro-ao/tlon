@@ -1,8 +1,9 @@
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 from tests.test_cli import fake_tau, make_agent
-from tlon import cli, harnesses, home, paths, registry, status
+from tlon import cli, harnesses, home, paths, registry, runs, status
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 
@@ -156,3 +157,19 @@ def test_status_command(tmp_path, capsys):
 
     assert cli.main(["status", "nope"]) == 1
     assert "unknown agent 'nope'" in capsys.readouterr().err
+
+
+def test_failed_run_waiting_on_its_automatic_retry_is_retrying():
+    record("w1", 0.01, 1, job="dream", mode="run", pid=os.getpid(), retry_at=at(0))
+    run = next(r for r in runs.history() if r["run_id"] == "w1")
+    summary = status.run_summary(run, NOW, read_log=False)
+    assert summary["status"] == "failed" and summary["retrying"] is True
+    # Once the retry starts, the run names it and isn't waiting any more.
+    runs.note("w1", retried_by="w2")
+    run = next(r for r in runs.history() if r["run_id"] == "w1")
+    summary = status.run_summary(run, NOW, read_log=False)
+    assert summary["retrying"] is False and summary["retried_by"] == "w2"
+    # A process that died while waiting never retries: the failure is final.
+    record("d1", 0.01, 1, job="dream", mode="run", pid=2**22 + 12345, retry_at=at(0))
+    run = next(r for r in runs.history() if r["run_id"] == "d1")
+    assert status.run_summary(run, NOW, read_log=False)["retrying"] is False

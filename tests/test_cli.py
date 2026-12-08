@@ -249,6 +249,8 @@ def test_failed_job_resumes_once(tmp_path, monkeypatch, capsys, resume_code):
     assert first["exit_code"] == 3 and first["job"] == "dream"
     assert retry["retry"] and retry["job"] == "dream" and retry["exit_code"] == resume_code
     assert retry["resumed_from"] == first["run_id"] and retry["session_id"] == first["run_id"]
+    # The failed run said a retry was coming, then which run it was.
+    assert first["retry_at"] and first["retried_by"] == retry["run_id"]
     sent = argv_file.read_text().splitlines()
     assert sent[sent.index("--session") + 1] == first["run_id"]
     assert "exited with 3" in sent[-1]

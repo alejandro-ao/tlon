@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from tlon import (
     AgentError,
@@ -249,8 +249,13 @@ def _run(agent: Agent, harness: harnesses.Harness, run_id: str, prompt: str, job
         # more, so the agent sees its partial work instead of starting over.
         print(f"{agent.name}: resuming run {previous[:8]} in {RETRY_DELAY_SECONDS}s to retry",
               file=sys.stderr)
+        # Status reports the failed run as `retrying` until the retry starts, so apps wait for
+        # the last attempt before saying the job failed.
+        runs.note(previous, retry_at=(datetime.now(UTC) + timedelta(seconds=RETRY_DELAY_SECONDS))
+                  .isoformat(timespec="seconds"))
         time.sleep(RETRY_DELAY_SECONDS)
         retry_id = runs.new_id()
+        runs.note(previous, retried_by=retry_id)
         retry_prompt = RETRY_PROMPT.format(harness=harness.name, code=code)
         cmd = harness.resume(agent, run_id, retry_prompt, extra)
         code = _headless(agent, harness, retry_id, run_id, cmd, as_json, mode="resume",

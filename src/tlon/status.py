@@ -100,6 +100,10 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         "job": run.get("job"),
         "mode": run.get("mode"),
         "retry": bool(run.get("retry")),
+        # Failed, and the automatic retry that follows hasn't started yet (its process, which
+        # waits to start it, is still there).
+        "retrying": status == "failed" and bool(run.get("retry_at")) \
+            and not run.get("retried_by") and runs.alive(run.get("pid")),
         "harness": run.get("harness"),
         "started_at": run["started_at"],
         "ended_at": run.get("ended_at"),
@@ -108,7 +112,7 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         "status": status,
         "log": run.get("log"),
     }
-    for key in ("resumed_from", "retry_of"):
+    for key in ("resumed_from", "retry_of", "retried_by"):
         if run.get(key):
             summary[key] = run[key]
     usage = run.get("usage") or (_usage_from_log(run) if read_log else {})

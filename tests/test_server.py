@@ -121,8 +121,10 @@ def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
                               "demo: resuming run r1 in 30s to retry")
     assert data["error"] == "Rate limit reached."
     assert [(r["run_id"], r["status"]) for r in data["retries"]] == [("r2", "failed")]
-    # The retry has its own part of the file.
+    assert data["attempt"] == 1
+    # The retry has its own part of the file, and knows it's the second attempt.
     assert api("/api/v1/runs/r2")[1]["error"] == "Overloaded."
+    assert api("/api/v1/runs/r2")[1]["attempt"] == 2
     # Later runs, and skipped runs of a paused job, add to the same file: they aren't r1's.
     runs.start("r3", agent="demo", harness="tau", job="dream", mode="run")
     runs.end("r3", 2)

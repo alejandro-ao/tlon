@@ -48,4 +48,4 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s). A run with no end whose process is gone is shown as `lost`. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
 
-Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.
+Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`; the failed run they retry gets `retry_at` (when the retry is due, written as tlon starts waiting) and then `retried_by` (the retry's id). Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.
