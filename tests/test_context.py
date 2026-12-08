@@ -523,6 +523,25 @@ def test_agent_outside_git(tmp_path, monkeypatch):
         context.revert(agent, "abcdef1", {})
 
 
+def test_agent_that_is_its_own_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    folder = tmp_path / "solo"
+    write(folder / "agent.toml", 'name = "solo"\ncontext = ["MEMORY.md"]\n')
+    write(folder / "MEMORY.md", "memory\n")
+    git(folder, "init", "-q")
+    first = commit(folder, "solo: start", "2026-12-01T10:00:00+00:00")
+    registry.add(folder)
+    agent = registry.get("solo")
+    assert context.overview(agent)["files"][0]["last"]["sha"] == first
+    saved = context.save(agent, "MEMORY.md", {"text": "more\n", "message": "solo: edit",
+                                              "base": context._hash(b"memory\n")})
+    listed = context.commits(agent, 20)["commits"]
+    assert [c["subject"] for c in listed] == ["solo: edit", "solo: start"]
+    assert listed[0]["files"] == [{"path": "MEMORY.md", "added": 1, "removed": 1}]
+    undo = context.revert(agent, saved["commit"]["sha"], {"paths": ["MEMORY.md"]})
+    assert undo["files"] == ["MEMORY.md"] and (folder / "MEMORY.md").read_text() == "memory\n"
+
+
 # Routes
 
 
