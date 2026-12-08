@@ -1,14 +1,22 @@
 """Full-text search over the conversations tlon started.
 
 An SQLite index at `<tlon home>/.cache/search.db` holds one row per searchable piece of a
-conversation: your messages, the agent's notes and replies, its tool calls (title and command)
-and their output, and the conversation's title. Only sessions in tlon's run history are
-indexed. Each search first brings the index up to date: a session is parsed again only when its
-file (path, mtime, size) or its runs changed, and sessions whose file vanished are dropped.
+conversation: your messages and steers, the agent's notes and replies, its tool calls (title
+and command) and their output, and the conversation's title. Only sessions in tlon's run
+history are indexed. A search first brings the index up to date (at most once a second or so
+per process): a session is parsed again only when its file (path, mtime, size) or its runs
+changed, and sessions whose file vanished are dropped.
 
-FTS5 does the matching and bm25 the ranking when SQLite has it; otherwise a LIKE scan finds
-candidates and Python checks them. Either way snippets and highlights come from the same
-tokenizer here, so they are plain text with offsets, never HTML.
+FTS5 does the matching and the ranking (bm25 times a weight per piece kind and a recency
+boost, all in SQL, so a page costs the same however many pieces match) when SQLite has it;
+otherwise a LIKE scan over folded text finds candidates and Python checks and scores them.
+Either way snippets and highlights come from the same tokenizer here, so they are plain text
+with offsets, never HTML.
+
+Words are matched as FTS5's unicode61 tokenizer sees them (letters, digits and marks), in
+compatibility form (NFKC), with case and Latin accents folded by SQLite. Chinese, Japanese
+and Korean characters are indexed one character a token, so a word typed in those scripts
+matches anywhere inside a run of them (a phrase of characters, in order).
 """
 
 import functools
@@ -22,25 +30,31 @@ import unicodedata
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from tlon import harnesses, paths, registry, runs, status, threads, titles
+from tlon import __version__, harnesses, paths, registry, runs, status, threads, titles
 
-SCHEMA = 2
+# Bump when what's indexed changes (tables, pieces, tokens, turn grouping): indexes from an
+# older format, or from an older tlon, are rebuilt. See `open_index`.
+INDEX_FORMAT = 3
 SNIPPET = 160  # characters of a snippet
 OUTPUT_HEAD, OUTPUT_TAIL = 1000, 3000  # characters of a tool's output that are indexed
 ARGS_LIMIT = 1000  # characters of a tool call's command or arguments that are indexed
-MISSING_RECHECK = 30  # seconds before looking again for a session file that wasn't there
+MISSING_RECHECK = 6 * 3600  # seconds before looking again for a session file that wasn't there
+SYNC_FRESH = 1.5  # seconds a sync stays good for the next search in this process
+COUNT_LIMIT = 10_000  # matches counted for the totals; past it they're "at least"
 HITS_PER_CONVERSATION = 3
 TITLE_MATCHES = 5
 
 # How much a match counts, by piece kind (it multiplies bm25): titles first, then your
 # messages, then the agent's words, its tool calls, and last their output.
-WEIGHTS = {"title": 10.0, "user": 4.0, "reply": 2.0, "note": 2.0, "tool": 1.0,
+WEIGHTS = {"title": 10.0, "user": 4.0, "steer": 4.0, "reply": 2.0, "note": 2.0, "tool": 1.0,
            "tool_output": 0.5}
 RECENCY = 0.2  # a piece from today scores up to 20% more; the boost halves after a week
+MY_PIECES = ("user", "steer")
 AGENT_PIECES = ("reply", "note", "tool", "tool_output")
 NO_OUTPUT = ("read", "write")  # file contents, not worth indexing
 
 _LOCK = threading.RLock()  # one indexer at a time in this process; SQLite guards the rest
+_SYNCED: dict[str, tuple[float, dict]] = {}  # db file → (when, conversation details)
 
 
 class QueryError(ValueError):
@@ -51,28 +65,79 @@ def db_file() -> Path:
     return paths.cache_dir() / "search.db"
 
 
+TOKENIZER = "unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+
+
 @functools.cache
 def fts5_available() -> bool:
+    """FTS5 with a unicode61 that takes `categories` (SQLite 3.25+)."""
     try:
-        sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE t USING fts5(a)")
+        sqlite3.connect(":memory:").execute(
+            f'CREATE VIRTUAL TABLE t USING fts5(a, tokenize = "{TOKENIZER}")')
         return True
     except sqlite3.Error:
         return False
 
 
-# Tokens: the same rules as FTS5's unicode61 tokenizer with remove_diacritics, so the matches
-# Python highlights are the ones SQLite found.
+# Tokens: the same rules as FTS5's unicode61 tokenizer (letters, digits and marks, so Hindi's
+# vowel signs stay in their word), except that each Chinese, Japanese or Korean character is a
+# token of its own (with any marks after it): they're indexed that way (`fts_text`), so a word
+# in those scripts is found inside a longer run.
 
-TOKEN = re.compile(r"[^\W_]+")
+CJK = ("\u1100-\u11ff\u2e80-\u2fdf\u3005-\u3007\u3021-\u3029\u3031-\u3035"
+       "\u3038-\u303c\u3040-\u30ff\u3100-\u312f\u3130-\u318f\u31a0-\u31bf"
+       "\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7ff"
+       "\uf900-\ufaff\uff66-\uffdc\U00020000-\U0003ffff")
+
+
+@functools.cache
+def _marks() -> str:
+    """Every Unicode mark (Mn, Mc, Me) as a regex class body. Marks are all below U+20000
+    but for the variation selectors at U+E0100."""
+    found, start, last = [], None, None
+    for cp in (*range(0x20000), *range(0xE0000, 0xE1000)):
+        if unicodedata.category(chr(cp))[0] == "M":
+            if start is None or cp != last + 1:
+                if start is not None:
+                    found.append((start, last))
+                start = cp
+            last = cp
+    found.append((start, last))
+    return "".join(f"\\U{a:08x}-\\U{b:08x}" for a, b in found)
+
+
+@functools.cache
+def _token() -> re.Pattern:
+    marks = _marks()
+    return re.compile(f"(?:(?=[^\\W_])[{CJK}])[{marks}]*|(?:[^\\W_{CJK}]|[{marks}])+")
+
+
+@functools.cache
+def _cjk() -> re.Pattern:
+    return re.compile(f"(?:(?=[^\\W_])[{CJK}])[{_marks()}]*")
+
+
+def fts_text(text: str) -> str:
+    """Text as the FTS table (and a query) gets it: in compatibility form (NFKC: "ﬁ" is "fi",
+    "Ａ" is "A", "²" is "2"), with Chinese, Japanese and Korean characters spaced out so each
+    is a token. SQLite then folds case and accents."""
+    if text.isascii():  # most of it: nothing to change
+        return text
+    return _cjk().sub(r" \g<0> ", unicodedata.normalize("NFKC", text))
 
 
 def fold(text: str) -> str:
+    """A token as highlights compare it: compatibility forms, accents and case folded."""
+    if text.isascii():
+        return text.lower()
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 
 def tokens(text: str) -> list[str]:
-    return [fold(t) for t in TOKEN.findall(text)]
+    """The tokens of `text`, as written (SQLite folds them for matching, `fold` for
+    highlights); ones that fold to nothing (a lone accent) are left out."""
+    return [t for t in _token().findall(text) if fold(t)]
 
 
 # Queries
@@ -83,14 +148,18 @@ WORD = re.compile(r'"([^"]*)"?|(\S+)')
 
 
 class Term:
-    """A word or quoted phrase: its folded tokens, matched in order; `prefix` lets the last
-    one be the start of a word (the word you're still typing)."""
+    """A word or quoted phrase: its tokens as typed, matched in order; `prefix` lets the last
+    one be the start of a word (the word you're still typing). SQLite matches the tokens as
+    typed (its tokenizer folds case and accents the same way on both sides); highlights compare
+    them folded (`folded`)."""
 
     def __init__(self, words: list[str], prefix: bool = False):
         self.words, self.prefix = words, prefix
+        self.folded = [fold(w) for w in words]
 
     def fts(self) -> str:
-        return '"' + " ".join(self.words) + '"' + ("*" if self.prefix else "")
+        phrase = " ".join(fts_text(" ".join(self.words)).split()).replace('"', '""')
+        return f'"{phrase}"' + ("*" if self.prefix else "")
 
     def __repr__(self):
         return f"Term({self.words!r}, prefix={self.prefix})"
@@ -127,9 +196,9 @@ def _day(stamp: float | None) -> str | None:
 def _start_of(value: str, name: str) -> float:
     try:
         day = date.fromisoformat(value)
-    except ValueError:
+        return datetime(day.year, day.month, day.day).astimezone().timestamp()  # local midnight
+    except (ValueError, OverflowError, OSError):  # not a date, or one the clock can't hold
         raise QueryError(f"`{name}:` needs a date like 2026-12-01, not {value!r}") from None
-    return datetime(day.year, day.month, day.day).astimezone().timestamp()  # local midnight
 
 
 def parse(text: str) -> Query:
@@ -190,10 +259,10 @@ def spans(text: str, terms: list[Term]) -> list[tuple[int, int]]:
     """Where the terms occur in `text`, as sorted, merged (start, end) character offsets."""
     if not terms:
         return []
-    found_tokens = [(m.start(), m.end(), fold(m.group())) for m in TOKEN.finditer(text)]
+    found_tokens = [(m.start(), m.end(), fold(m.group())) for m in _token().finditer(text)]
     found = []
     for term in terms:
-        n, words = len(term.words), term.words
+        n, words = len(term.folded), term.folded
         for i in range(len(found_tokens) - n + 1):
             if all(found_tokens[i + j][2] == words[j] for j in range(n - 1)):
                 last = found_tokens[i + n - 1][2]
@@ -260,56 +329,96 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _version() -> str:
-    return f"{SCHEMA}:{'fts5' if fts5_available() else 'like'}"
+def _format() -> dict:
+    """What this tlon writes in an index: its format, tlon's version (a new tlon may group
+    turns differently) and the engine."""
+    return {"format": INDEX_FORMAT, "tlon": __version__,
+            "engine": f"fts5 {TOKENIZER}" if fts5_available() else "like"}
+
+
+def _age(found: dict) -> tuple:
+    """How new an index's format is, to compare with this tlon's."""
+    version = tuple(int(n) for n in re.findall(r"\d+", str(found.get("tlon", "")))[:3])
+    return found.get("format", 0) if isinstance(found.get("format"), int) else 0, version
+
+
+def _state(conn: sqlite3.Connection) -> str:
+    """`current` (written by this tlon), `stale` (missing, or from an older format or tlon:
+    rebuild it) or `newer` (a newer tlon's: leave it alone, see `open_index`)."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+                        ).fetchone():
+        return "stale"
+    row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+    try:
+        found = json.loads(row[0]) if row else {}
+    except ValueError:
+        found = {}
+    found = found if isinstance(found, dict) else {}
+    ours = _format()
+    if found == ours:
+        return "current"
+    return "newer" if _age(found) > _age(ours) else "stale"
 
 
 def _create(conn: sqlite3.Connection) -> None:
+    """Drop whatever is there and create empty tables, in the caller's transaction."""
     for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
-            "AND name NOT LIKE 'pieces_fts_%'").fetchall():
+            "AND name NOT LIKE 'pieces_fts_%' AND name NOT LIKE 'titles_fts_%'").fetchall():
         conn.execute(f'DROP TABLE IF EXISTS "{name}"')
-    conn.executescript("""
-        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE sessions (
-            session_id TEXT PRIMARY KEY, agent TEXT, harness TEXT, file TEXT, mtime_ns INTEGER,
-            size INTEGER, fingerprint TEXT, checked REAL, auto_title TEXT, title TEXT,
-            last_ts REAL);
-        CREATE TABLE pieces (
-            id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, agent TEXT, run_id TEXT,
-            turn INTEGER, kind TEXT NOT NULL, call_id TEXT, item_id TEXT, tool_title TEXT,
-            at TEXT, ts REAL, text TEXT NOT NULL);
-        CREATE INDEX pieces_session ON pieces (session_id);
-        CREATE INDEX pieces_ts ON pieces (ts);
-    """)
-    if fts5_available():
-        conn.execute("CREATE VIRTUAL TABLE pieces_fts USING fts5(text, "
-                     "tokenize = 'unicode61 remove_diacritics 2')")
-    conn.execute("INSERT INTO meta VALUES ('version', ?)", (_version(),))
-    conn.commit()
+    for statement in (
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, agent TEXT, harness TEXT, "
+            "file TEXT, mtime_ns INTEGER, size INTEGER, fingerprint TEXT, checked REAL, "
+            "auto_title TEXT, title TEXT, last_ts REAL)",
+            # `folded`: the text folded for the LIKE scan, only without FTS5.
+            "CREATE TABLE pieces (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, agent TEXT, "
+            "run_id TEXT, turn INTEGER, kind TEXT NOT NULL, call_id TEXT, item_id TEXT, "
+            "tool_title TEXT, at TEXT, ts REAL, text TEXT NOT NULL, folded TEXT)",
+            "CREATE INDEX pieces_session ON pieces (session_id)",
+            "CREATE INDEX pieces_ts ON pieces (ts)"):
+        conn.execute(statement)
+    if fts5_available():  # titles apart: matching them doesn't wade through every message
+        for table in ("pieces_fts", "titles_fts"):
+            conn.execute(f'CREATE VIRTUAL TABLE {table} USING fts5(text, tokenize = "{TOKENIZER}")')
+    conn.execute("INSERT INTO meta VALUES ('version', ?)", (json.dumps(_format()),))
+
+
+def _broken(exc: sqlite3.DatabaseError) -> bool:
+    """Whether an error says the file isn't a usable database (not that it's busy)."""
+    return str(getattr(exc, "sqlite_errorname", "")).startswith(("SQLITE_CORRUPT",
+                                                                  "SQLITE_NOTADB"))
 
 
 def open_index() -> sqlite3.Connection:
-    """A connection to the index, created (or rebuilt, if it's from another schema version or
-    unreadable) as needed. Each caller gets its own connection."""
+    """A connection to the index, created (or rebuilt) as needed. Each caller gets its own.
+
+    An index from an older format or tlon is rebuilt in one transaction, after checking again
+    once the write lock is held (another process may have just done it). One from a newer tlon
+    (an old `tlon serve` still running after an upgrade) is left as it is: this process
+    searches it without updating it (`sync` skips), so two versions never take turns
+    rebuilding it. A file that isn't a database, or is corrupt, is deleted and made again (its
+    -wal and -shm files are left to SQLite); a busy or locked one is an error, never deleted."""
     with _LOCK:
         for attempt in (1, 2):
             conn = _connect()
             try:
                 conn.execute("PRAGMA journal_mode = WAL")
-                has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                                        "AND name = 'meta'").fetchone()
-                row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone() \
-                    if has_meta else None
-                if row is None or row[0] != _version():
-                    _create(conn)
+                if _state(conn) == "stale":
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        if _state(conn) == "stale":
+                            _create(conn)
+                        conn.commit()
+                    except BaseException:
+                        conn.rollback()
+                        raise
                 return conn
-            except sqlite3.DatabaseError:
+            except sqlite3.DatabaseError as exc:
                 conn.close()
-                if attempt == 2:
+                if attempt == 2 or not _broken(exc):
                     raise
-                for suffix in ("", "-wal", "-shm"):  # unreadable: start over
-                    Path(f"{db_file()}{suffix}").unlink(missing_ok=True)
+                db_file().unlink(missing_ok=True)
     raise AssertionError("unreachable")
 
 
@@ -395,7 +504,7 @@ def pieces_of(turns: list[dict], group: list[dict]) -> list[dict]:
             add("user", said(turn["user"]), turn["user"]["at"], turn["user"]["id"])
         for item in turn["work"]:
             if item["type"] == "steer":
-                add("user", said(item), item["at"], item["id"])
+                add("steer", said(item), item["at"], item["id"])
             elif item["type"] == "text":
                 add("note", item["text"], item["at"], item["id"])
             elif item["type"] == "tool":
@@ -411,23 +520,28 @@ def pieces_of(turns: list[dict], group: list[dict]) -> list[dict]:
 
 
 def _insert(conn: sqlite3.Connection, session_id: str, agent: str | None, piece: dict) -> None:
+    fts = fts5_available()
     cursor = conn.execute(
         "INSERT INTO pieces (session_id, agent, run_id, turn, kind, call_id, item_id, "
-        "tool_title, at, ts, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "tool_title, at, ts, text, folded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (session_id, agent, piece.get("run_id"), piece.get("turn"), piece["kind"],
          piece.get("call_id"), piece.get("item_id"), piece.get("tool_title"), piece.get("at"),
          threads.seconds(piece.get("at")) if piece.get("at") else piece.get("ts"),
-         piece["text"]))
-    if fts5_available():
-        conn.execute("INSERT INTO pieces_fts (rowid, text) VALUES (?, ?)",
-                     (cursor.lastrowid, piece["text"]))
+         piece["text"], None if fts else fold(piece["text"])))
+    if fts:
+        conn.execute(f"INSERT INTO {_fts_table(piece['kind'])} (rowid, text) VALUES (?, ?)",
+                     (cursor.lastrowid, fts_text(piece["text"])))
+
+
+def _fts_table(kind: str) -> str:
+    return "titles_fts" if kind == "title" else "pieces_fts"
 
 
 def _delete(conn: sqlite3.Connection, session_id: str, kinds: str = "messages") -> None:
     """Remove a session's message pieces, or its title (`kinds="title"`)."""
     where = "kind = 'title'" if kinds == "title" else "kind != 'title'"
     if fts5_available():
-        conn.execute(f"DELETE FROM pieces_fts WHERE rowid IN (SELECT id FROM pieces "
+        conn.execute(f"DELETE FROM {_fts_table(kinds)} WHERE rowid IN (SELECT id FROM pieces "
                      f"WHERE session_id = ? AND {where})", (session_id,))
     conn.execute(f"DELETE FROM pieces WHERE session_id = ? AND {where}", (session_id,))
 
@@ -451,8 +565,13 @@ def sync(conn: sqlite3.Connection | None = None, history: list[dict] | None = No
     known_agents = registry.load()
     try:
         with _LOCK:
-            stored = {row["session_id"]: row for row in conn.execute("SELECT * FROM sessions")}
+            # What's stored is read once the write lock is held: another process (the CLI
+            # beside `tlon serve`) may have just indexed the same sessions.
             conn.execute("BEGIN IMMEDIATE")
+            if _state(conn) != "current":  # a newer tlon's index: searched as it is
+                conn.rollback()
+                return details
+            stored = {row["session_id"]: row for row in conn.execute("SELECT * FROM sessions")}
             for session_id in stored.keys() - groups.keys():
                 _forget(conn, session_id)
             for session_id, group in groups.items():
@@ -484,7 +603,8 @@ def _sync_one(conn, session_id: str, group: list[dict], detail: dict, row, custo
     auto_title, last_ts, changed = row["auto_title"], row["last_ts"], False
     recently = row["checked"] is not None and stamp - row["checked"] < MISSING_RECHECK
     if row["file"] or row["fingerprint"] != fingerprint or not recently or detail["live"]:
-        # (A session with no file that was looked for moments ago isn't looked for again.)
+        # (A session with no file is looked for again only when its runs change, or after
+        # a few hours: looking means globbing the harness's session folders.)
         file = _file_of(detail["harness"], session_id, row["file"])
         try:
             info = file.stat() if file else None
@@ -564,43 +684,51 @@ def _boost(ts: float | None, now: float) -> float:
     return 1.0 + RECENCY / (1.0 + weeks)
 
 
-def _matches(conn, query: Query, sessions: list[str] | None,
-             kinds: tuple[str, ...]) -> list[tuple[int, str, str, float]]:
-    """Every matching piece: (id, session_id, kind, score), best first."""
+def _weighting(now: float) -> str:
+    """SQL for a piece's weight times its recency boost (`_boost`), from its `kind` and
+    `ts`."""
+    weight = " ".join(f"WHEN '{k}' THEN {w}" for k, w in WEIGHTS.items())
+    return (f"(CASE kind {weight} ELSE 1.0 END) * (CASE WHEN ts IS NULL THEN 1.0 ELSE "
+            f"1.0 + {RECENCY} / (1.0 + max({now!r} - ts, 0) / {7 * 86400}.0) END)")
+
+
+def _matching(conn, query: Query, sessions: list[str] | None, kinds: tuple[str, ...],
+              scored: bool = True) -> tuple[str, list]:
+    """A SELECT of the matching pieces, (id, session_id, kind, ts, score): lower scores are
+    better. Without `scored` the score is 0 (cheaper, for counting)."""
     where, args = _sql_filters(query, sessions, kinds)
-    now = time.time()
-    rows: list = []
+    weighting = _weighting(time.time())
     if not query.terms:  # filters alone: newest first
-        rows = conn.execute(f"SELECT p.id, p.session_id, p.kind, p.ts FROM pieces p "
-                            f"WHERE {where} ORDER BY p.ts DESC", args).fetchall()
-        return [(r[0], r[1], r[2], r[3] or 0.0) for r in rows]
+        return (f"SELECT p.id, p.session_id, p.kind, p.ts, -coalesce(p.ts, 0) AS score "
+                f"FROM pieces p WHERE {where}"), args
     if fts5_available():
         expression = " ".join(t.fts() for t in query.terms)
-        try:
-            rows = conn.execute(
-                f"SELECT p.id, p.session_id, p.kind, p.ts, bm25(pieces_fts) "
-                f"FROM pieces_fts JOIN pieces p ON p.id = pieces_fts.rowid "
-                f"WHERE pieces_fts MATCH ? AND {where}", [expression, *args]).fetchall()
-            scored = [(r[0], r[1], r[2], -r[4] * WEIGHTS[r[2]] * _boost(r[3], now))
-                      for r in rows]
-            return sorted(scored, key=lambda r: r[3], reverse=True)
-        except sqlite3.OperationalError:
-            pass  # shouldn't happen with quoted terms; the scan below still answers
+        parts, args = [], []
+        for table in dict.fromkeys(_fts_table(k) for k in kinds):
+            where, more = _sql_filters(query, sessions,
+                                       tuple(k for k in kinds if _fts_table(k) == table))
+            score = f"bm25({table}) * {weighting}" if scored else "0"
+            parts.append(f"SELECT p.id, p.session_id, p.kind, p.ts, {score} AS score "
+                         f"FROM {table} JOIN pieces p ON p.id = {table}.rowid "
+                         f"WHERE {table} MATCH ? AND {where}")
+            args += [expression, *more]
+        return " UNION ALL ".join(parts), args
+    # No FTS5: LIKE finds pieces with every word somewhere in their folded text, Python keeps
+    # those where the terms really are (whole words, phrases in order) and scores them.
+    terms = query.terms
+
+    def relevance(text: str) -> float:
+        found = [spans(text, [t]) for t in terms]
+        return 1 + math.log(sum(len(f) for f in found)) if all(found) else 0.0
+
+    conn.create_function("tlon_relevance", 1, relevance, deterministic=True)
     likes = []
-    for term in query.terms:
-        word = max(term.words, key=len)
-        likes.append("p.text LIKE ? ESCAPE '\\'")
+    for word in dict.fromkeys(w for t in terms for w in t.folded):
+        likes.append("p.folded LIKE ? ESCAPE '\\'")
         args.append("%" + re.sub(r"([\\%_])", r"\\\1", word) + "%")
-    rows = conn.execute(f"SELECT p.id, p.session_id, p.kind, p.ts, p.text FROM pieces p "
-                        f"WHERE {where} AND {' AND '.join(likes)}", args).fetchall()
-    scored = []
-    for r in rows:
-        found = [spans(r[4], [t]) for t in query.terms]
-        if all(found):
-            hits = sum(len(f) for f in found)
-            scored.append((r[0], r[1], r[2],
-                           WEIGHTS[r[2]] * (1 + math.log(hits)) * _boost(r[3], now)))
-    return sorted(scored, key=lambda r: r[3], reverse=True)
+    return (f"SELECT id, session_id, kind, ts, -relevance * {weighting} AS score FROM "
+            f"(SELECT p.id, p.session_id, p.kind, p.ts, tlon_relevance(p.text) AS relevance "
+            f"FROM pieces p WHERE {where} AND {' AND '.join(likes)}) WHERE relevance > 0"), args
 
 
 def _allowed(query: Query, details: dict) -> list[str] | None:
@@ -610,6 +738,23 @@ def _allowed(query: Query, details: dict) -> list[str] | None:
     return [sid for sid, d in details.items()
             if (not query.kind or d["kind"] == query.kind)
             and (not query.failed or d["last_status"] in ("failed", "lost"))]
+
+
+def _synced(conn: sqlite3.Connection) -> dict:
+    """`sync`, unless this process synced the same index moments ago (while you type, each
+    key would sync again): its conversation details then."""
+    key = str(db_file())
+    found = _SYNCED.get(key)
+    if found and time.monotonic() - found[0] < SYNC_FRESH:
+        return found[1]
+    details = sync(conn)
+    _SYNCED[key] = (time.monotonic(), details)
+    return details
+
+
+def changed() -> None:
+    """Make the next search sync first (after a rename, say)."""
+    _SYNCED.clear()
 
 
 def search(text: str, limit: int = 20, offset: int = 0, group: str = "message",
@@ -625,87 +770,108 @@ def search(text: str, limit: int = 20, offset: int = 0, group: str = "message",
     custom = titles.custom()
     conn = open_index()
     try:
-        details = sync(conn)
+        details = _synced(conn)
         result = {"query": text, "filters": query.filters(), "group": group, "limit": limit,
                   "offset": offset, "engine": "fts5" if fts5_available() else "like",
                   "total_messages": 0, "total_conversations": 0, "tool_output_matches": 0,
-                  "title_matches": [], "results": []}
+                  "totals_capped": False, "title_matches": [], "results": []}
         if not query.terms and not query.filtered:
             result["took_ms"] = _took(started)
             return result
         allowed = _allowed(query, details)
-        kinds = {"me": ("user",), "agent": AGENT_PIECES}.get(query.sender or "",
-                                                            ("user", *AGENT_PIECES))
-        found = _matches(conn, query, allowed, kinds)
-        outputs = [m for m in found if m[2] == "tool_output"]
-        messages = found if query.tools else [m for m in found if m[2] != "tool_output"]
-        title_hits = [] if query.sender or not query.terms else \
-            _matches(conn, query, allowed, ("title",))
-        result["tool_output_matches"] = len(outputs)
-        result["total_messages"] = len(messages)
-        result["total_conversations"] = len({m[1] for m in messages} | {m[1] for m in title_hits})
-        sessions = {r["session_id"]: r for r in conn.execute("SELECT * FROM sessions")}
+        kinds = {"me": MY_PIECES, "agent": AGENT_PIECES}.get(query.sender or "",
+                                                            (*MY_PIECES, *AGENT_PIECES))
+        shown = kinds if query.tools else tuple(k for k in kinds if k != "tool_output")
+        titles_too = not query.sender and bool(query.terms)
 
-        def about(session_id: str) -> dict:
-            d = details.get(session_id, {})
-            row = sessions.get(session_id)
-            title = custom.get(session_id) or (row["auto_title"] if row else "") or "-"
-            return {"session_id": session_id, "agent": d.get("agent"), "title": title,
-                    "title_is_custom": session_id in custom, "kind": d.get("kind"),
-                    "job": d.get("job"), "last_at": d.get("last_at"),
-                    "last_status": d.get("last_status")}
+        # Totals: counted in SQLite, up to COUNT_LIMIT matches each.
+        sql, args = _matching(conn, query, allowed, (*shown, *(("title",) * titles_too)),
+                              scored=False)
+        rows, messages, outputs, conversations = conn.execute(
+            f"SELECT count(*), coalesce(sum(kind != 'title'), 0), "
+            f"coalesce(sum(kind = 'tool_output'), 0), count(DISTINCT session_id) "
+            f"FROM ({sql} LIMIT ?)", [*args, COUNT_LIMIT]).fetchone()
+        capped = rows >= COUNT_LIMIT
+        if "tool_output" in kinds and not query.tools:
+            sql, args = _matching(conn, query, allowed, ("tool_output",), scored=False)
+            outputs = conn.execute(f"SELECT count(*) FROM ({sql} LIMIT ?)",
+                                   [*args, COUNT_LIMIT]).fetchone()[0]
+            capped = capped or outputs >= COUNT_LIMIT
+        result.update(total_messages=messages, total_conversations=conversations,
+                      tool_output_matches=outputs, totals_capped=capped)
+
+        def about(session_ids) -> dict[str, dict]:
+            rows = {r["session_id"]: r for r in conn.execute(
+                "SELECT session_id, auto_title FROM sessions WHERE session_id IN "
+                "(SELECT value FROM json_each(?))", (json.dumps(list(session_ids)),))}
+            out = {}
+            for session_id in session_ids:
+                d, row = details.get(session_id, {}), rows.get(session_id)
+                title = custom.get(session_id) or (row["auto_title"] if row else "") or "-"
+                out[session_id] = {"session_id": session_id, "agent": d.get("agent"),
+                                   "title": title, "title_is_custom": session_id in custom,
+                                   "kind": d.get("kind"), "job": d.get("job"),
+                                   "last_at": d.get("last_at"),
+                                   "last_status": d.get("last_status")}
+            return out
 
         def hits(ids: list[int]) -> dict[int, dict]:
             rows = conn.execute("SELECT * FROM pieces WHERE id IN (SELECT value FROM "
                                 "json_each(?))", (json.dumps(ids),)).fetchall()
             out = {}
             for row in rows:
-                shown, marks = snippet(row["text"], query.terms)
+                shown_text, found = snippet(row["text"], query.terms)
                 out[row["id"]] = {"run_id": row["run_id"], "turn": row["turn"],
                                   "piece": row["kind"], "call_id": row["call_id"],
                                   "item_id": row["item_id"], "tool_title": row["tool_title"],
-                                  "at": row["at"], "snippet": shown, "highlights": marks}
-            return out
-
-        def titled(matched) -> list[dict]:
-            out = []
-            for _, session_id, _, score in matched:
-                info = about(session_id)
-                info["title_highlights"] = marks(info["title"], query.terms)
-                info["score"] = round(score, 4)
-                out.append(info)
+                                  "at": row["at"], "snippet": shown_text, "highlights": found}
             return out
 
         if group == "message":
-            page = messages[offset:offset + limit]
-            shown = hits([m[0] for m in page])
-            result["results"] = [{**about(m[1]), **shown[m[0]], "score": round(m[3], 4)}
-                                 for m in page if m[0] in shown]
-            result["title_matches"] = titled(title_hits[:TITLE_MATCHES])
+            sql, args = _matching(conn, query, allowed, shown)
+            page = conn.execute(f"SELECT id, session_id, score FROM ({sql}) "
+                                f"ORDER BY score, id LIMIT ? OFFSET ?",
+                                [*args, limit, offset]).fetchall()
+            title_hits = []
+            if titles_too:
+                sql, args = _matching(conn, query, allowed, ("title",))
+                title_hits = conn.execute(f"SELECT session_id, score FROM ({sql}) "
+                                          f"ORDER BY score, id LIMIT ?",
+                                          [*args, TITLE_MATCHES]).fetchall()
+            known = about(dict.fromkeys([r[1] for r in page] + [r[0] for r in title_hits]))
+            found = hits([r[0] for r in page])
+            result["results"] = [{**known[r[1]], **found[r[0]], "score": round(-r[2], 4)}
+                                 for r in page if r[0] in found]
+            for session_id, score in title_hits:
+                info = dict(known[session_id])
+                info["title_highlights"] = marks(info["title"], query.terms)
+                info["score"] = round(-score, 4)
+                result["title_matches"].append(info)
         else:
-            by_session: dict[str, dict] = {}
-            for m in title_hits:
-                by_session.setdefault(m[1], {"best": m[3], "title": True, "pieces": []})
-            for m in messages:
-                entry = by_session.setdefault(m[1], {"best": m[3], "title": False,
-                                                     "pieces": []})
-                entry["pieces"].append(m)
-                entry["best"] = max(entry["best"], m[3])
-            ranked = sorted(by_session.items(), key=lambda kv: (kv[1]["title"], kv[1]["best"]),
-                            reverse=True)
-            page = ranked[offset:offset + limit]
-            shown = hits([p[0] for _, e in page for p in e["pieces"][:HITS_PER_CONVERSATION]])
-            for session_id, entry in page:
-                info = about(session_id)
-                info["title_match"] = entry["title"]
-                info["title_highlights"] = marks(info["title"], query.terms) \
-                    if entry["title"] else []
-                info["matches"] = len(entry["pieces"])
-                info["score"] = round(entry["best"], 4)
-                best = [{**shown[p[0]], "score": round(p[3], 4)}
-                        for p in entry["pieces"][:HITS_PER_CONVERSATION] if p[0] in shown]
+            # Conversations: those whose title matches first, then by their best match.
+            sql, args = _matching(conn, query, allowed, (*shown, *(("title",) * titles_too)))
+            page = conn.execute(
+                f"WITH m AS MATERIALIZED ({sql}) SELECT session_id, max(kind = 'title'), "
+                f"min(score), sum(kind != 'title') FROM m GROUP BY session_id "
+                f"ORDER BY 2 DESC, 3, session_id LIMIT ? OFFSET ?",
+                [*args, limit, offset]).fetchall()
+            sql, args = _matching(conn, query, [r[0] for r in page], shown)
+            best = conn.execute(
+                f"SELECT id, session_id, score FROM (SELECT id, session_id, score, row_number() "
+                f"OVER (PARTITION BY session_id ORDER BY score, id) AS n FROM "
+                f"({sql})) WHERE n <= ?", [*args, HITS_PER_CONVERSATION]).fetchall()
+            found = hits([r[0] for r in best])
+            known = about([r[0] for r in page])
+            for session_id, titled, score, matches in page:
+                info = known[session_id]
+                info["title_match"] = bool(titled)
+                info["title_highlights"] = marks(info["title"], query.terms) if titled else []
+                info["matches"] = matches
+                info["score"] = round(-score, 4)
+                top = [{**found[r[0]], "score": round(-r[2], 4)}
+                       for r in best if r[1] == session_id and r[0] in found]
                 # The best few, in the order they were said.
-                info["hits"] = sorted(best, key=lambda h: (h["turn"] or 0, h["at"] or ""))
+                info["hits"] = sorted(top, key=lambda h: (h["turn"] or 0, h["at"] or ""))
                 result["results"].append(info)
         result["took_ms"] = _took(started)
         return result

@@ -22,6 +22,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("TAU_HOME", raising=False)
+    monkeypatch.setattr(search, "SYNC_FRESH", 0)  # these tests change files between searches
     registry.add(make_agent(tmp_path / "a"))
     return tmp_path / "user"
 
@@ -465,3 +466,218 @@ def test_cli_search(home, capsys):
     assert "no matches" in capsys.readouterr().out
     assert cli.main(["search", "x", "after:nope"]) == 1
     assert os.environ["TLON_HOME"] in str(search.db_file())
+
+
+# Review fixes
+
+
+def marked(hit):
+    """The highlighted text of a hit's snippet (offsets are UTF-16 code units)."""
+    units = hit["snippet"].encode("utf-16-le")
+    return [units[a * 2:b * 2].decode("utf-16-le") for a, b in hit["highlights"]]
+
+
+@pytest.mark.parametrize("engine", ["fts5", "like"])
+def test_non_latin_and_compatibility_text(home, monkeypatch, engine):
+    if engine == "like":
+        monkeypatch.setattr(search, "fts5_available", lambda: False)
+    texts = ["한국어를 배우는 검색 테스트", "がっこう に いきます", "नमस्ते दुनिया",
+             "x² ﬁle ＡＢＣ", "🎉 party Café naïve", "日本語を勉強しています"]
+    for n, text in enumerate(texts):
+        tau(home, f"s{n}", (0, user(text)),
+            (1, assistant({"type": "text", "text": "ok"}, stop="stop")))
+    cases = {"한국어": "한국어", "검색": "검색", "がっこう": "がっこう", "दुनिया": "दुनिया",
+             "नमस्ते": "नमस्ते", "x²": "x²", "ﬁle": "ﬁle", "file": "ﬁle", "ＡＢＣ": "ＡＢＣ",
+             "abc": "ＡＢＣ", "cafe": "Café", "CAFÉ": "Café", "naive": "naïve",
+             "勉強": "勉強", "日本": "日本", "しています": "しています", '"を勉強"': "を勉強"}
+    for q, shown in cases.items():
+        found = search.search(q)
+        assert found["engine"] == engine
+        assert [marked(r) for r in found["results"]] == [[shown]], q
+    assert search.search("本語を勉")["total_messages"] == 1  # inside a run of characters
+    assert search.search("勉本")["total_messages"] == 0  # in order
+    assert search.search("cafeteria")["total_messages"] == 0  # whole words still
+
+
+def test_tokens_keep_marks_and_split_cjk():
+    assert search.tokens("नमस्ते दुनिया") == ["नमस्ते", "दुनिया"]
+    assert search.tokens("AI日本語") == ["AI", "日", "本", "語"]
+    assert search.tokens("한국어") == ["한", "국", "어"]
+    assert search.tokens("foo_bar ́") == ["foo", "bar"]  # a lone accent is nothing
+    assert search.parse("日本").terms[0].fts() == '"日 本"*'
+
+
+def test_pages_and_totals_come_from_sqlite(home, monkeypatch):
+    for n in range(6):
+        tau(home, f"s{n}", (0, user(f"pelican {'pelican ' * n}")),
+            (1, assistant({"type": "text", "text": "pelican reply"}, stop="stop")), shift=n)
+    everything = search.search("pelican", limit=200)
+    assert everything["total_messages"] == 12 and not everything["totals_capped"]
+    scores = [r["score"] for r in everything["results"]]
+    assert scores == sorted(scores, reverse=True)
+    pages = [search.search("pelican", limit=5, offset=o)["results"] for o in (0, 5, 10)]
+    assert [len(p) for p in pages] == [5, 5, 2]
+    assert [(r["session_id"], r["piece"]) for p in pages for r in p] == ids(everything)
+
+    conversations = search.search("pelican", group="conversation", limit=4)
+    assert len(conversations["results"]) == 4 and conversations["total_conversations"] == 6
+    assert all(c["matches"] == 2 for c in conversations["results"])
+
+    monkeypatch.setattr(search, "COUNT_LIMIT", 5)
+    capped = search.search("pelican")
+    assert capped["totals_capped"] and capped["total_messages"] == 5
+    assert len(capped["results"]) == 12  # counting stops; the results don't
+
+
+def test_a_sync_moments_ago_is_reused(home, monkeypatch, api):
+    tau(home, "s", (0, user("first words")))
+    monkeypatch.setattr(search, "SYNC_FRESH", 60)
+    synced = []
+    real = search.sync
+    monkeypatch.setattr(search, "sync", lambda conn=None: synced.append(1) or real(conn))
+    search.changed()
+    assert search.search("first")["total_messages"] == 1
+    assert search.search("firs")["total_messages"] == 1
+    assert len(synced) == 1
+    # A rename syncs again, so search finds the new title at once.
+    assert api("PATCH", "/api/v1/threads/s", {"title": "Zanzibar notes"})[0] == 200
+    assert [t["title"] for t in search.search("zanzibar")["title_matches"]] == ["Zanzibar notes"]
+    assert len(synced) == 2
+
+
+def test_missing_session_files_are_looked_for_rarely(home, monkeypatch):
+    record("gone", harness="claude", mode="run", prompt="vanished")
+    looked = []
+    real = search._file_of
+    monkeypatch.setattr(search, "_file_of", lambda *a: looked.append(a[1]) or real(*a))
+    search.sync()
+    search.sync()
+    assert looked == ["gone"]  # not again a moment later
+    with sqlite3.connect(search.db_file()) as db:
+        db.execute("UPDATE sessions SET checked = checked - 3600")
+    search.sync()
+    assert looked == ["gone"]  # nor an hour later
+    with sqlite3.connect(search.db_file()) as db:
+        db.execute("UPDATE sessions SET checked = checked - 6 * 3600")
+    search.sync()
+    assert looked == ["gone", "gone"]
+    record("gone", harness="claude", mode="run", prompt="again", run_id="second")
+    search.sync()
+    assert looked == ["gone"] * 3  # its runs changed
+
+
+def test_two_processes_indexing_the_same_session(home):
+    """Another process (the CLI beside `tlon serve`) indexes a session between this one
+    reading the index and starting to write: no duplicate insert."""
+    tau(home, "one", (0, user("hello one")))
+    search.search("hello")
+    tau(home, "two", (0, user("hello two")))
+
+    class Other:  # this process's connection; the other process syncs just before it writes
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if sql == "BEGIN IMMEDIATE":
+                search.sync()
+            return self.conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    conn = search.open_index()
+    search.sync(Other(conn))
+    conn.close()
+    assert search.search("hello")["total_messages"] == 2
+
+
+def test_a_locked_index_is_not_deleted(home, monkeypatch):
+    tau(home, "s", (0, user("kept words")))
+    search.search("kept")
+    other = sqlite3.connect(search.db_file(), isolation_level=None)
+    other.execute("UPDATE meta SET value = 'old' WHERE key = 'version'")  # needs a rebuild
+    other.execute("BEGIN IMMEDIATE")  # but another process is writing
+    inode = search.db_file().stat().st_ino
+    real = search._connect
+
+    def impatient():
+        conn = real()
+        conn.execute("PRAGMA busy_timeout = 100")
+        return conn
+
+    monkeypatch.setattr(search, "_connect", impatient)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        search.open_index()
+    assert search.db_file().stat().st_ino == inode
+    other.execute("ROLLBACK")
+    other.close()
+    monkeypatch.setattr(search, "_connect", real)
+    assert search.search("kept")["total_messages"] == 1  # rebuilt now
+
+
+def test_a_corrupt_index_with_a_wal_left_over_is_rebuilt(home):
+    tau(home, "s", (0, user("fresh words")))
+    search.search("fresh")
+    wal = search.db_file().with_name("search.db-wal")
+    wal.write_bytes(b"\0" * 64)
+    search.db_file().write_bytes(b"not a database at all" * 100)
+    assert search.search("fresh")["total_messages"] == 1
+
+
+def test_an_index_from_a_newer_tlon_is_searched_as_it_is(home, monkeypatch):
+    tau(home, "s", (0, user("shared words")))
+    ours = search.INDEX_FORMAT
+    monkeypatch.setattr(search, "INDEX_FORMAT", ours + 1)
+    assert search.search("shared")["total_messages"] == 1  # the newer tlon builds it
+    monkeypatch.setattr(search, "INDEX_FORMAT", ours)
+    tau(home, "t", (0, user("shared later")))
+    read = []
+    monkeypatch.setattr(search, "_read", lambda *a: read.append(1) or ([], []))
+    # The older tlon neither rebuilds it nor writes to it: it searches what's there.
+    assert search.search("shared")["total_messages"] == 1
+    assert read == []
+    with sqlite3.connect(search.db_file()) as db:
+        (value,) = db.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+    assert json.loads(value)["format"] == ours + 1
+
+
+def test_an_index_from_an_older_tlon_is_rebuilt(home, monkeypatch):
+    tau(home, "s", (0, user("old words")))
+    monkeypatch.setattr(search, "__version__", "0.0.1")
+    search.search("old")
+    monkeypatch.setattr(search, "__version__", "0.0.2")  # turns may be grouped differently now
+    read = []
+    real = search._read
+    monkeypatch.setattr(search, "_read", lambda *a: read.append(1) or real(*a))
+    assert search.search("old")["total_messages"] == 1
+    assert read == [1]
+
+
+def test_steers_are_their_own_piece(home):
+    tau(home, "s", (0, user("tidy the drafts")),
+        (1, assistant(call("c1", "bash", command="ls", description="Listing"))),
+        (2, user("also check the README")),
+        (3, result("c1", "bash", "a.md", {"exit_code": 0})),
+        (4, assistant({"type": "text", "text": "Done."}, stop="stop")))
+    (hit,) = search.search("README")["results"]
+    assert hit["piece"] == "steer" and hit["turn"] == 0
+    work = server.thread("s")["turns"][0]["work"]
+    assert any(w["type"] == "steer" and w["id"] == hit["item_id"] for w in work)
+    assert ids(search.search("readme from:me")) == [("s", "steer")]
+    assert search.search("readme from:agent")["total_messages"] == 0
+
+
+def test_dates_out_of_range_are_query_errors(api):
+    for bad in ("after:0001-01-01", "before:9999-12-31"):
+        with pytest.raises(search.QueryError):
+            search.parse(bad)
+        assert api("GET", f"/api/v1/search?q={bad}")[0] == 400
+
+
+def test_cli_search_index_errors_are_one_line(home, monkeypatch, capsys):
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(search, "search", locked)
+    assert cli.main(["search", "x"]) == 1
+    assert capsys.readouterr().err == "tlon: search index error: database is locked\n"

@@ -241,6 +241,7 @@ def rename_thread(session_id: str, body: dict) -> dict:
         title = titles.rename(session_id, body["title"])
     except ValueError as exc:
         raise BadRequest(str(exc)) from None
+    search.changed()  # its title piece is out of date
     return {"session_id": session_id, "agent": group[0].get("agent"),
             "title": title or _auto_title(group[0], session_id), "title_is_custom": bool(title)}
 

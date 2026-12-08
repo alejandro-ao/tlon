@@ -462,7 +462,7 @@ def cmd_serve(args, extra) -> int:
     return server.serve(args.port, args.max_upload * 1024 * 1024, args.idle_limit * 60)
 
 
-SPEAKERS = {"user": "you", "reply": "agent", "note": "agent", "tool": "tool",
+SPEAKERS = {"user": "you", "steer": "you", "reply": "agent", "note": "agent", "tool": "tool",
             "tool_output": "output"}
 
 
@@ -473,6 +473,8 @@ def cmd_search(args, extra) -> int:
         found = search.search(" ".join(args.query), limit=args.limit, agent=args.agent)
     except search.QueryError as exc:
         raise AgentError(str(exc)) from None
+    except search.sqlite3.Error as exc:  # the index is locked (a long rebuild) or broken
+        raise AgentError(f"search index error: {exc}") from None
     if args.json:
         print(json.dumps(found, indent=2))
         return 0
