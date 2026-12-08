@@ -19,7 +19,6 @@ import pytest
 from tlon import context, paths, registry, server
 
 TOKEN = "secret-token"
-REAL_COMMIT_FILES = context._commit_files
 MEMORY = "# Memory\n" + "".join(f"- line {i}\n" for i in range(1, 9))
 
 
@@ -427,14 +426,14 @@ def test_revert_overlap_and_dirty_files_change_nothing(world):
         context.revert(world.agent(), world.c2, {})
     assert str(exc.value) == ("Later changes to MEMORY.md overlap this one; edit the file "
                               "instead")
-    assert exc.value.extra == {"files": ["MEMORY.md"]}
+    assert exc.value.extra == {"reason": "overlap", "files": ["MEMORY.md"]}
     after = (status(world.home), memory.read_bytes(), (world.home / "USER.md").read_bytes())
     assert after == before and head(world.home) == later
 
     write(world.home / "USER.md", "edited by hand\n")
     with pytest.raises(context.Conflict, match="uncommitted") as exc:
         context.revert(world.agent(), world.c2, {"paths": ["USER.md"]})
-    assert exc.value.extra == {"files": ["USER.md"]}
+    assert exc.value.extra == {"reason": "uncommitted", "files": ["USER.md"]}
     assert (world.home / "USER.md").read_text() == "edited by hand\n"
     assert head(world.home) == later
 
@@ -482,7 +481,8 @@ def test_revert_symlinks_deletions_and_failed_commits(world, monkeypatch):
     assert files == {"notes/extra.md": "deleted", "link.md": "modified"}
 
     before = status(world.home)
-    monkeypatch.setattr(context, "_commit_files", lambda *a: (_ for _ in ()).throw(
+    real_advance = context._advance
+    monkeypatch.setattr(context, "_advance", lambda *a: (_ for _ in ()).throw(
         context.Busy("locked")))
     with pytest.raises(context.Busy):
         context.revert(agent, change, {})
@@ -490,7 +490,7 @@ def test_revert_symlinks_deletions_and_failed_commits(world, monkeypatch):
     assert not (world.alpha / "notes" / "extra.md").exists()
     assert os.readlink(world.alpha / "link.md") == "MEMORY.md"
 
-    monkeypatch.setattr(context, "_commit_files", REAL_COMMIT_FILES)
+    monkeypatch.setattr(context, "_advance", real_advance)
     data = context.revert(agent, change, {})
     assert sorted(data["files"]) == ["link.md", "notes/extra.md"]
     assert (world.alpha / "notes" / "extra.md").read_text() == "extra\n"
@@ -540,6 +540,253 @@ def test_agent_that_is_its_own_repo(tmp_path, monkeypatch):
     assert listed[0]["files"] == [{"path": "MEMORY.md", "added": 1, "removed": 1}]
     undo = context.revert(agent, saved["commit"]["sha"], {"paths": ["MEMORY.md"]})
     assert undo["files"] == ["MEMORY.md"] and (folder / "MEMORY.md").read_text() == "memory\n"
+
+
+# Review regressions
+
+
+def _sha(world, path: str) -> str:
+    return context._hash((world.alpha / path).read_bytes())
+
+
+def test_undo_never_writes_through_a_symlinked_folder(world, tmp_path):
+    """A vendored skill folder later replaced by a symlink to another repository: undoing
+    that must not write into the other repository."""
+    skills = world.alpha / ".agents" / "skills"
+    write(skills / "led" / "SKILL.md", "vendored\n")
+    write(skills / "led" / "extra.md", "extra\n")
+    commit(world.home, "alpha: vendor led", "2026-12-05T09:00:00+00:00")
+    ext = tmp_path / "ext"
+    write(ext / "led" / "SKILL.md", "EXTERNAL\n")
+    git(ext, "init", "-q")
+    commit(ext, "ext", "2026-12-05T09:00:00+00:00")
+    import shutil
+
+    shutil.rmtree(skills / "led")
+    (skills / "led").symlink_to(ext / "led")
+    link = commit(world.home, "alpha: link led", "2026-12-05T10:00:00+00:00")
+    for body in ({"paths": [".agents/skills/led/extra.md"]}, {}):
+        with pytest.raises(context.Conflict, match="behind a symlink") as exc:
+            context.revert(world.agent(), link, body)
+        assert exc.value.extra["reason"] == "symlink"
+    assert sorted(p.name for p in (ext / "led").iterdir()) == ["SKILL.md"]
+    assert (ext / "led" / "SKILL.md").read_text() == "EXTERNAL\n"
+    assert status(ext) == "" and status(world.home) == "" and head(world.home) == link
+
+
+def test_writes_never_touch_the_shared_index(world, monkeypatch):
+    """The commit is built in a temporary index: another agent's `git commit -- .` can't pick
+    up our change, and its staged work stays staged."""
+    write(world.beta / "MEMORY.md", "beta staged\n")
+    git(world.home, "add", "agents/beta/MEMORY.md")
+    before = status(world.home)
+    real_tree = context._commit_tree
+    seen = []
+
+    def spy(*args):
+        new = real_tree(*args)
+        seen.append(status(world.home))  # built: nothing staged or written yet
+        # The agent commits its folder meanwhile: there's nothing of ours for it to take.
+        agent_commit = subprocess.run(["git", "commit", "-q", "-m", "alpha: own", "--", "."],
+                                      cwd=world.alpha, capture_output=True, text=True)
+        seen.append(agent_commit.returncode)
+        return new
+
+    monkeypatch.setattr(context, "_commit_tree", spy)
+    context.revert(world.agent(), world.c3, {})
+    assert seen == [before, 1]
+    assert git(world.home, "show", "--name-only", "--format=", "HEAD") == "agents/alpha/MEMORY.md"
+    assert status(world.home) == before  # beta still staged, nothing else
+
+
+def test_writes_refuse_when_head_moved(world, monkeypatch):
+    real_wait = context._wait_unlocked
+
+    def interloper(repo, deadline):
+        write(world.beta / "MEMORY.md", "beta commits meanwhile\n")
+        git(world.home, "commit", "-q", "-am", "beta: meanwhile")
+        real_wait(repo, deadline)
+
+    monkeypatch.setattr(context, "_wait_unlocked", interloper)
+    text = (world.alpha / "MISSION.md").read_text()
+    with pytest.raises(context.Conflict, match="changed while saving") as exc:
+        context.save(world.agent(), "MISSION.md", {"text": "new\n", "message": "m",
+                                                   "base": _sha(world, "MISSION.md")})
+    assert exc.value.extra == {"reason": "repo_moved"}
+    assert (world.alpha / "MISSION.md").read_text() == text
+    assert git(world.home, "log", "-1", "--format=%s") == "beta: meanwhile"
+    assert status(world.home) == ""
+
+
+def test_lock_timeout_leaves_index_and_files_alone(world, monkeypatch):
+    write(world.beta / "MEMORY.md", "beta staged\n")
+    git(world.home, "add", "agents/beta/MEMORY.md")
+    before = status(world.home)
+    (world.home / ".git" / "index.lock").write_text("")
+    monkeypatch.setattr(context, "LOCK_TIMEOUT", 0.3)
+    started = time.monotonic()
+    with pytest.raises(context.Busy):
+        context.revert(world.agent(), world.c3, {})
+    assert time.monotonic() - started < 2  # one budget for the whole request
+    (world.home / ".git" / "index.lock").unlink()
+    assert status(world.home) == before and head(world.home) == world.cb
+
+
+def test_refuse_while_detached_or_mid_operation(world):
+    base = _sha(world, "MISSION.md")
+    body = {"text": "new\n", "message": "m", "base": base}
+    git(world.home, "checkout", "-q", "--detach")
+    with pytest.raises(context.Conflict, match="detached") as exc:
+        context.save(world.agent(), "MISSION.md", body)
+    assert exc.value.extra == {"reason": "repo_busy"}
+    with pytest.raises(context.Conflict, match="detached"):
+        context.revert(world.agent(), world.c3, {})
+    git(world.home, "checkout", "-q", "-")
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge"):
+        marker = world.home / ".git" / name
+        marker.mkdir() if name.startswith("rebase") else marker.write_text(world.c1 + "\n")
+        with pytest.raises(context.Conflict, match="in progress"):
+            context.save(world.agent(), "MISSION.md", body)
+        marker.rmdir() if name.startswith("rebase") else marker.unlink()
+    assert head(world.home) == world.cb and status(world.home) == ""
+
+
+def test_nothing_to_commit_is_not_an_error(world):
+    memory = world.alpha / "MEMORY.md"
+    write(memory, MEMORY + "- line 9\n")  # undo c2's line by hand
+    commit(world.home, "alpha: undo by hand", "2026-12-05T09:00:00+00:00")
+    with pytest.raises(context.Conflict, match="already undone") as exc:
+        context.revert(world.agent(), world.c2, {"paths": ["MEMORY.md"]})
+    assert exc.value.extra == {"reason": "already_undone", "files": ["MEMORY.md"]}
+    err = context._err(subprocess.CompletedProcess([], 1, b"nothing to commit\n", b""))
+    assert err == "nothing to commit"  # git's stdout is part of its error
+
+
+def test_non_utf8_files_are_read_only(world):
+    memory = world.alpha / "MEMORY.md"
+    memory.write_bytes("caf\xe9\n".encode("latin-1"))
+    commit(world.home, "alpha: latin-1", "2026-12-05T09:00:00+00:00")
+    data = context.read(world.agent(), "MEMORY.md")
+    assert data["editable"] is False and data["text"] == "caf�\n"
+    files = {f["path"]: f for f in context.overview(world.agent())["files"]}
+    assert files["MEMORY.md"]["editable"] is False
+    with pytest.raises(context.Invalid, match="UTF-8"):
+        context.save(world.agent(), "MEMORY.md", {"text": data["text"] + "x\n", "message": "m",
+                                                  "base": data["hash"]})
+    assert memory.read_bytes() == "caf\xe9\n".encode("latin-1")
+    (world.alpha / "MISSION.md").write_bytes(b"a\r\nb")
+    commit(world.home, "alpha: crlf", "2026-12-05T10:00:00+00:00")
+    crlf = context.read(world.agent(), "MISSION.md")
+    assert crlf["editable"] is True
+    saved = context.save(world.agent(), "MISSION.md", {"text": crlf["text"] + "\r\nc",
+                                                       "message": "m", "base": crlf["hash"]})
+    assert (world.alpha / "MISSION.md").read_bytes() == b"a\r\nb\r\nc"
+    assert saved["commit"]["added"] == 2 and saved["commit"]["removed"] == 1
+
+
+def test_save_refuses_uncommitted_changes_to_the_file(world):
+    memory = world.alpha / "MEMORY.md"
+    write(memory, memory.read_text() + "agent wip\n")
+    data = context.read(world.agent(), "MEMORY.md")
+    with pytest.raises(context.Conflict, match="uncommitted changes") as exc:
+        context.save(world.agent(), "MEMORY.md", {"text": "mine\n", "message": "m",
+                                                  "base": data["hash"]})
+    assert exc.value.extra == {"reason": "uncommitted", "files": ["MEMORY.md"]}
+    assert memory.read_text().endswith("agent wip\n")
+    git(world.home, "add", "agents/alpha/MEMORY.md")  # staged, same text on disk
+    with pytest.raises(context.Conflict) as exc:
+        context.save(world.agent(), "MEMORY.md", {"text": "mine\n", "message": "m",
+                                                  "base": data["hash"]})
+    assert exc.value.extra["reason"] == "uncommitted"
+    with pytest.raises(context.Conflict) as exc:
+        context.save(world.agent(), "MEMORY.md", {"text": "mine\n", "message": "m",
+                                                  "base": "0" * 64})
+    assert exc.value.extra["reason"] == "changed" and "hash" in exc.value.extra
+    assert head(world.home) == world.cb
+
+
+def test_git_never_waits_on_a_terminal_or_forever(world, monkeypatch):
+    env = context._env()
+    assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_OPTIONAL_LOCKS"] == "0"
+    started = time.monotonic()
+    with pytest.raises(context.Failed, match="stopped"):
+        context._run(world.home, "-c", "alias.nap=!sleep 30", "nap", timeout=0.3)
+    assert time.monotonic() - started < 3
+    result = context._run(world.home, "hash-object", "--stdin")  # stdin is empty, not ours
+    assert result.returncode == 0
+    seen = {}
+    real = context._run
+
+    def spy(cwd, *args, **kwargs):
+        if args and args[0] == "push":
+            seen.update(kwargs.get("env") or {}, locked=context.WRITING.locked())
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setattr(context, "_run", spy)
+    context.save(world.agent(), "MISSION.md", {"text": "x\n", "message": "m", "push": True,
+                                               "base": _sha(world, "MISSION.md")})
+    assert seen == {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", "locked": False}
+    git(world.home, "config", "core.sshCommand", "ssh -i key")
+    seen.clear()
+    context.save(world.agent(), "MISSION.md", {"text": "y\n", "message": "m", "push": True,
+                                               "base": _sha(world, "MISSION.md")})
+    assert seen == {"locked": False}  # the user's own ssh command is left alone
+
+
+def test_grep_works_with_extended_patterns_and_log_errors_surface(world):
+    git(world.home, "config", "grep.patternType", "extended")
+    dreams = context.commits(world.agent(), 5, "dream")["commits"]
+    assert [c["sha"] for c in dreams] == [world.c2]
+    with pytest.raises(context.Failed, match="git log failed"):
+        context._log(world.home, "--no-such-option")
+
+
+def test_commits_by_kind_read_one_streamed_log(world, monkeypatch):
+    for i in range(30):
+        write(world.alpha / "MEMORY.md", (world.alpha / "MEMORY.md").read_text() + f"{i}\n")
+        commit(world.home, f"alpha: {i}", f"2026-12-06T{i // 60:02d}:{i % 60:02d}:00+00:00")
+    started = []
+    real = context._start
+    monkeypatch.setattr(context, "_start", lambda cwd, args, env, stdin: (
+        started.append(args[0]), real(cwd, args, env, stdin))[1])
+    found = context.commits(world.agent(), 3, "agent")["commits"]
+    assert [c["subject"] for c in found] == ["alpha: 29", "alpha: 28", "alpha: 27"]
+    assert started.count("log") == 1
+
+
+def test_temp_files_stay_out_of_the_agent_folder(world, monkeypatch):
+    moved = []
+    real = os.replace
+    monkeypatch.setattr(context.os, "replace", lambda a, b: (moved.append((Path(a), Path(b))),
+                                                             real(a, b))[1])
+    context.save(world.agent(), "MISSION.md", {"text": "x\n", "message": "m",
+                                               "base": _sha(world, "MISSION.md")})
+    assert [(a.parent.name, b.name) for a, b in moved] == [(".git", "MISSION.md")]
+
+
+def test_run_id_is_none_for_app_commits_and_unreachable_undo(world):
+    paths.runs_file().write_text(json.dumps({"event": "start", "run_id": "open-run",
+                                             "agent": "alpha",
+                                             "started_at": "2000-01-01T00:00:00+00:00"}) + "\n")
+    saved = context.save(world.agent(), "MISSION.md", {"text": "x\n", "message": "m",
+                                                       "base": _sha(world, "MISSION.md")})
+    assert context.commit(world.agent(), saved["commit"]["sha"])["run_id"] is None
+    git(world.home, "checkout", "-q", "-b", "side")
+    write(world.alpha / "MISSION.md", "side\n")
+    side = commit(world.home, "alpha: side", "2026-12-07T09:00:00+00:00")
+    git(world.home, "checkout", "-q", "-")
+    assert context.commit(world.agent(), side)["sha"] == side
+    with pytest.raises(context.Invalid, match="history"):
+        context.revert(world.agent(), side, {})
+
+
+def test_diff_counts_a_newline_at_the_end(world):
+    (world.alpha / "MISSION.md").write_text("a\nb")
+    data = context.preview(world.agent(), "MISSION.md", {"text": "a\nb\n"})
+    assert (data["added"], data["removed"]) == (1, 1)
+    assert data["diff"] == ["@@ -1,2 +1,2 @@", " a", "-b", "+b"]
 
 
 # Routes
@@ -600,6 +847,7 @@ def test_write_routes(world, call):
     code, data = call("PUT", "/agents/alpha/files?path=MISSION.md",
                       {"text": "x\n", "base": "stale", "message": "m"})
     assert code == 409 and data["error"] == "MISSION.md changed since you opened it"
+    assert data["reason"] == "changed"
     assert data["hash"] == context._hash(base.encode())
     assert data["changed_by"]["sha"] == world.c1
     code, data = call("PUT", "/agents/alpha/files?path=MISSION.md",
