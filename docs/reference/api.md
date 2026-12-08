@@ -239,13 +239,13 @@ GET /api/v1/search?q=make it shorter agent:content-bot from:me after:2026-12-01
 | Filter | Keeps |
 | --- | --- |
 | `agent:<name>` | That agent's conversations (or pass `&agent=<name>`) |
-| `from:me`, `from:agent` | Your messages, or the agent's notes, replies and tool calls |
+| `from:me`, `from:agent` | Your messages and steers, or the agent's notes, replies and tool calls |
 | `after:YYYY-MM-DD`, `before:YYYY-MM-DD` | Messages from that day on, or before that day (your Mac's time zone) |
 | `in:tools` | Also what tools returned (left out by default; `tool_output_matches` counts them anyway) |
 | `is:failed` | Conversations whose last run failed or was lost |
 | `kind:chat`, `kind:run` | Chats, or headless runs (jobs, one-offs) |
 
-Words match whole words in any case and without accents (`cafe` finds "Café"); the last word also matches longer words, so results come while you type (`shor` finds "shorter"). Every word must be in the same message. Anything else you type is text: an unknown filter such as `foo:bar`, and characters such as `*`, `(`, `-` or `NEAR`. A filter with a value that can't work (`after:yesterday`, `from:bob`) is a 400.
+Words match whole words in any case and without accents (`cafe` finds "Café"), in any script, and compatibility forms count as their plain letters (`file` finds "ﬁle", `abc` finds "ＡＢＣ"). Chinese, Japanese and Korean have no spaces between words, so there every character counts as a word and a run of them matches anywhere, in order (`勉強` finds "日本語を勉強しています"). The last word also matches longer words, so results come while you type (`shor` finds "shorter"). Every word must be in the same message. Anything else you type is text: an unknown filter such as `foo:bar`, and characters such as `*`, `(`, `-` or `NEAR`. A filter with a value that can't work (`after:yesterday`, `from:bob`) is a 400.
 
 | Parameter | |
 | --- | --- |
@@ -260,7 +260,8 @@ Words match whole words in any case and without accents (`cafe` finds "Café"); 
 {
   "query": "shorter agent:content-bot", "filters": {"agent": "content-bot"},
   "group": "message", "limit": 20, "offset": 0, "engine": "fts5",
-  "total_messages": 23, "total_conversations": 9, "tool_output_matches": 4, "took_ms": 40,
+  "total_messages": 23, "total_conversations": 9, "tool_output_matches": 4,
+  "totals_capped": false, "took_ms": 40,
   "title_matches": [
     {"session_id": "9a1f…", "agent": "content-bot", "title": "make it shorter: the MiniMax thread",
      "title_is_custom": true, "kind": "chat", "job": null, "last_at": "…", "last_status": "ok",
@@ -282,13 +283,14 @@ Words match whole words in any case and without accents (`cafe` finds "Café"); 
 | `total_messages` | Matching messages (with `in:tools`, tool output too) |
 | `total_conversations` | Conversations with a matching message or title |
 | `tool_output_matches` | Matches in what tools returned. Without `in:tools` they aren't in `results`: show "+ 4 matches in tool output" and add `in:tools` to show them. |
+| `totals_capped` | `true` when a total reached 10,000: counting stops there, so the totals are "at least" (show "10,000+"). The results still page through every match. |
 | `title_matches` | Up to 5 conversations whose title matches, best first (none with `from:`) |
-| `engine` | `fts5`, or `like` on a Python whose SQLite has no FTS5 (same results, slower, simpler ranking) |
-| `piece` | What matched: `user` (your message, or a steer), `reply` (the agent's final answer), `note` (its text between tool calls), `tool` (a call's title and its command or arguments) or `tool_output` |
+| `engine` | `fts5`, or `like` on a Python whose SQLite has no FTS5 (or one older than 3.25): the same words match, it's slower and ranks more simply (how often the words appear, times the weights below) |
+| `piece` | What matched: `user` (your message), `steer` (a message you sent while the agent worked: it's in the turn's `work`, so open the turn's folded work to show it), `reply` (the agent's final answer), `note` (its text between tool calls), `tool` (a call's title and its command or arguments) or `tool_output` |
 | `kind`, `job` | `chat` or `run`, and the job's name for a job's run |
 | `run_id` | The tlon run the turn belongs to |
 | `turn` | The turn's `index` in the thread's [`turns`](#turns): [open it there](#opening-a-conversation-at-a-turn) |
-| `item_id`, `call_id` | The matching item's `id` in the turn (`user.id`, `reply.id`, or the `work` item's), and a tool's `call_id` |
+| `item_id`, `call_id` | The matching item's `id` in the turn (`user.id`, `reply.id`, or the `work` item's: notes, steers and tools), and a tool's `call_id` |
 | `tool_title` | For `tool` and `tool_output`: the call's title |
 | `snippet` | About 160 characters around the first match, on one line, as plain text; `…` marks cut ends |
 | `highlights` | Where the matches are in `snippet` (`title_highlights`: in `title`), as `[start, end]` pairs in UTF-16 code units, so `snippet.slice(start, end)` in JavaScript is the matched text. Wrap those in `<mark>` yourself; never render the snippet as HTML. |
@@ -324,7 +326,7 @@ Results are ranked by bm25 (how often the words appear, how rare they are, how s
 | Matched | Weight |
 | --- | --- |
 | Conversation title | 10 |
-| Your message | 4 |
+| Your message or steer | 4 |
 | The agent's reply or note | 2 |
 | A tool call (title, command) | 1 |
 | Tool output | 0.5 |
@@ -333,7 +335,11 @@ A message from today counts up to 20% more; that boost halves after a week and k
 
 ### The index
 
-Search reads an SQLite index, `~/.tlon/.cache/search.db`, that tlon builds itself. Each search first checks every conversation in the run history: one whose session file (path, modified time, size) or runs changed since is read again, one whose file is gone loses its messages, and one no longer in the history is dropped. So the index stays current without a background job, and a search right after a chat message finds it. Deleting the file is safe: the next search rebuilds it (a few seconds for a big history).
+Search reads an SQLite index, `~/.tlon/.cache/search.db`, that tlon builds itself. A search first checks every conversation in the run history: one whose session file (path, modified time, size) or runs changed since is read again, one whose file is gone loses its messages, and one no longer in the history is dropped. So the index stays current without a background job. While you type, a server checks at most once every 1.5 seconds and searches the index as it is in between, so a message sent a moment ago may take a second to show up. Renaming a conversation makes the next search check again. A conversation whose session file is missing (the harness deleted it) is looked for again only when its runs change, or after 6 hours.
+
+Ranking and paging happen in SQLite, so a page costs about the same however many messages match; the totals stop counting at 10,000 (`totals_capped`).
+
+Deleting the file is safe: the next search rebuilds it (a few seconds for a big history). A new tlon version rebuilds it too, in case it reads conversations differently. An older tlon still running beside a newer one (a `tlon serve` started before you upgraded) leaves the newer index alone: it searches it without updating it, so the two never take turns rebuilding it. Restart it to bring it up to date. A file that isn't a database, or is corrupt, is deleted and built again; one that's busy (another process is writing) is waited for, and after 30 seconds the search fails with a 500 rather than deleting it.
 
 Indexed: your messages (and the names of files you attached), the agent's notes and replies (not its thinking), each tool call's title and its command or arguments, and what tools returned, cut to the first 1,000 and last 3,000 characters per call. What read and write tools returned (file contents) and images aren't indexed.
 
