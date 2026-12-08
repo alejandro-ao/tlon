@@ -4,7 +4,7 @@
 tlon <command> [options] [-- harness arguments]
 ```
 
-Every command accepts `--help`. On `chat`, `run` and `resume`, anything after `--` is passed to the harness unchanged. Errors print one line starting with `tlon:`, and the command exits with `1`. `run` and `resume` exit with the harness's own exit code.
+Every command accepts `--help`. On `chat`, `run`, `resume` and `retry`, anything after `--` is passed to the harness unchanged. Errors print one line starting with `tlon:`, and the command exits with `1`. `run`, `resume` and `retry` exit with the harness's own exit code.
 
 ## Agents
 
@@ -71,6 +71,8 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 | Option | |
 | --- | --- |
 | `--port N` | Port to listen on (default 7777; `0` picks a free one). |
+| `--max-upload MB` | Largest file apps can attach to a message (default 100). |
+| `--idle-limit MIN` | Ends a chat's harness process after this many idle minutes (default 30; `0` never). Writing in the conversation again reopens it on the same session. |
 
 ## Conversations
 
@@ -85,13 +87,14 @@ Open the harness's interactive interface for the agent, in its folder and with i
 
 ### `tlon run <name> -p <task>`
 
-Run one task headless, then print the agent's final answer. The run is recorded and its full transcript is saved as a log.
+Run one task headless, then print the agent's final answer. The run is recorded and its full transcript is saved as a log. `tlon run <name> --job <job>` runs one of the agent's jobs now, with the job's prompt.
 
 | Option | |
 | --- | --- |
-| `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required. |
+| `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required unless `--job` names one of the agent's jobs. |
 | `--json` | Print `{"run_id", "agent", "harness", "session_id", "text", "exit_code"}` instead of the text. |
-| `--job <name>` | Record the run under a job name. This is what scheduled jobs use. |
+| `--job <name>` | Run this job of the agent (its prompt is the default task), or record the run under this name. |
+| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what launchd passes. |
 | `--retries <n>` | If the run fails, resume its session up to `n` times (0 to 5). Defaults to the job's `retries` (1) with `--job`, and 0 without. With `--json`, each attempt prints its own line. |
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
@@ -107,9 +110,21 @@ Continue an earlier run's conversation, using the harness that started it. `<run
 | `--json` | With `-p`: print the result as JSON. |
 | `--dry-run` | Print the harness command and stop. |
 
+### `tlon retry <run>`
+
+Run a finished run's task again, from the start, in a new session. A job's run runs the job as `agent.toml` defines it now (with its retries); a one-off run sends the same prompt; a `tlon resume -p` follow-up sends the same message to the same session again. An automatic retry counts as the run it retried. The new run records `retry_of`.
+
+Chats can't be retried (continue them with `tlon resume`), and neither can a one-off whose prompt was longer than the 4,000 characters tlon keeps.
+
+| Option | |
+| --- | --- |
+| `--agent <name>` | With `last`: the newest run of this agent. |
+| `--json` | Print the result as JSON. |
+| `--dry-run` | Print the harness command and stop. |
+
 ### `tlon runs [name]`
 
-List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished).
+List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
 
 | Option | |
 | --- | --- |
@@ -120,7 +135,23 @@ List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the 
 
 ### `tlon jobs`
 
-List every agent's jobs: schedule, next run, last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
+List every agent's jobs: schedule, next run (`paused` when paused), last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
+
+### `tlon pause <name> [job…]`
+
+Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. launchd keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
+
+Jobs installed by a tlon from before pausing existed don't check the flag. Pausing one still sets it, and prints a warning to run `tlon schedule` so the pause applies:
+
+```console
+$ tlon pause content-bot dream
+paused content-bot: dream; scheduled runs are skipped until `tlon unpause content-bot`
+warning: dream was installed before pausing existed, so launchd still runs it; run `tlon schedule` so the pause applies
+```
+
+### `tlon unpause <name> [job…]`
+
+Run paused jobs (all of the agent's, or the ones named) on schedule again.
 
 ### `tlon schedule`
 

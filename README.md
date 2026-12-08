@@ -70,7 +70,9 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | `tlon run <name> -p "task"` | Run a task headless and print the answer. |
 | `tlon runs [name]` | List recent runs. |
 | `tlon resume <run \| last>` | Continue a run's conversation. |
+| `tlon retry <run \| last>` | Run a finished run's task again, from the start. |
 | `tlon jobs` | List scheduled jobs and how they last went. |
+| `tlon pause <name> [job]` | Skip a job's scheduled runs until `tlon unpause`. |
 | `tlon schedule` | Install or update scheduled jobs from the manifests. |
 
 Every command has `--help`. Anything after `--` goes straight to the harness, for example `tlon chat content-bot -- -t high`. See the [command reference](docs/reference/cli.md) for every option.

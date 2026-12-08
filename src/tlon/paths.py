@@ -28,6 +28,11 @@ def runs_file() -> Path:
     return home() / "runs.jsonl"
 
 
+def paused_file() -> Path:
+    """Jobs whose scheduled runs are skipped, by agent; machine-local like launchd."""
+    return home() / "paused.json"
+
+
 def logs_dir() -> Path:
     return home() / "logs"
 

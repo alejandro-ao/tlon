@@ -61,6 +61,7 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1")
     assert code == 200 and data["api"] == "v1"
+    assert data["home"] == os.environ["TLON_HOME"]
     code, data, _ = api("/api/v1/status")
     assert data["agents"][0]["name"] == "demo"
     code, data, _ = api("/api/v1/agents/demo")
@@ -73,6 +74,7 @@ def test_routes(tmp_path, monkeypatch, api):
     assert data["prompt"] == "write a post" and data["final_text"] == "Hello there"
     assert data["session_id"] == run_id
     assert [s["kind"] for s in data["transcript"]] == ["user", "text", "thinking", "text"]
+    assert data["error"] is None and data["retries"] == [] and data["stderr"] == ""
 
     code, data, _ = api("/api/v1/agents/demo/threads")
     assert data == [{"session_id": run_id, "harness": "tau", "title": "write a post",
@@ -97,6 +99,75 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1/agents/demo/files?path=MISSION.md")
     assert data["text"] == "mission"
+
+
+def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
+    registry.add(make_agent(tmp_path / "a"))
+    runs.start("r1", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r1", 1)
+    runs.start("r2", agent="demo", harness="tau", job="dream", mode="resume", retry=True,
+               resumed_from="r1")
+    runs.end("r2", 1)
+    err = server.paths.logs_dir() / "demo" / "dream.err.log"
+    err.parent.mkdir(parents=True, exist_ok=True)
+    err.write_text("demo: run r1 started; log: /r1.jsonl\nstarting\nRate limit reached.\n"
+                   "demo: tau exited with 1; see /r1.jsonl\n"
+                   "demo: resuming run r1 in 30s to retry\n"
+                   "demo: run r2 started; log: /r2.jsonl\nOverloaded.\n")
+    code, data, _ = api("/api/v1/runs/r1")
+    assert code == 200 and data["status"] == "failed"
+    assert data["stderr"] == ("demo: run r1 started; log: /r1.jsonl\nstarting\n"
+                              "Rate limit reached.\ndemo: tau exited with 1; see /r1.jsonl\n"
+                              "demo: resuming run r1 in 30s to retry")
+    assert data["error"] == "Rate limit reached."
+    assert [(r["run_id"], r["status"]) for r in data["retries"]] == [("r2", "failed")]
+    assert data["attempt"] == 1
+    # The retry has its own part of the file, and knows it's the second attempt.
+    assert api("/api/v1/runs/r2")[1]["error"] == "Overloaded."
+    assert api("/api/v1/runs/r2")[1]["attempt"] == 2
+    # Later runs, and skipped runs of a paused job, add to the same file: they aren't r1's.
+    runs.start("r3", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r3", 2)
+    with err.open("a") as out:
+        out.write("demo: dream is paused, so this scheduled run was skipped; "
+                  "`tlon unpause demo dream` resumes it\n"
+                  "demo: run r3 started; log: /r3.jsonl\nInvalid API key.\n")
+    assert api("/api/v1/runs/r1")[1]["error"] == "Rate limit reached."
+    assert api("/api/v1/runs/r2")[1]["error"] == "Overloaded."
+    assert api("/api/v1/runs/r3")[1]["error"] == "Invalid API key."
+    # A quiet failed run doesn't take an earlier run's error.
+    runs.start("r4", agent="demo", harness="tau", job="dream", mode="run")
+    runs.end("r4", 1)
+    with err.open("a") as out:
+        out.write("demo: run r4 started; log: /r4.jsonl\ndemo: tau exited with 1; see /r4.jsonl\n"
+                  "demo: dream is paused, so this scheduled run was skipped; "
+                  "`tlon unpause demo dream` resumes it\n")
+    assert api("/api/v1/runs/r4")[1]["error"] == "tau exited with 1"
+    # No start line in the shared file: nothing of it is the run's.
+    runs.start("r5", agent="demo", harness="tau", job="other", mode="run")
+    runs.end("r5", 1)
+    (server.paths.logs_dir() / "demo" / "other.err.log").write_text("Rate limit reached.\n")
+    assert api("/api/v1/runs/r5")[1]["stderr"] == ""
+    assert api("/api/v1/runs/r5")[1]["error"] == "exit 1"
+    # A run started from the API has its own stderr file.
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text("tlon: tau not found\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau not found"
+    # tlon's own lines (started, exited, resuming) give way to the harness's.
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text(
+        "demo: run r3 started; log: /x.jsonl\nfake tau: only --mode rpc is supported\n"
+        "demo: tau exited with 2; see /x.jsonl\ndemo: resuming run r3 in 30s to retry\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "fake tau: only --mode rpc is supported"
+    (server.paths.logs_dir() / "demo" / "r3.err.log").write_text(
+        "demo: run r3 started; log: /x.jsonl\ndemo: tau exited with 2; see /x.jsonl\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau exited with 2"
+    # Its automatic retries write to that file too, each after its own start line.
+    runs.start("r6", agent="demo", harness="tau", job="dream", mode="resume", retry=True,
+               resumed_from="r3")
+    runs.end("r6", 1)
+    with (server.paths.logs_dir() / "demo" / "r3.err.log").open("a") as out:
+        out.write("demo: run r6 started; log: /r6.jsonl\nStill overloaded.\n")
+    assert api("/api/v1/runs/r3")[1]["error"] == "tau exited with 2"
+    assert api("/api/v1/runs/r6")[1]["error"] == "Still overloaded."
 
 
 def test_auth_host_and_cors(tmp_path, api):
@@ -130,7 +201,8 @@ def test_errors(tmp_path, api, path, code):
 
 def test_serve_process(tmp_path):
     """`tlon serve` prints its URL and token, leaves them in serve.json, and cleans up."""
-    proc = subprocess.Popen([sys.executable, "-m", "tlon.cli", "serve", "--port", "0"],
+    proc = subprocess.Popen([sys.executable, "-m", "tlon.cli", "serve", "--port", "0",
+                             "--idle-limit", "120"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             env={**os.environ, "TLON_SERVE_TOKEN": TOKEN})
     try:
@@ -141,7 +213,8 @@ def test_serve_process(tmp_path):
         port = int(info["url"].split(":")[2].split("/")[0])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/api/v1", headers={"Authorization": f"Bearer {TOKEN}"})
-        assert conn.getresponse().status == 200
+        res = conn.getresponse()
+        assert res.status == 200 and json.loads(res.read())["idle_limit_s"] == 7200
     finally:
         proc.send_signal(signal.SIGTERM)  # how an app stops it
         proc.wait(timeout=10)
@@ -213,6 +286,13 @@ def test_transcripts():
     assert harnesses.get("pi").transcript(pi) == [
         {"kind": "tool", "text": '{\n  "path": "x.md"\n}', "name": "read"},
         {"kind": "result", "text": "hi", "name": "read"}]
+    # A model call that failed (Tau and pi end it with stopReason "error") is an error step,
+    # which is also the failed run's error line.
+    failed = json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": "Rate limit reached for gpt-x."}})
+    assert harnesses.get("tau").transcript(failed) == [
+        {"kind": "error", "text": "Rate limit reached for gpt-x."}]
 
 
 def test_same_job_ignores_which_tlon(tmp_path):

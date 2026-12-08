@@ -1,10 +1,11 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents. Actions (run a job now, resume, pause) come next.
+`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, and [act](#actions): run a job now, retry or resume a run, pause and edit jobs.
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
 tlon serve --port 0     # any free port
+tlon serve --max-upload 500   # allow attachments up to 500 MB (default 100)
 ```
 
 ## Starting it from an app
@@ -28,39 +29,57 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host), 404 (unknown agent, run, session, chat or path), 500, or 502 (the harness failed to start or answer).
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, or 502 (the harness failed to start or answer).
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, and [Actions](#actions) `POST` and `PATCH` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
-| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0"}` |
+| `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600, "home": "/Users/you/.tlon", "idle_limit_s": 1800}` (`home` is the tlon home folder this server reads; `idle_limit_s` is `--idle-limit` in seconds, 0 for never) |
 | `/api/v1/status` | Every agent, the same as `tlon status --json` |
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
 | `/api/v1/agents/<name>/threads` | Its conversations, newest first |
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md` |
+| `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
-| `/api/v1/threads/<session_id>?since=0` | A conversation as the harness saved it |
+| `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out) |
+| `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `git`, `context` and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context` and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+
+`paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
+
+```json
+{"name": "dream", "schedule": "daily 07:00", "prompt": "Dream: follow the dreaming skill…",
+ "retries": 1, "paused": false, "state": "scheduled", "next_run": "2026-12-08T07:00:00+01:00",
+ "last_run": {"…": "a run summary"}}
+```
+
+`state` is `scheduled`, `not scheduled`, `out of date` (run `tlon schedule`) or `unknown`. `next_run` is when its time comes next, even while it's paused (that run is then skipped).
 
 ### A run summary
 
 ```json
 {
-  "run_id": "6ac80897-…", "kind": "dream", "job": "dream", "mode": "run", "retry": false,
+  "run_id": "6ac80897-…", "kind": "dream", "job": "dream", "mode": "run", "retry": false, "retrying": false,
   "harness": "claude", "started_at": "…", "ended_at": "…", "duration_s": 38,
   "exit_code": 0, "status": "ok", "log": "/Users/you/.tlon/logs/content-bot/6ac80897-….jsonl",
   "usage": {"model": "claude-opus-5-5", "tokens": 480532, "cost_usd": 0.4647}
 }
 ```
 
-`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Retries have `"retry": true` and resumes have `resumed_from`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text` and `transcript`.
+`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost`: no end was recorded and the process that would record it is gone (killed, or the Mac restarted), or 12 hours have passed. A lost run doesn't block run now, retry or resume. Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. A failed run that an automatic retry followed has `retried_by` (the retry's id). `retrying` is `true` while a failed run waits for its automatic retry (the 30 seconds before it starts): its job hasn't failed for good yet, so an app can hold off saying so until the last attempt ends. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
+
+- `stderr`: the end of what the run itself wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`, which their automatic retries add to); a scheduled job's runs share `logs/<agent>/<job>.err.log`, with a line for each run skipped while paused. Either way a run gets only its own part: from its `<agent>: run <id> started` line to the next run's (or skipped run's) line. A shared file without that line (trimmed, or a run from before tlon wrote it) gives `""`.
+- `transcript`: the run's steps from its log, `{"kind": "user" | "text" | "thinking" | "tool" | "result" | "error", "text", "name"}` (`name`: the tool, for `tool` and `result`). A model call the harness gave up on (Tau and pi end it with `stopReason: "error"`) is an `error` step with its message.
+- `error`: for a failed run, why, in one line: its last error step, else the last line of `stderr` that isn't tlon's own bookkeeping (run started, resuming, exited, skipped while paused), else tlon's "<harness> exited with N", else `exit N`. `null` otherwise.
+- `retries`: the automatic retries that followed it (run summaries, in order), so an app can say "retry 1 of 1 failed too".
+- `attempt`: which attempt this is: 1 for a run, 2 for its first automatic retry, and so on. The last retry's `retries` is empty, so `attempt - 1` says how many retries came before it.
 
 ### Threads
 
@@ -73,20 +92,85 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
   "kinds": ["chat"], "runs": 1, "started_at": "…", "last_at": "…", "last_status": "ok"}]
 ```
 
-`/threads/<session_id>` returns the conversation, read from the harness's own session file:
+`/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
 
 ```json
 {
   "session_id": "e7bedbcc…", "agent": "content-bot", "harness": "tau",
   "file": "/Users/you/.tau/sessions/…/e7bedbcc….jsonl",
   "runs": ["…run summaries, oldest first…"],
-  "live": false, "total": 107, "since": 0,
-  "steps": [
-    {"kind": "user", "text": "what can we post about today?", "id": "1ab5….0", "at": "2026-12-04T19:01:17+00:00"},
-    {"kind": "tool", "name": "read", "text": "{\"path\": \"…\"}", "id": "6dc4….0", "at": "…"},
-    {"kind": "result", "name": "read", "text": "…", "id": "d33d….0", "at": "…"}
-  ]
+  "live": false,
+  "turn_total": 3, "from_turn": 0, "turns": ["…turns, oldest first…"],
+  "total": 107, "since": 0, "steps": ["…the same conversation as a flat list…"]
 }
+```
+
+#### Turns
+
+A turn is one message you sent and everything the agent did about it:
+
+```json
+{
+  "index": 0, "id": "1ab5…", "status": "done",
+  "started_at": "2026-12-04T19:00:00+00:00", "ended_at": "2026-12-04T19:01:42+00:00",
+  "user": {"text": "Tidy the mission", "at": "…", "id": "1ab5…", "attachments": []},
+  "work": [
+    {"type": "thinking", "text": "Let me look.", "duration_s": 12, "at": "…", "id": "…"},
+    {"type": "tool", "call_id": "call_8f…", "name": "bash", "kind": "shell",
+     "title": "Checking the repo", "args": {"command": "git status", "description": "Checking the repo"},
+     "status": "ok", "exit_code": 0, "duration_s": 0.8, "output": "clean", "at": "…", "ended_at": "…", "id": "…"},
+    {"type": "text", "text": "Found it, editing.", "at": "…", "id": "…"},
+    {"type": "tool", "call_id": "call_9a…", "name": "edit", "kind": "edit", "title": "Edited MISSION.md",
+     "path": "MISSION.md", "added": 2, "removed": 1, "diff": "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d",
+     "change": "edited", "status": "ok", "duration_s": 3, "output": "Successfully replaced 1 block(s).", "…": "…"},
+    {"type": "steer", "text": "also check the README", "at": "…", "id": "…", "attachments": []}
+  ],
+  "reply": {"text": "Done: **tidied**.", "at": "…", "id": "…", "tokens": 6200, "cost_usd": 0.07, "model": "gpt-5.5"},
+  "error": null,
+  "usage": {"model": "gpt-5.5", "tokens": 6200, "cost_usd": 0.07},
+  "summary": {"tool_calls": 2, "failed": 0, "steers": 1, "stopped": false, "elapsed_s": 102, "thinking_s": 12},
+  "files": [{"path": "MISSION.md", "change": "edited"}]
+}
+```
+
+| Field | Means |
+| --- | --- |
+| `user` | Your message: `text` (markdown, without the attachment list), `at`, `attachments` (see [Attachments in messages](#attachments-in-messages)), and `images` when it carried pasted images. `null` for steps before your first message. |
+| `work` | What the agent did, in order: `thinking` (with `duration_s`, the model call's time, on the call's first thinking only; cut at 4,000 characters), `text` (notes written between tool calls), `tool` calls, and `steer` (a message you sent while it worked). Messages, notes and replies are never cut. Models stream thinking and text in pieces, sometimes interleaved: between two tool calls of one model call, its thinking is one item and its text another, thinking first. |
+| `reply` | The agent's final answer: the last note of a finished turn, when no tool call came after it. `tokens` and `cost_usd` are the whole turn's. `null` while it runs, and for stopped or failed turns. |
+| `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. A message the agent didn't work on, followed by another one, is `done` with empty `work`: a slash command such as `/compact`, or a shell command's output you added to the context. |
+| `summary` | For the folded line: `tool_calls`, `failed`, `steers`, `stopped`, `elapsed_s` (from your message to the turn's last step) and `thinking_s` (all its thinking). |
+| `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`. |
+
+A tool call:
+
+| Field | Means |
+| --- | --- |
+| `call_id`, `name` | The harness's id for the call and the tool's name |
+| `kind` | `shell`, `read`, `write`, `edit`, `search`, `web` or `other`, for its icon |
+| `title` | The call's `description` argument when it has one (Tau's bash always does), else a verb and its target: "Read MISSION.md", "Edited notes/x.md", "Wrote …", "Searched …", "Ran …" |
+| `args` | Its arguments; strings over 2,000 characters are cut and `args_truncated` is `true` |
+| `path` | The file a read, write or edit works on, relative to the agent's folder when inside it |
+| `status` | `ok`, `error` (the tool failed, or a shell command exited non-zero), `running`, or `stopped` (it never finished, or stopping the agent cancelled it; not counted in `failed`) |
+| `exit_code` | Shell calls only |
+| `duration_s` | How long it ran: the harness's own figure when it records one (Tau's bash, pi), else the time from the model's request to the result, approximate when calls ran in parallel |
+| `output` | What it returned, as text. Over 4,000 characters it's cut to its first 1,000 and last 3,000, with `output_truncated: true` and `output_chars`; `/threads/<session_id>/calls/<call_id>` returns it whole. `full_output_path` is where the harness saved an output too long for its own record. |
+| `lines` | Reads: the lines it returned |
+| `image` | Reads of an image: `{"mime_type": "image/png"}` (the picture itself isn't included) |
+| `added`, `removed`, `diff`, `diff_truncated` | Edits: lines added and removed, and the change as unified diff lines (`@@`, ` `, `-`, `+`), cut like `output` with `diff_truncated: true` when it's long. Once the edit worked, the diff is the one the harness saved with the result (Tau's `patch`, Claude Code's `structuredPatch`), with the file's own line numbers and context; before that (a running call, or a harness that saves none) it's computed from the edit's old and new text, so its `@@` line numbers count from the snippet. Writes: `added` is the file's line count. |
+| `change` | Writes and edits that worked: `new` or `edited`. Claude Code says which; for other harnesses a write is `new` unless the conversation touched that file before. |
+
+A message you send while the agent is working is a steer: it's in the turn's `work`, not a new turn. tlon tells them apart from the session: a message that comes after the agent's first step and before its final answer, with no new tlon run starting in between, is a steer.
+
+To follow a live conversation, pass `from_turn` set to the `index` of the last turn you have: finished turns don't change, so only that turn and newer ones come back. Add `steps=0` if you only show turns: `steps` is then empty (`total` still counts them), so each refetch stays small. Both `turns` and `steps` are recomputed from the session file each time; it's parsed once per change.
+
+#### Steps
+
+`steps` is the same conversation as a flat list, for simple views and older clients:
+
+```json
+{"kind": "tool", "name": "read", "text": "{\"path\": \"…\"}", "id": "6dc4….0", "at": "…",
+ "call_id": "call_8f…", "args": {"path": "…"}, "title": "Read MISSION.md", "tool": "read"}
 ```
 
 | Step `kind` | `text` |
@@ -94,13 +178,28 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
 | `user` | A message you (or the run's prompt) sent |
 | `text` | The agent's reply |
 | `thinking` | Its reasoning, when the model shares it |
-| `tool` | A tool call; `name` is the tool, `text` its input as JSON |
-| `result` | What the tool returned; `name` is the tool |
+| `tool` | A tool call; `name` is the tool, `text` its input as JSON. Also `call_id`, `args`, `title` and `tool` (the call's `kind`). |
+| `result` | What the tool returned; `name` is the tool. Also `call_id`, `is_error`, `duration_s` and, for shell calls, `exit_code`. |
 | `error` | An error the harness recorded |
 
-Long text is cut at 4,000 characters; the session file has all of it. To follow a live conversation, poll with `since` set to the `total` you already have: only newer steps come back. Use each run's `started_at` to mark where it begins.
+Long text is cut at 4,000 characters (`truncated: true`); the session file has all of it. To follow a live conversation with steps, poll with `since` set to the `total` you already have: only newer steps come back. Use each run's `started_at` to mark where it begins.
 
-Sessions can branch (an edited or retried message starts a new one). The thread follows the current branch: from the newest message back through its parents. Claude Code's subagent work and the context it injects aren't shown.
+#### Attachments in messages
+
+Files you attach are saved in the agent's folder and their paths are added to the end of the message the agent gets, so it can read them:
+
+```text
+What's in this chart?
+
+Attached files:
+- attachments/2026-12-04/chart.png
+```
+
+To send one, [upload the file](#attachments) and pass its `path` in the message's `attachments`. Turns show that message as `"text": "What's in this chart?"` with `"attachments": [{"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "kind": "image"}]` (`kind` is `image` or `file`). A thread's title leaves the list out too.
+
+#### Where sessions come from
+
+Sessions can branch (an edited or retried message starts a new one). The thread follows the current branch: from the newest message back through its parents. Claude Code's subagent work, the context it injects, compaction summaries and local commands' output aren't shown; a slash command you ran reads as `/name args`. Results of its parallel tool calls are kept even when the session files them on a side branch.
 
 Where each harness keeps sessions:
 
@@ -110,7 +209,7 @@ Where each harness keeps sessions:
 | pi | `~/.pi/agent/sessions/<folder>/<time>_<session_id>.jsonl` |
 | Claude Code | `~/.claude/projects/<folder>/<session_id>.jsonl` (`$CLAUDE_CONFIG_DIR` if set) |
 
-Only sessions that a tlon run recorded are served. A Tau chat started with `tlon chat` gets its session id when it ends, so it doesn't have a thread while it's open; a chat started from an app has one from the start. If the harness deleted the file, `file` is `null` and `steps` is empty.
+Only sessions that a tlon run recorded are served. A Tau chat started with `tlon chat` gets its session id when it ends, so it doesn't have a thread while it's open; a chat started from an app has one from the start. If the harness deleted the file, `file` is `null` and `turns` and `steps` are empty.
 
 ## Chat
 
@@ -122,10 +221,12 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
-| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step |
+| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
 | `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
+| `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
+| `POST /api/v1/chats/<chat_id>/model` `{"provider": "hf", "model": "Qwen/Qwen3-Coder"}` | Switches the chat's model (Tau's `set_model`); its next model call uses it. Only this conversation changes: Tau's switch also saves the model as its default for every session, so tlon puts Tau's `providers.json` back as it was (other agents' runs and your own `tau` keep their model). tlon remembers the choice, so when the conversation is opened again (say after the [idle limit](#chat)) it starts with this model, even over the one in the agent's `[models]`. Returns `{"current": {…}}`; 502 if the harness refuses it. |
 
 `POST` bodies must be JSON objects sent with `Content-Type: application/json` (1 MB at most).
 
@@ -133,8 +234,11 @@ A chat:
 
 ```json
 {"chat_id": "0a2766c4-…", "agent": "content-bot", "harness": "tau",
- "session_id": "dda63b6c…", "busy": false, "closed": false, "last_seq": 7}
+ "session_id": "dda63b6c…", "model": {"provider": "hf", "id": "Qwen/Qwen3-Coder",
+ "name": "Qwen3 Coder"}, "busy": false, "closed": false, "last_seq": 7}
 ```
+
+`model` is the model the chat uses now (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models.
 
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 
@@ -147,10 +251,106 @@ A chat:
 | `busy` | `busy: true` when the agent starts working, `false` when it's done and waiting for you |
 | `partial` | The message being written, so far; `steps` as in a thread. Each one replaces the last. |
 | `step` | A finished message (yours, the agent's, or a tool result); `steps` as in a thread |
-| `activity` | What the agent is doing, such as `running bash` |
-| `error` | The harness reported an error |
+| `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at` |
+| `tool_output` | A call's streamed output: `call_id`, `output`. Tau sends it only once the call has finished (just before `tool_end`), and its built-in tools send none, so show a running call's elapsed time rather than wait for output. |
+| `tool_end` | A tool call finished: `call` with everything from its start plus `status`, `output`, `exit_code`, `duration_s` and `ended_at` |
+| `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up`. Each is the message as the agent gets it: one sent with [attachments](#attachments) still ends with tlon's `Attached files:` block of `- attachments/…` lines, which saved messages have split out into `attachments` |
+| `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
+| `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
 | `closed` | The harness process ended; the chat is over |
 
-Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events; draw `partial` events below it while the agent writes.
+Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
-A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle. Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle (`tlon serve --idle-limit`). Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+
+## Attachments
+
+Files go to the agent in two steps: upload each one, then send a message that names them.
+
+```bash
+curl -X POST --data-binary @chart.png \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  "http://127.0.0.1:7777/api/v1/agents/content-bot/attachments?name=chart.png"
+```
+
+```json
+{"path": "attachments/2026-12-04/chart.png", "name": "chart.png", "size": 48213,
+ "mime": "image/png", "kind": "image"}
+```
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "What is in this chart?", "attachments": ["attachments/2026-12-04/chart.png"]}' \
+  "http://127.0.0.1:7777/api/v1/chats/$CHAT/messages"
+```
+
+tlon adds the paths to the end of the message, as shown in [Attachments in messages](#attachments-in-messages), and the agent reads them with its own tools (Tau's `read` shows it images).
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/agents/<name>/attachments?name=<file name>` | Saves the request body, as is, in the agent's folder. Returns the attachment (201). |
+
+How uploads work:
+
+- The body is the file's bytes, nothing else (not a form), with a `Content-Length`. `Content-Type` isn't used; `mime` comes from the file name.
+- The file is saved as `attachments/<YYYY-MM-DD>/<name>` in the agent's folder, under today's local date. `path` is relative to the agent's folder, and is what you pass in a message's `attachments`.
+- Only the last part of `name` is kept, without characters that are unsafe in file names or leading dots: `../../x.txt` is saved as `x.txt`. If the name is taken that day, the next free one is used: `chart-2.png`, `chart-3.png`.
+- Files over the limit get 413 before anything is saved. The limit is 100 MB, set with `tlon serve --max-upload <MB>`; `GET /api/v1` returns it as `max_upload_bytes`, so check a file's size before you send it. An upload that stops early (or sends nothing for 60 seconds) gets 400 and leaves no file.
+- `attachments/` holds a `.gitignore` that ignores everything in it, so uploads don't make the agent's repository dirty and aren't pushed with it. Each upload adds it if it's missing (an existing one is left as it is).
+
+A message's `attachments` must be files in the agent's folder (relative paths, or absolute ones inside it); anything else is a 400 and the message isn't sent.
+
+### Fetching files
+
+`GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). Use `?token=` in an `<img src>`, where headers can't be set.
+
+- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing file or a folder gets 404.
+- HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
+- A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+## Actions
+
+Apps can start runs and change jobs. Runs start in the background as `tlon` processes of their own, the same as from the CLI, so they keep going if `tlon serve` stops. A route that starts one answers once the run is recorded, with status 202 and the new run.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running (two requests at once start one run; the other gets 409). |
+| `POST /api/v1/agents/<name>/runs` `{"prompt": "…"}` | A one-off run with this prompt, as `tlon run <name> -p`. |
+| `POST /api/v1/runs/<id>/retry` `{}` | Sends it again, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt in a new session; a resume follow-up sends the same message to the same session again. 409 while it, a retry of it, its job or its conversation is busy (or open in a chat); 400 for a chat or a prompt longer than tlon keeps. |
+| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open (send the message there) or a run is still working in it. |
+| `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job, plus `warning` if pausing [doesn't apply yet](#pause-and-resume-jobs). |
+| `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
+| `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}` (and `warning`, as above). 400 if it has none. |
+| `PATCH /api/v1/agents/<name>/jobs/<job>` | [Edits a job](#edit-a-job). |
+
+`<id>` may be a unique prefix of a run id. A started run (202):
+
+```json
+{"run_id": "1f0c…", "agent": "content-bot", "session_id": "1f0c…", "kind": "dream",
+ "job": "dream", "mode": "run", "status": "running", "started_at": "…", "retry_of": "9f31…", "…": "…"}
+```
+
+That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error; if it hasn't recorded it after 15 seconds, it's stopped and you get a 502, so it can't start later unseen. Starting runs is checked one request at a time, so a double click or two windows can't start the same job, retry or resume twice.
+
+### Pause and resume jobs
+
+Pausing only sets a flag in tlon (`~/.tlon/paused.json`, the same as [`tlon pause`](cli.md#tlon-pause-name-job)): launchd keeps the job, and its scheduled runs exit without running while it's paused. Jobs show it as `paused` in [agent status](#agent-status). Runs you start (run now, retry) still run.
+
+Jobs installed by a tlon from before pausing existed run without `--scheduled`, so they never check the flag. Pausing one still sets the flag, and the response has a `warning` that says so and to run `tlon schedule` (launchd isn't touched). Its `state` is `out of date`; after `tlon schedule` the pause applies.
+
+### Edit a job
+
+`PATCH /api/v1/agents/<name>/jobs/<job>` with any of `schedule`, `prompt` and `retries`:
+
+```json
+{"schedule": "weekdays 08:30", "prompt": "Dream: follow the dreaming skill.", "retries": 2}
+```
+
+tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the file was committed with no changes of its own, the edit is committed (and pushed, if the branch tracks a remote) as `<agent>: edit <job> job (<fields>)`. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+
+```json
+{"job": {"name": "dream", "schedule": "weekdays 08:30", "…": "…"},
+ "changed": true, "committed": true, "reinstalled": true}
+```
+
+`changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.

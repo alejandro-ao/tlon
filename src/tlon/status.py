@@ -9,10 +9,11 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tlon import AgentError, harnesses, launchd, registry, runs, schedule
+from tlon import AgentError, harnesses, jobs, launchd, registry, runs, schedule
 from tlon.manifest import Agent
 
-# A run with no recorded end after this long was killed (machine slept, process lost).
+# A run with no recorded end after this long was killed (machine slept, process lost). One
+# whose recorded process is gone is lost at once.
 RUNNING_LIMIT = timedelta(hours=12)
 RECENT_RUNS = 5
 RECENT_COMMITS = 5
@@ -30,23 +31,26 @@ def collect(name: str | None = None, now: datetime | None = None) -> dict:
     except AgentError:
         exe = None
     names = [name] if name else sorted(known)
+    paused = jobs.paused()
     return {"generated_at": _iso(now),
-            "agents": [_agent(n, known[n], history, now, exe) for n in names]}
+            "agents": [_agent(n, known[n], history, now, exe, paused.get(n, []))
+                       for n in names]}
 
 
-def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str | None) -> dict:
+def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str | None,
+           paused: list[str] | tuple[str, ...] = ()) -> dict:
     try:
         agent = registry.get(name)
     except AgentError as exc:
         return {"name": name, "path": str(path), "health": "invalid", "problems": [str(exc)]}
     mine = [r for r in history if r.get("agent") == name]
     recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
-    jobs = [_job(agent, job, mine, now, exe) for job in sorted(agent.jobs)]
+    jobs = [_job(agent, job, mine, now, exe, job in paused) for job in sorted(agent.jobs)]
     git = git_status(agent.path)
     week = _totals([run_summary(r, now) for r in mine
                     if _parse(r["started_at"]) >= now - timedelta(days=7)])
-    running = any("exit_code" not in r and now - _parse(r["started_at"]) < RUNNING_LIMIT
-                  for r in mine)
+    running = any(run_summary(r, now, read_log=False)["status"] == "running"
+                  for r in mine if "exit_code" not in r)
     problems, failing = _problems(jobs, recent, git)
     if running:
         health = "running"
@@ -67,6 +71,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "last_model": next((r["usage"]["model"] for r in recent
                             if r.get("usage", {}).get("model")), None),
         "health": health,
+        "paused": bool(jobs) and all(j["paused"] for j in jobs),
         "problems": problems,
         "last_run": recent[0] if recent else None,
         "recent_runs": recent,
@@ -84,7 +89,8 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
     code = run.get("exit_code")
     started = _parse(run["started_at"])
     if code is None:
-        status = "running" if now - started < RUNNING_LIMIT else "lost"
+        status = "running" if now - started < RUNNING_LIMIT and runs.alive(run.get("pid")) \
+            else "lost"
     else:
         status = {0: "ok", 130: "stopped"}.get(code, "failed")
     ended = _parse(run["ended_at"]) if run.get("ended_at") else None
@@ -94,6 +100,10 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         "job": run.get("job"),
         "mode": run.get("mode"),
         "retry": bool(run.get("retry")),
+        # Failed, and the automatic retry that follows hasn't started yet (its process, which
+        # waits to start it, is still there).
+        "retrying": status == "failed" and bool(run.get("retry_at")) \
+            and not run.get("retried_by") and runs.alive(run.get("pid")),
         "harness": run.get("harness"),
         "started_at": run["started_at"],
         "ended_at": run.get("ended_at"),
@@ -102,8 +112,9 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         "status": status,
         "log": run.get("log"),
     }
-    if run.get("resumed_from"):
-        summary["resumed_from"] = run["resumed_from"]
+    for key in ("resumed_from", "retry_of", "retried_by"):
+        if run.get(key):
+            summary[key] = run[key]
     usage = run.get("usage") or (_usage_from_log(run) if read_log else {})
     if usage:
         summary["usage"] = usage
@@ -143,14 +154,28 @@ def job_state(agent: Agent, job: str, exe: str | None) -> str:
     return "scheduled" if launchd.same_job(launchd.read(path), wanted) else "out of date"
 
 
-def _job(agent: Agent, job: str, mine: list[dict], now: datetime, exe: str | None) -> dict:
+def job_summary(agent: Agent, job: str, now: datetime | None = None) -> dict:
+    """One job as status reports it."""
+    now = now or datetime.now(UTC)
+    mine = [r for r in runs.history() if r.get("agent") == agent.name]
+    try:
+        exe = launchd.executable()
+    except AgentError:
+        exe = None
+    return _job(agent, job, mine, now, exe, jobs.is_paused(agent.name, job))
+
+
+def _job(agent: Agent, job: str, mine: list[dict], now: datetime, exe: str | None,
+         paused: bool = False) -> dict:
     spec = agent.jobs[job]
     last = next((r for r in reversed(mine) if r.get("job") == job), None)
     upcoming = schedule.parse(spec["schedule"]).next_run(now.astimezone())
     return {
         "name": job,
         "schedule": spec["schedule"],
+        "prompt": spec["prompt"],
         "retries": spec.get("retries", 1),
+        "paused": paused,
         "state": job_state(agent, job, exe),
         "next_run": _iso(upcoming),
         "last_run": run_summary(last, now) if last else None,
@@ -304,8 +329,11 @@ def _week(week: dict) -> str:
 
 
 def _next_job(agent: dict, now: datetime) -> str:
-    jobs = sorted(agent.get("jobs", []), key=lambda j: j["next_run"])
-    return f"{jobs[0]['name']} {_until(jobs[0]['next_run'], now)}" if jobs else "-"
+    active = sorted((j for j in agent.get("jobs", []) if not j.get("paused")),
+                    key=lambda j: j["next_run"])
+    if active:
+        return f"{active[0]['name']} {_until(active[0]['next_run'], now)}"
+    return "paused" if agent.get("jobs") else "-"
 
 
 def _model(agent: dict) -> str:
@@ -361,9 +389,9 @@ def detail(data: dict) -> str:
             last_text = (f"{last['status']} {_ago(last['started_at'], now)} "
                          f"({last['run_id'][:8]})") if last else "-"
             nxt = _parse(j["next_run"]).astimezone()
-            rows.append([j["name"], j["schedule"],
-                         f"{nxt:%a %d %b %H:%M} ({_until(j['next_run'], now)})", j["state"],
-                         last_text])
+            upcoming = "paused" if j.get("paused") else \
+                f"{nxt:%a %d %b %H:%M} ({_until(j['next_run'], now)})"
+            rows.append([j["name"], j["schedule"], upcoming, j["state"], last_text])
         lines += ["", "Jobs", *(f"  {row}" for row in table(rows))]
     if a["recent_runs"]:
         rows = [["RUN", "KIND", "STATUS", "STARTED", "TOOK", "TOKENS", "COST", "MODEL"]]

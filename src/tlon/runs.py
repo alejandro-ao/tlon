@@ -1,6 +1,7 @@
 """Run history: one `start` and one `end` event per run in `runs.jsonl`."""
 
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +33,29 @@ def _append(event: dict) -> None:
 
 
 def start(run_id: str, **fields) -> None:
-    _append({"event": "start", "run_id": run_id, "started_at": now(), **fields})
+    """Record a run's start, with the pid of the process that will record its end (a chat's
+    is the server's), so a run whose process died without recording it reads as lost."""
+    _append({"event": "start", "run_id": run_id, "started_at": now(), "pid": os.getpid(),
+             **fields})
+
+
+def alive(pid) -> bool:
+    """False only if no process has this pid. Runs recorded before tlon kept pids count as
+    alive."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it exists but isn't ours, or the check failed: assume alive
+        return True
+    return True
+
+
+def note(run_id: str, **fields) -> None:
+    """Add fields to a recorded run (merged into it by `history`)."""
+    _append({"event": "note", "run_id": run_id, **fields})
 
 
 def end(run_id: str, exit_code: int, **fields) -> None:

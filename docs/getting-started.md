@@ -124,8 +124,10 @@ reading-buddy  morning  weekdays 08:30  Mon 07 Dec 08:30  -         -     schedu
 The job now runs at 08:30 on weekdays, even with no terminal open. Each job run is a normal run, so `tlon runs` and `tlon resume` work on it too. To try it right away instead of waiting:
 
 ```bash
-launchctl kickstart gui/$(id -u)/com.alejandro.tlon.reading-buddy.morning
+tlon run reading-buddy --job morning
 ```
+
+To stop it for a while, `tlon pause reading-buddy morning`; `tlon unpause reading-buddy morning` turns it back on.
 
 Read more in [Scheduled jobs](guides/jobs.md).
 

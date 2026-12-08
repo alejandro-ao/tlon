@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_cli import make_agent
-from tlon import registry, runs, server
+from tlon import harnesses, registry, runs, server
 from tlon.chat import Chats
 
 TOKEN = "secret-token"
@@ -29,11 +29,30 @@ def assistant(text, tokens=100):
     return {"role": "assistant", "content": [{"type": "text", "text": text}],
             "model": "gpt-test", "usage": {"totalTokens": tokens, "cost": {"total": 0.001}}}
 busy = False
+models = [{"id": "gpt-test", "name": "GPT Test", "provider": "openai", "api": "x"},
+          {"id": "qwen-test", "provider": "hf", "api": "x"}]
+model = models[0]
 for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy})
+        reply(cmd, {"sessionId": session, "isStreaming": busy, "model": model})
+    elif kind == "get_available_models":
+        reply(cmd, {"models": models})
+    elif kind == "set_model":
+        found = [m for m in models if m["id"] == cmd["modelId"]
+                 and m["provider"] == cmd.get("provider")]
+        if not found:
+            reply(cmd, ok=False, error=f"unknown model {cmd['modelId']}")
+            continue
+        model = found[0]
+        # Like Tau, a switch also saves the model as the default for every session.
+        import os
+        home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
+        os.makedirs(home, exist_ok=True)
+        open(os.path.join(home, "providers.json"), "w").write(json.dumps(
+            {"default_provider": model["provider"], "default_model": model["id"]}))
+        reply(cmd, model)
     elif kind == "prompt":
         if busy:
             reply(cmd, ok=False, error="already streaming")
@@ -44,6 +63,30 @@ for line in sys.stdin:
         out({"type": "message_end", "message": {"role": "user", "content": cmd["message"]}})
         if cmd["message"] == "slow":
             out({"type": "tool_execution_start", "toolName": "bash"})
+            continue
+        if cmd["message"] == "tool":
+            args = {"command": "pytest", "description": "Running tests"}
+            out({"type": "message_end", "message": {
+                "role": "assistant", "stopReason": "toolUse",
+                "content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": args}]}})
+            out({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash",
+                 "args": args})
+            out({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash",
+                 "args": args, "partialResult": {"content": [{"type": "text", "text": "..."}]}})
+            out({"type": "queue_update", "steering": ["hurry"], "followUp": []})
+            out({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
+                 "isError": False, "result": {
+                     "content": [{"type": "text", "text": "1 failed\nCommand exited with code 1"}],
+                     "details": {"exit_code": 1}}})
+            out({"type": "message_end", "message": {
+                "role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": False,
+                "content": [{"type": "text", "text": "1 failed"}], "details": {"exit_code": 1}}})
+            failed = {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit",
+                      "content": []}
+            out({"type": "message_end", "message": failed})
+            out({"type": "agent_end", "messages": [failed], "willRetry": False})
+            out({"type": "agent_settled"})
+            busy = False
             continue
         out({"type": "message_update", "message": assistant("Hel")})
         out({"type": "message_end", "message": assistant("Hello!")})
@@ -197,6 +240,29 @@ def test_chat_errors(tmp_path, monkeypatch, api):
     assert api("GET", f"/api/v1/chats/nope/events?token={TOKEN}")[0] == 404
 
 
+def test_chat_models(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {})
+    gpt = {"provider": "openai", "id": "gpt-test", "name": "GPT Test"}
+    qwen = {"provider": "hf", "id": "qwen-test", "name": "qwen-test"}
+    assert chat["model"] == gpt
+    cid = chat["chat_id"]
+    assert api("GET", f"/api/v1/chats/{cid}/models") == (200, {"current": gpt,
+                                                              "models": [gpt, qwen]})
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        == (200, {"current": qwen})
+    assert api("GET", f"/api/v1/chats/{cid}")[1]["model"] == qwen
+    assert api("GET", f"/api/v1/chats/{cid}/models")[1]["current"] == qwen
+    code, data = api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "nope"})
+    assert code == 502 and "unknown model" in data["error"]
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf"})[0] == 400
+    monkeypatch.setattr(harnesses.Tau, "rpc_models", False)
+    code, data = api("GET", f"/api/v1/chats/{cid}/models")
+    assert code == 400 and "can't switch models" in data["error"]
+    assert api("GET", "/api/v1/chats/nope/models")[0] == 404
+
+
 def test_harness_that_fails_to_start(tmp_path, monkeypatch, api):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -219,4 +285,101 @@ def test_idle_chats_are_closed(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert chat.closed and chats.all() == []
+    for _ in range(100):  # closing records the run's end just after `closed` is set
+        if "exit_code" in runs.history()[-1]:
+            break
+        time.sleep(0.05)
     assert runs.history()[-1]["exit_code"] == 0
+
+
+def test_idle_limit_zero_keeps_chats_open(tmp_path, monkeypatch):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    chats = Chats(idle_limit=0)
+    chat = chats.open("demo")
+    try:
+        assert chats.idle(time.monotonic() + 10**6) == []
+        chats.idle_limit = 60
+        assert chats.idle(time.monotonic() + 10**6) == [chat]
+    finally:
+        chats.close_all()
+
+
+def test_chat_events_show_tool_calls_live(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+    api("POST", f"/api/v1/chats/{cid}/messages", {"text": "tool"})
+    seen = api.events(cid, lambda e: e["type"] == "busy" and not e["busy"])
+    by_type = {}
+    for event in seen:
+        by_type.setdefault(event["type"], []).append(event)
+        assert event["at"].endswith("+00:00")
+    start = by_type["tool_start"][0]["call"]
+    assert (start["call_id"], start["title"], start["kind"], start["status"]) == (
+        "c1", "Running tests", "shell", "running")
+    assert start["args"]["command"] == "pytest" and start["started_at"]
+    assert by_type["tool_output"][0] == {**by_type["tool_output"][0], "call_id": "c1",
+                                         "output": "..."}
+    assert by_type["queue"][0]["steering"] == ["hurry"]
+    end = by_type["tool_end"][0]["call"]
+    assert (end["title"], end["status"], end["exit_code"]) == ("Running tests", "error", 1)
+    assert end["args"]["command"] == "pytest" and end["duration_s"] >= 0 and end["ended_at"]
+    tool_step = by_type["step"][1]["steps"][0]
+    assert tool_step["kind"] == "tool" and tool_step["title"] == "Running tests"
+    assert by_type["error"][0]["text"] == "rate limit"
+
+
+def test_switching_a_chats_model_stays_in_that_chat(tmp_path, monkeypatch, api):
+    argv = fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    settings = tmp_path / "user" / ".tau" / "providers.json"
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+
+    # No settings file before: none after.
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        [0] == 200
+    assert not settings.exists()
+    # Tau's default stays what it was.
+    settings.write_text('{"default_provider": "openai", "default_model": "gpt-test"}\n')
+    assert api("POST", f"/api/v1/chats/{cid}/model",
+               {"provider": "openai", "model": "gpt-test"})[0] == 200
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        [0] == 200
+    assert settings.read_text() == '{"default_provider": "openai", "default_model": "gpt-test"}\n'
+
+    # Reopening the conversation (after the idle limit, say) starts it with that model, not
+    # the one agent.toml pins (openai-codex/gpt-test).
+    assert api("DELETE", f"/api/v1/chats/{cid}") == (200, {})
+    assert runs.history()[-1]["model_choice"] == "hf/qwen-test"
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {"session_id": "fake-sess"})
+    assert code == 201
+    args = json.loads(argv.read_text())
+    assert args[args.index("--provider") + 1] == "hf"
+    assert args[args.index("--model") + 1] == "qwen-test"
+    # A new conversation uses agent.toml's model.
+    api("DELETE", f"/api/v1/chats/{chat['chat_id']}")
+    api("POST", "/api/v1/agents/demo/chats", {})
+    args = json.loads(argv.read_text())
+    assert args[args.index("--model") + 1] == "gpt-test"
+
+
+def test_a_retried_model_error_is_not_reported():
+    events = harnesses.pi_rpc_events
+    failed = {"role": "assistant", "stopReason": "error", "errorMessage": "context overflow",
+              "content": []}
+    answer = {"role": "assistant", "stopReason": "stop",
+              "content": [{"type": "text", "text": "Hello"}]}
+    # Tau compacts and retries: no error, though the failed call ended a message.
+    assert [e["type"] for e in events({"type": "message_end", "message": failed})] == ["step"]
+    assert events({"type": "agent_end", "messages": [failed], "willRetry": True}) == []
+    assert events({"type": "compaction_end", "reason": "overflow", "willRetry": True}) == []
+    assert events({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 1,
+                   "errorMessage": "context overflow"})[0]["type"] == "activity"
+    assert events({"type": "agent_end", "messages": [answer], "willRetry": False}) == []
+    # It gives up: then it's an error.
+    assert events({"type": "agent_end", "messages": [failed]}) == [
+        {"type": "error", "text": "context overflow"}]
+    assert events({"type": "compaction_end", "reason": "overflow", "willRetry": False,
+                   "aborted": True, "errorMessage": "Overflow compaction failed"}) == [
+        {"type": "error", "text": "Overflow compaction failed"}]

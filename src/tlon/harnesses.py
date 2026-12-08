@@ -8,11 +8,10 @@ import json
 import os
 import re
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from tlon import AgentError, paths
+from tlon import AgentError, paths, threads
 from tlon.manifest import Agent
 
 NAMES = ("tau", "pi", "claude")
@@ -23,6 +22,7 @@ class Harness(Protocol):
     # True if `chat` can start the session under an id tlon picks; otherwise the CLI finds
     # the session a chat created with `sessions`.
     presets_chat_session: bool
+    rpc_models: bool  # its RPC mode lists models and switches a chat's model
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
 
@@ -52,9 +52,19 @@ class Harness(Protocol):
         """Where the harness saved this session, if it still exists."""
         ...
 
+    def model_settings(self) -> list[Path]:
+        """Files where switching a chat's model also saves it as the harness's default for
+        every session; tlon puts them back, so a switch stays in its chat."""
+        ...
+
+    def messages(self, text: str) -> list[dict]:
+        """A saved session as plain messages (see `threads`), following its current branch:
+        the last message back through its parents."""
+        ...
+
     def thread(self, text: str) -> list[dict]:
-        """A saved session as steps (the transcript's format, plus `id` and `at`, an ISO time),
-        following its current branch: the last message back through its parents."""
+        """A saved session as steps (the transcript's format, plus `id`, `at` and tool
+        fields): `threads.steps` of `messages`."""
         ...
 
     def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
@@ -63,9 +73,10 @@ class Harness(Protocol):
         None if this adapter can't chat that way yet."""
         ...
 
-    def rpc_events(self, event: dict) -> list[dict]:
+    def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
         """Chat events for apps from one RPC event: `partial` (the reply so far, as steps),
-        `step` (finished steps), `activity`, `busy`, `error`."""
+        `step` (finished steps), `tool_start`, `tool_output`, `tool_end`, `queue`,
+        `activity`, `busy`, `error`. `root` is the agent's folder, for tool titles."""
         ...
 
 
@@ -80,34 +91,6 @@ def _find(root: Path, session_id: str, *patterns: str) -> Path | None:
         if match:
             return match
     return None
-
-
-def _branch(entries: list[dict], id_key: str, parent_key: str, is_message) -> list[dict]:
-    """Message entries on the current branch, oldest first. Sessions are trees: each entry
-    points to its parent, and an edited or retried turn starts a new branch."""
-    leaf = next((e for e in reversed(entries) if is_message(e)), None)
-    if leaf is None or not leaf.get(id_key):
-        return [e for e in entries if is_message(e)]
-    by_id = {e[id_key]: e for e in entries if e.get(id_key)}
-    chain, seen = [], set()
-    while leaf is not None and leaf.get(id_key) not in seen:
-        seen.add(leaf.get(id_key))
-        chain.append(leaf)
-        leaf = by_id.get(leaf.get(parent_key))
-    return [e for e in reversed(chain) if is_message(e)]
-
-
-def _stamp(steps: list[dict | None], entry: dict, id_key: str) -> list[dict]:
-    """Give a session entry's steps a stable id and the entry's time."""
-    when = entry.get("timestamp")
-    if isinstance(when, int | float):
-        when = datetime.fromtimestamp(when / 1000 if when > 1e11 else when, UTC).isoformat()
-    kept = [s for s in steps if s]
-    for i, step in enumerate(kept):
-        step["id"] = f"{entry.get(id_key, '')}.{i}"
-        if when:
-            step["at"] = when
-    return kept
 
 
 def _events(output: str):
@@ -192,7 +175,11 @@ def _pi_steps(message: dict) -> list[dict | None]:
     if role == "toolResult":
         return [_step("result", _text(content), message.get("toolName"))]
     if role == "assistant":
-        return _assistant_steps(content, "toolCall", "arguments")
+        steps = _assistant_steps(content, "toolCall", "arguments")
+        if message.get("stopReason") == "error":  # a model call that failed (rate limit…)
+            error = message.get("errorMessage") or "the model call failed"
+            steps.append(_step("error", str(error)))
+        return steps
     if role == "error":
         return [_step("error", _text(content))]
     return []
@@ -207,16 +194,79 @@ def pi_transcript(output: str) -> list[dict]:
     return [s for s in steps if s]
 
 
-def pi_rpc_events(event: dict) -> list[dict]:
+def _live_steps(message: dict, root: Path | None) -> list[dict]:
+    """A message from an RPC event as thread steps (no `id` or `at`)."""
+    plain = threads.pi_message(message)
+    if not plain:
+        return []
+    plain.update(entry="", at=None)
+    # The agent's own messages stream whole, so a long reply isn't cut while it's written.
+    found = threads.steps([plain], root, None if plain["role"] == "assistant" else
+                          threads.TEXT_LIMIT)
+    for step in found:
+        step.pop("id", None)
+    return found
+
+
+def _tool_result(result) -> dict:
+    """An RPC tool result (`{"content", "details"}`) as a plain result message."""
+    result = result if isinstance(result, dict) else {}
+    details = result.get("details")
+    return {"text": threads.plain(result.get("content")),
+            "images": threads.images(result.get("content")),
+            "details": details if isinstance(details, dict) else {}}
+
+
+def pi_rpc_events(event: dict, root: Path | None = None) -> list[dict]:
     """Tau and pi RPC: while the agent writes, each `message_update` carries the whole
-    message so far; `message_end` finishes a message; `agent_settled` ends the turn."""
+    message so far; `message_end` finishes a message; `tool_execution_*` run its tool calls;
+    `agent_end` reports a failed model call it won't retry; `agent_settled` ends the turn."""
     kind, message = event.get("type"), event.get("message")
     if kind == "message_update" and isinstance(message, dict):
-        return [{"type": "partial", "steps": [s for s in _pi_steps(message) if s]}]
+        return [{"type": "partial", "steps": _live_steps(message, root)}]
     if kind == "message_end" and isinstance(message, dict):
-        return [{"type": "step", "steps": [s for s in _pi_steps(message) if s]}]
+        return [{"type": "step", "steps": _live_steps(message, root)}]
+    if kind == "agent_end" and not event.get("willRetry"):
+        # A failed model call is an error once the harness gives up on it: Tau retries some
+        # (after compacting an overflowing context, or on another route) and says so here.
+        messages = [m for m in event.get("messages") or [] if isinstance(m, dict)]
+        last = messages[-1] if messages else {}
+        if last.get("role") == "assistant" and last.get("stopReason") == "error":
+            return [{"type": "error", "text": str(last.get("errorMessage")
+                                                  or "the model call failed")}]
+        return []
+    if kind == "compaction_end" and event.get("reason") == "overflow" \
+            and not event.get("willRetry") and event.get("errorMessage"):
+        return [{"type": "error", "text": str(event["errorMessage"])}]
     if kind == "tool_execution_start":
-        return [{"type": "activity", "text": f"running {event.get('toolName') or 'a tool'}"}]
+        args = event.get("args")
+        call = threads.tool_call({"call_id": event.get("toolCallId"),
+                                  "name": event.get("toolName"),
+                                  "args": args if isinstance(args, dict) else {}}, root)
+        return [{"type": "tool_start", "call": call},
+                {"type": "activity", "text": f"running {event.get('toolName') or 'a tool'}"}]
+    if kind == "tool_execution_update":
+        output, _ = threads.cut(_tool_result(event.get("partialResult"))["text"])
+        return [{"type": "tool_output", "call_id": event.get("toolCallId"), "output": output}]
+    if kind == "tool_execution_end":
+        args = event.get("args")
+        call = threads.tool_call({"call_id": event.get("toolCallId"),
+                                  "name": event.get("toolName"),
+                                  "args": args if isinstance(args, dict) else {}}, root)
+        result = {**_tool_result(event.get("result")), "is_error": bool(event.get("isError"))}
+        call = threads.finish(call, result)
+        if not args:  # the end event has no arguments: don't overwrite the start's
+            for key in ("args", "title", "path", "added", "removed", "diff"):
+                call.pop(key, None)
+        return [{"type": "tool_end", "call": call}]
+    if kind == "queue_update":
+        return [{"type": "queue", "steering": list(event.get("steering") or []),
+                 "follow_up": list(event.get("followUp") or [])}]
+    if kind == "auto_retry_start":
+        return [{"type": "activity", "text": f"retrying ({event.get('attempt')} of "
+                 f"{event.get('maxAttempts')}): {event.get('errorMessage') or 'error'}"}]
+    if kind == "compaction_start":
+        return [{"type": "activity", "text": "compacting the conversation"}]
     if kind == "agent_start":
         return [{"type": "busy", "busy": True}]
     if kind == "agent_settled":
@@ -224,26 +274,6 @@ def pi_rpc_events(event: dict) -> list[dict]:
     if kind == "rpc_error":
         return [{"type": "error", "text": str(event.get("error", "unknown error"))}]
     return []
-
-
-def _pi_message(entry: dict) -> dict | None:
-    """A session entry's message: `message` in current Tau and pi, `data` in older Tau."""
-    if entry.get("type") != "message":
-        return None
-    message = entry.get("message", entry.get("data"))
-    return message if isinstance(message, dict) else None
-
-
-def pi_thread(text: str) -> list[dict]:
-    """Tau and pi sessions: one entry per message, linked by `parent_id` (Tau), `parentId`
-    (pi) or `parent` (older Tau)."""
-    entries = list(_events(text))
-    parent = next((k for k in ("parent_id", "parentId", "parent")
-                   if any(k in e for e in entries)), "parent_id")
-    steps = []
-    for entry in _branch(entries, "id", parent, lambda e: _pi_message(e) is not None):
-        steps += _stamp(_pi_steps(_pi_message(entry)), entry, "id")
-    return steps
 
 
 def _usage(model: str | None, tokens: int, cost: float) -> dict:
@@ -276,13 +306,24 @@ def last_assistant_text(output: str) -> str:
     return text
 
 
+def tau_home() -> Path:
+    """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
+    value = os.environ.get("TAU_HOME")
+    return Path(value).expanduser() if value else Path.home() / ".tau"
+
+
 class Tau:
     name = "tau"
     presets_chat_session = False
+    rpc_models = True
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
-        return _find(Path.home() / ".tau" / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
+        return _find(tau_home() / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
+
+    def model_settings(self) -> list[Path]:
+        # Tau's `set_model` saves the model as the default in its provider settings.
+        return [tau_home() / "providers.json"]
 
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["tau", "--cwd", str(agent.path)]
@@ -329,8 +370,8 @@ class Tau:
         cmd = [*self._base(agent), "--mode", "rpc"]
         return [*cmd, "--session", session_id] if session_id else cmd
 
-    def rpc_events(self, event: dict) -> list[dict]:
-        return pi_rpc_events(event)
+    def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
+        return pi_rpc_events(event, root)
 
     def final_text(self, output: str) -> str:
         return last_assistant_text(output)
@@ -341,8 +382,11 @@ class Tau:
     def transcript(self, output: str) -> list[dict]:
         return pi_transcript(output)
 
+    def messages(self, text: str) -> list[dict]:
+        return threads.pi_messages(text)
+
     def thread(self, text: str) -> list[dict]:
-        return pi_thread(text)
+        return threads.steps(self.messages(text))
 
 
 class Pi:
@@ -351,6 +395,10 @@ class Pi:
 
     name = "pi"
     presets_chat_session = True
+    rpc_models = False
+
+    def model_settings(self) -> list[Path]:
+        return []
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`."""
@@ -376,7 +424,7 @@ class Pi:
     def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
         return None  # not wired up yet: chat from apps is Tau-only for now
 
-    def rpc_events(self, event: dict) -> list[dict]:
+    def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
         return []
 
     def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
@@ -400,8 +448,11 @@ class Pi:
     def transcript(self, output: str) -> list[dict]:
         return pi_transcript(output)
 
+    def messages(self, text: str) -> list[dict]:
+        return threads.pi_messages(text)
+
     def thread(self, text: str) -> list[dict]:
-        return pi_thread(text)
+        return threads.steps(self.messages(text))
 
 
 class Claude:
@@ -412,6 +463,10 @@ class Claude:
 
     name = "claude"
     presets_chat_session = True
+    rpc_models = False
+
+    def model_settings(self) -> list[Path]:
+        return []
     permission_mode = "bypassPermissions"
 
     def _context(self, agent: Agent) -> str:
@@ -460,7 +515,7 @@ class Claude:
     def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
         return None  # not wired up yet: chat from apps is Tau-only for now
 
-    def rpc_events(self, event: dict) -> list[dict]:
+    def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
         return []
 
     def _print(self) -> list[str]:
@@ -553,21 +608,11 @@ class Claude:
         root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         return _find(root / "projects", session_id, "*/{id}.jsonl")
 
+    def messages(self, text: str) -> list[dict]:
+        return threads.claude_messages(text)
+
     def thread(self, text: str) -> list[dict]:
-        """Claude sessions link entries by `uuid`/`parentUuid`; subagent work (sidechains)
-        and injected context (`isMeta`) are left out."""
-        entries = list(_events(text))
-
-        def is_message(e: dict) -> bool:
-            return (e.get("type") in ("user", "assistant") and not e.get("isSidechain")
-                    and isinstance(e.get("message"), dict))
-
-        steps, names = [], {}
-        for entry in _branch(entries, "uuid", "parentUuid", is_message):
-            if not entry.get("isMeta"):
-                steps += _stamp(self._steps(entry["type"], entry["message"], names), entry,
-                                "uuid")
-        return steps
+        return threads.steps(self.messages(text))
 
 
 ADAPTERS: dict[str, Harness] = {"tau": Tau(), "pi": Pi(), "claude": Claude()}
