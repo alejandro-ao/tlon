@@ -36,6 +36,7 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
   "job": "dream",
   "log": "/Users/you/.tlon/logs/content-bot/7d0e4b11-….jsonl",
   "started_at": "2026-12-05T06:00:02+00:00",
+  "pid": 48213,
   "ended_at": "2026-12-05T06:03:41+00:00",
   "exit_code": 0,
   "prompt": "Dream: follow the dreaming skill…",

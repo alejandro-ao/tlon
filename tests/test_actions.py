@@ -2,6 +2,10 @@
 
 import http.client
 import json
+import os
+import plistlib
+import subprocess
+import sys
 import threading
 import time
 
@@ -261,3 +265,164 @@ def test_patch_is_allowed_by_cors(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def slow_tau(bin_dir, monkeypatch, seconds: float = 3) -> None:
+    """A `tau` that works for a while, then succeeds."""
+    bin_dir.mkdir()
+    script = bin_dir / "tau"
+    script.write_text(f"#!/bin/sh\nsleep {seconds}\nexit 0\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+
+
+def parallel(*calls):
+    """Run the calls at once; their results in order."""
+    results = [None] * len(calls)
+    barrier = threading.Barrier(len(calls))
+
+    def go(i, fn):
+        barrier.wait()
+        results[i] = fn()
+
+    threads = [threading.Thread(target=go, args=(i, fn)) for i, fn in enumerate(calls)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+def test_two_run_now_requests_at_once_start_one_run(tmp_path, monkeypatch, call):
+    slow_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    results = parallel(lambda: call("POST", "/agents/demo/jobs/dream/run", {}),
+                       lambda: call("POST", "/agents/demo/jobs/dream/run", {}))
+    assert sorted(code for code, _ in results) == [202, 409]
+    assert len([r for r in runs.history() if r.get("job") == "dream"]) == 1
+    finished(next(d["run_id"] for code, d in results if code == 202))
+
+
+def test_two_retries_at_once_start_one_run(tmp_path, monkeypatch, call):
+    slow_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    runs.start("failed-1", agent="demo", harness="tau", session_id="failed-1", mode="run",
+               prompt="Write a post.")
+    runs.end("failed-1", 1)
+    results = parallel(lambda: call("POST", "/runs/failed-1/retry", {}),
+                       lambda: call("POST", "/runs/failed-1/retry", {}))
+    assert sorted(code for code, _ in results) == [202, 409]
+    assert "already being retried" in next(d["error"] for code, d in results if code == 409)
+    finished(next(d["run_id"] for code, d in results if code == 202))
+
+
+def test_two_resumes_at_once_start_one_run(tmp_path, monkeypatch, call):
+    slow_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    runs.start("done-1", agent="demo", harness="tau", session_id="done-1", mode="run",
+               prompt="Write a post.")
+    runs.end("done-1", 0)
+    results = parallel(lambda: call("POST", "/runs/done-1/resume", {"message": "more"}),
+                       lambda: call("POST", "/runs/done-1/resume", {"message": "more"}))
+    assert sorted(code for code, _ in results) == [202, 409]
+    finished(next(d["run_id"] for code, d in results if code == 202))
+
+
+def dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+def test_a_run_whose_process_died_is_lost_not_running(tmp_path, monkeypatch, call, capsys):
+    fake_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    runs.start("gone-1", agent="demo", harness="tau", session_id="gone-1", mode="run",
+               job="dream", prompt="Dream.", pid=dead_pid())
+    assert runs.history()[-1]["pid"] != os.getpid()
+    code, detail = call("GET", "/runs/gone-1")
+    assert detail["status"] == "lost"
+    assert call("GET", "/agents/demo")[1]["health"] != "running"
+    assert cli.main(["runs"]) == 0 and "lost" in capsys.readouterr().out
+    # Nothing is busy: run now, retry and resume all work.
+    code, data = call("POST", "/agents/demo/jobs/dream/run", {})
+    assert code == 202
+    finished(data["run_id"])
+    code, data = call("POST", "/runs/gone-1/resume", {"message": "carry on"})
+    assert code == 202
+    finished(data["run_id"])
+    # Runs record the pid of the process that will record their end.
+    assert runs.history()[-1]["pid"] not in (None, os.getpid())
+    # A live one (this test's process) is still running.
+    runs.start("live-1", agent="demo", harness="tau", session_id="live-1", mode="run",
+               job="weekly", prompt="x")
+    assert call("GET", "/runs/live-1")[1]["status"] == "running"
+
+
+def test_a_run_that_doesnt_record_in_time_is_stopped(tmp_path, monkeypatch):
+    agent(tmp_path)
+    pid_file = tmp_path / "pid"
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake))
+    with pytest.raises(server.AgentError, match="didn't start within .*stopped"):
+        server.start_run("demo", ["run", "demo", "--job", "dream"], timeout=1)
+    pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the run's process is still alive")
+
+
+def test_paused_skip_lines_are_bookkeeping():
+    detail = {"agent": "demo", "transcript": [], "exit_code": 1,
+              "stderr": "demo: dream is paused, so this scheduled run was skipped; "
+                        "`tlon unpause demo dream` resumes it"}
+    assert server._error_line(detail) == "exit 1"
+
+
+OLD_PLIST = {"Label": "com.alejandro.tlon.demo.dream",
+             "ProgramArguments": ["/x/tlon", "run", "demo", "--job", "dream", "-p", "Dream."]}
+
+
+def test_pausing_a_job_installed_before_pausing_warns(tmp_path, isolated, call, capsys):
+    agent(tmp_path)
+    plist = launchd.plist_path("demo", "dream")
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps(OLD_PLIST))
+
+    code, data = call("POST", "/agents/demo/jobs/dream/pause", {})
+    assert code == 200 and data["paused"] is True
+    assert "installed before pausing existed" in data["warning"]
+    assert "tlon schedule" in data["warning"]
+    code, data = call("POST", "/agents/demo/pause", {})
+    assert data["paused"] is True and data["warning"].startswith("dream was installed")
+    assert "warning" not in call("POST", "/agents/demo/resume", {})[1]
+    assert cli.main(["pause", "demo", "dream"]) == 0
+    assert "warning: dream was installed before pausing existed" in capsys.readouterr().err
+    assert isolated == []  # launchd untouched
+
+    assert cli.main(["schedule"]) == 0  # now it passes --scheduled
+    assert "warning" not in call("POST", "/agents/demo/jobs/dream/pause", {})[1]
+    assert jobs.pause_warning(registry.get("demo"), ["dream", "weekly"]) is None
+
+
+def test_edits_at_once_are_all_kept(tmp_path):
+    demo = agent(tmp_path)
+    results = parallel(
+        lambda: jobs.edit(demo, "dream", {"schedule": "weekdays 08:30"}),
+        lambda: jobs.edit(demo, "dream", {"prompt": "Dream less."}),
+        lambda: jobs.edit(demo, "dream", {"retries": 3}),
+        lambda: jobs.edit(demo, "weekly", {"retries": 2}),
+    )
+    assert all(r["changed"] for r in results)
+    jobs_now = registry.get("demo").jobs
+    assert (jobs_now["dream"]["schedule"], jobs_now["dream"]["prompt"],
+            jobs_now["dream"]["retries"], jobs_now["weekly"]["retries"]) == (
+        "weekdays 08:30", "Dream less.", 3, 2)
+    assert not list((tmp_path / "a").glob(".agent.toml.*"))

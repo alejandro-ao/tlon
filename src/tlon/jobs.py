@@ -12,6 +12,7 @@ import copy
 import fcntl
 import json
 import os
+import tempfile
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,9 +43,9 @@ def is_paused(agent: str, job: str) -> bool:
 
 
 @contextmanager
-def _locked():
-    """One writer at a time: the server's threads and CLI processes may pause at once."""
-    lock = paths.cache_dir() / "paused.lock"
+def _locked(name: str = "paused"):
+    """One writer at a time: the server's threads and CLI processes may write at once."""
+    lock = paths.cache_dir() / f"{name}.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -77,6 +78,22 @@ def set_paused(agent: Agent, names: list[str] | None, flag: bool) -> list[str]:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(file)  # readers never see a half-written file
     return names
+
+
+def pause_warning(agent: Agent, names: list[str]) -> str | None:
+    """Why pausing these jobs won't stop them yet: launchd entries installed by a tlon from
+    before pausing existed run the job without `--scheduled`, so they never check the flag.
+    None if every installed one checks it (or none is installed)."""
+    old = []
+    for job in names:
+        installed = launchd.read(launchd.plist_path(agent.name, job))
+        if installed and "--scheduled" not in (installed.get("ProgramArguments") or []):
+            old.append(job)
+    if not old:
+        return None
+    were = "was" if len(old) == 1 else "were"
+    return (f"{', '.join(old)} {were} installed before pausing existed, so launchd still runs "
+            f"{'it' if len(old) == 1 else 'them'}; run `tlon schedule` so the pause applies")
 
 
 # Editing
@@ -116,18 +133,31 @@ def edit(agent: Agent, job: str, changes: dict) -> dict:
     if job not in agent.jobs:
         raise LookupError(f"{agent.name} has no job {job!r}")
     changes = validate(changes)
-    spec = agent.jobs[job]
+    # One edit at a time (the server edits from several threads), each on the file as the
+    # last one left it, so none is lost.
+    with _locked("edit"):
+        return _write_edit(agent, job, changes)
+
+
+def _write_edit(agent: Agent, job: str, changes: dict) -> dict:
+    file = agent.path / "agent.toml"
+    text = file.read_text(encoding="utf-8")
+    spec = tomllib.loads(text).get("jobs", {}).get(job, {})
     changes = {k: v for k, v in changes.items() if spec.get(k, 1 if k == "retries" else None)
                != v}
     if not changes:
         return {"changed": False, "committed": False, "reinstalled": False}
-    file = agent.path / "agent.toml"
-    text = file.read_text(encoding="utf-8")
     new = rewrite(text, job, changes)
     clean = _clean(file)
-    tmp = file.with_name(f".agent.toml.{os.getpid()}.tmp")
-    tmp.write_text(new, encoding="utf-8")
-    tmp.replace(file)
+    fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=".agent.toml.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(new)
+        os.chmod(tmp, file.stat().st_mode & 0o777)
+        os.replace(tmp, file)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     try:
         updated = manifest.load(agent.path)
     except AgentError:

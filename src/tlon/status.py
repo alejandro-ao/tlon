@@ -12,7 +12,8 @@ from pathlib import Path
 from tlon import AgentError, harnesses, jobs, launchd, registry, runs, schedule
 from tlon.manifest import Agent
 
-# A run with no recorded end after this long was killed (machine slept, process lost).
+# A run with no recorded end after this long was killed (machine slept, process lost). One
+# whose recorded process is gone is lost at once.
 RUNNING_LIMIT = timedelta(hours=12)
 RECENT_RUNS = 5
 RECENT_COMMITS = 5
@@ -48,8 +49,8 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     git = git_status(agent.path)
     week = _totals([run_summary(r, now) for r in mine
                     if _parse(r["started_at"]) >= now - timedelta(days=7)])
-    running = any("exit_code" not in r and now - _parse(r["started_at"]) < RUNNING_LIMIT
-                  for r in mine)
+    running = any(run_summary(r, now, read_log=False)["status"] == "running"
+                  for r in mine if "exit_code" not in r)
     problems, failing = _problems(jobs, recent, git)
     if running:
         health = "running"
@@ -88,7 +89,8 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
     code = run.get("exit_code")
     started = _parse(run["started_at"])
     if code is None:
-        status = "running" if now - started < RUNNING_LIMIT else "lost"
+        status = "running" if now - started < RUNNING_LIMIT and runs.alive(run.get("pid")) \
+            else "lost"
     else:
         status = {0: "ok", 130: "stopped"}.get(code, "failed")
     ended = _parse(run["ended_at"]) if run.get("ended_at") else None

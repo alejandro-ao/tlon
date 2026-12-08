@@ -73,7 +73,7 @@ The objects `tlon status --json` prints: `name`, `path`, `description`, `harness
 }
 ```
 
-`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost` (no end recorded after 12 hours). Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
+`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost`: no end was recorded and the process that would record it is gone (killed, or the Mac restarted), or 12 hours have passed. A lost run doesn't block run now, retry or resume. Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
 
 - `stderr`: the end of what the run itself wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`, which their automatic retries add to); a scheduled job's runs share `logs/<agent>/<job>.err.log`, with a line for each run skipped while paused. Either way a run gets only its own part: from its `<agent>: run <id> started` line to the next run's (or skipped run's) line. A shared file without that line (trimmed, or a run from before tlon wrote it) gives `""`.
 - `error`: for a failed run, why, in one line: its last error step, else the last line of `stderr` that isn't tlon's own bookkeeping (run started, resuming, exited, skipped while paused), else tlon's "<harness> exited with N", else `exit N`. `null` otherwise.
@@ -312,13 +312,13 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
 
 | Route | Does |
 | --- | --- |
-| `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running. |
+| `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running (two requests at once start one run; the other gets 409). |
 | `POST /api/v1/agents/<name>/runs` `{"prompt": "…"}` | A one-off run with this prompt, as `tlon run <name> -p`. |
-| `POST /api/v1/runs/<id>/retry` `{}` | Runs it again from the start, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt. 409 while it's still running; 400 for a chat. |
+| `POST /api/v1/runs/<id>/retry` `{}` | Sends it again, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt in a new session; a resume follow-up sends the same message to the same session again. 409 while it, a retry of it, its job or its conversation is busy (or open in a chat); 400 for a chat or a prompt longer than tlon keeps. |
 | `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open (send the message there) or a run is still working in it. |
-| `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job. |
+| `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job, plus `warning` if pausing [doesn't apply yet](#pause-and-resume-jobs). |
 | `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
-| `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}`. 400 if it has none. |
+| `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}` (and `warning`, as above). 400 if it has none. |
 | `PATCH /api/v1/agents/<name>/jobs/<job>` | [Edits a job](#edit-a-job). |
 
 `<id>` may be a unique prefix of a run id. A started run (202):
@@ -328,11 +328,13 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
  "job": "dream", "mode": "run", "status": "running", "started_at": "…", "retry_of": "9f31…", "…": "…"}
 ```
 
-That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error.
+That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error; if it hasn't recorded it after 15 seconds, it's stopped and you get a 502, so it can't start later unseen. Starting runs is checked one request at a time, so a double click or two windows can't start the same job, retry or resume twice.
 
 ### Pause and resume jobs
 
 Pausing only sets a flag in tlon (`~/.tlon/paused.json`, the same as [`tlon pause`](cli.md#tlon-pause-name-job)): launchd keeps the job, and its scheduled runs exit without running while it's paused. Jobs show it as `paused` in [agent status](#agent-status). Runs you start (run now, retry) still run.
+
+Jobs installed by a tlon from before pausing existed run without `--scheduled`, so they never check the flag. Pausing one still sets the flag, and the response has a `warning` that says so and to run `tlon schedule` (launchd isn't touched). Its `state` is `out of date`; after `tlon schedule` the pause applies.
 
 ### Edit a job
 

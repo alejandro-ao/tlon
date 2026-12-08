@@ -85,6 +85,8 @@ While it's paused, launchd still starts it at its time, but the run exits right 
 
 The flag lives in `~/.tlon/paused.json`, on this Mac only (it isn't committed).
 
+If a job was installed by a tlon from before pausing existed, launchd runs it without checking the flag. `tlon pause` then warns you (`warning: dream was installed before pausing existed, …`); run `tlon schedule` once and the pause applies.
+
 ## Run a job now
 
 To run a job without waiting for its time:

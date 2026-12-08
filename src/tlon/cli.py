@@ -337,6 +337,9 @@ def cmd_pause(args, extra) -> int:
     names = jobs.set_paused(agent, args.jobs or None, True)
     print(f"paused {agent.name}: {', '.join(names)}; scheduled runs are skipped until "
           f"`tlon unpause {agent.name}`")
+    warning = jobs.pause_warning(agent, names)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
     return 0
 
 
@@ -368,11 +371,17 @@ def cmd_runs(args, extra) -> int:
         kind = r.get("job") or r.get("mode", "-")
         if r.get("retry"):
             kind += " (retry)"
-        status = str(r["exit_code"]) if "exit_code" in r else "running"
         rows.append([r["run_id"][:8], r.get("agent", "-"), kind, r.get("harness", "-"),
-                     _local(r.get("started_at")), status])
+                     _local(r.get("started_at")), _exit(r)])
     _table(rows)
     return 0
+
+
+def _exit(run: dict) -> str:
+    """A run's exit code, else `running`, or `lost` if it can't still be running."""
+    if "exit_code" in run:
+        return str(run["exit_code"])
+    return status.run_summary(run, datetime.now().astimezone(), read_log=False)["status"]
 
 
 def _all_jobs() -> list[tuple[Agent, str]]:
@@ -420,8 +429,7 @@ def cmd_jobs(args, extra) -> int:
         last = next((r for r in reversed(history)
                      if r.get("agent") == agent.name and r.get("job") == job), None)
         last_run = f"{last['run_id'][:8]} {_local(last['started_at'])}" if last else "-"
-        exit_code = ("running" if "exit_code" not in last else str(last["exit_code"])) if last \
-            else "-"
+        exit_code = _exit(last) if last else "-"
         upcoming = "paused" if jobs.is_paused(agent.name, job) else \
             schedule.parse(spec["schedule"]).next_run(now).strftime("%a %d %b %H:%M")
         rows.append([agent.name, job, spec["schedule"], upcoming, last_run, exit_code, state])

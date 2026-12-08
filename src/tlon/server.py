@@ -47,6 +47,9 @@ API = "v1"
 RUNS_LIMIT = 100
 MAX_BODY = 1024 * 1024
 START_TIMEOUT = 15  # seconds for a started run to record itself
+# Held from an action's busy check until its run has recorded its start, so two requests at
+# once (a double click, Retry in a notification and on the page) can't both start one.
+_STARTS = threading.Lock()
 
 
 class NotFound(LookupError):
@@ -454,16 +457,27 @@ def start_run(agent: str, args: list[str], stdin: str | None = None,
             reason = lines[-1].removeprefix("tlon: ") if lines else f"exit {proc.returncode}"
             raise AgentError(f"the run didn't start: {reason}")
         if time.monotonic() > deadline:
-            raise AgentError(f"the run didn't start within {timeout:g}s; see {err}")
+            # Stop it (and its harness: same process group), so it can't start late, unseen.
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:  # it just ended
+                pass
+            raise AgentError(f"the run didn't start within {timeout:g}s, so it was stopped; "
+                             f"see {err}")
         time.sleep(0.05)
 
 
 def run_job(name: str, job: str) -> dict:
     _job_of(name, job)
+    with _STARTS:
+        _job_free(name, job)
+        return start_run(name, ["run", name, "--job", job])
+
+
+def _job_free(name: str, job: str) -> None:
     busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
     if busy:
         raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
-    return start_run(name, ["run", name, "--job", job])
 
 
 def run_prompt(name: str, body: dict) -> dict:
@@ -482,13 +496,16 @@ def retry_run(chats: Chats, ref: str) -> dict:
         first, job = cli.retry_plan(run)
     except AgentError as exc:
         raise BadRequest(str(exc)) from None
-    if job:
-        busy = _running(lambda r: r.get("agent") == first["agent"] and r.get("job") == job)
-        if busy:
-            raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
-    elif first.get("mode") == "resume":
-        _session_free(chats, first.get("session_id"))
-    return start_run(run["agent"], ["retry", run["run_id"]])
+    with _STARTS:
+        again = _running(lambda r: r.get("retry_of") == run["run_id"])
+        if again:
+            raise HTTPError(409, f"run {run['run_id'][:8]} is already being retried "
+                                 f"(run {again['run_id'][:8]})")
+        if job:
+            _job_free(first["agent"], job)
+        elif first.get("mode") == "resume":
+            _session_free(chats, first.get("session_id"))
+        return start_run(run["agent"], ["retry", run["run_id"]])
 
 
 def _session_free(chats: Chats, session_id: str | None) -> None:
@@ -505,8 +522,9 @@ def resume_run(chats: Chats, ref: str, body: dict) -> dict:
     _agent(run.get("agent", ""))
     if not run.get("session_id"):
         raise BadRequest(f"run {run['run_id'][:8]} has no recorded session to resume")
-    _session_free(chats, run["session_id"])
-    return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message)
+    with _STARTS:
+        _session_free(chats, run["session_id"])
+        return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message)
 
 
 def pause(name: str, job: str | None, flag: bool) -> dict:
@@ -514,10 +532,14 @@ def pause(name: str, job: str | None, flag: bool) -> dict:
     agent = _job_of(name, job) if job else _agent(name)
     if not agent.jobs:
         raise BadRequest(f"{name} has no jobs")
-    jobs.set_paused(agent, [job] if job else None, flag)
+    names = jobs.set_paused(agent, [job] if job else None, flag)
+    warning = jobs.pause_warning(agent, names) if flag else None
     if job:
-        return status.job_summary(agent, job)
-    return {"paused": flag, "jobs": [status.job_summary(agent, j) for j in sorted(agent.jobs)]}
+        result = status.job_summary(agent, job)
+    else:
+        result = {"paused": flag,
+                  "jobs": [status.job_summary(agent, j) for j in sorted(agent.jobs)]}
+    return {**result, "warning": warning} if warning else result
 
 
 def edit_job(name: str, job: str, body: dict) -> dict:

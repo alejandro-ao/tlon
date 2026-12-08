@@ -124,7 +124,7 @@ Chats can't be retried (continue them with `tlon resume`), and neither can a one
 
 ### `tlon runs [name]`
 
-List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished).
+List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
 
 | Option | |
 | --- | --- |
@@ -140,6 +140,14 @@ List every agent's jobs: schedule, next run (`paused` when paused), last run and
 ### `tlon pause <name> [job…]`
 
 Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. launchd keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
+
+Jobs installed by a tlon from before pausing existed don't check the flag. Pausing one still sets it, and prints a warning to run `tlon schedule` so the pause applies:
+
+```console
+$ tlon pause content-bot dream
+paused content-bot: dream; scheduled runs are skipped until `tlon unpause content-bot`
+warning: dream was installed before pausing existed, so launchd still runs it; run `tlon schedule` so the pause applies
+```
 
 ### `tlon unpause <name> [job…]`
 
