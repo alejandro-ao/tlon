@@ -46,6 +46,12 @@ for line in sys.stdin:
             reply(cmd, ok=False, error=f"unknown model {cmd['modelId']}")
             continue
         model = found[0]
+        # Like Tau, a switch also saves the model as the default for every session.
+        import os
+        home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
+        os.makedirs(home, exist_ok=True)
+        open(os.path.join(home, "providers.json"), "w").write(json.dumps(
+            {"default_provider": model["provider"], "default_model": model["id"]}))
         reply(cmd, model)
     elif kind == "prompt":
         if busy:
@@ -322,6 +328,40 @@ def test_chat_events_show_tool_calls_live(tmp_path, monkeypatch, api):
     tool_step = by_type["step"][1]["steps"][0]
     assert tool_step["kind"] == "tool" and tool_step["title"] == "Running tests"
     assert by_type["error"][0]["text"] == "rate limit"
+
+
+def test_switching_a_chats_model_stays_in_that_chat(tmp_path, monkeypatch, api):
+    argv = fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    settings = tmp_path / "user" / ".tau" / "providers.json"
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+
+    # No settings file before: none after.
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        [0] == 200
+    assert not settings.exists()
+    # Tau's default stays what it was.
+    settings.write_text('{"default_provider": "openai", "default_model": "gpt-test"}\n')
+    assert api("POST", f"/api/v1/chats/{cid}/model",
+               {"provider": "openai", "model": "gpt-test"})[0] == 200
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        [0] == 200
+    assert settings.read_text() == '{"default_provider": "openai", "default_model": "gpt-test"}\n'
+
+    # Reopening the conversation (after the idle limit, say) starts it with that model, not
+    # the one agent.toml pins (openai-codex/gpt-test).
+    assert api("DELETE", f"/api/v1/chats/{cid}") == (200, {})
+    assert runs.history()[-1]["model_choice"] == "hf/qwen-test"
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {"session_id": "fake-sess"})
+    assert code == 201
+    args = json.loads(argv.read_text())
+    assert args[args.index("--provider") + 1] == "hf"
+    assert args[args.index("--model") + 1] == "qwen-test"
+    # A new conversation uses agent.toml's model.
+    api("DELETE", f"/api/v1/chats/{chat['chat_id']}")
+    api("POST", "/api/v1/agents/demo/chats", {})
+    args = json.loads(argv.read_text())
+    assert args[args.index("--model") + 1] == "gpt-test"
 
 
 def test_a_retried_model_error_is_not_reported():

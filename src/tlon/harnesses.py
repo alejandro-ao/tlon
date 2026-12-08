@@ -52,6 +52,11 @@ class Harness(Protocol):
         """Where the harness saved this session, if it still exists."""
         ...
 
+    def model_settings(self) -> list[Path]:
+        """Files where switching a chat's model also saves it as the harness's default for
+        every session; tlon puts them back, so a switch stays in its chat."""
+        ...
+
     def messages(self, text: str) -> list[dict]:
         """A saved session as plain messages (see `threads`), following its current branch:
         the last message back through its parents."""
@@ -297,6 +302,12 @@ def last_assistant_text(output: str) -> str:
     return text
 
 
+def tau_home() -> Path:
+    """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
+    value = os.environ.get("TAU_HOME")
+    return Path(value).expanduser() if value else Path.home() / ".tau"
+
+
 class Tau:
     name = "tau"
     presets_chat_session = False
@@ -304,7 +315,11 @@ class Tau:
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
-        return _find(Path.home() / ".tau" / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
+        return _find(tau_home() / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
+
+    def model_settings(self) -> list[Path]:
+        # Tau's `set_model` saves the model as the default in its provider settings.
+        return [tau_home() / "providers.json"]
 
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["tau", "--cwd", str(agent.path)]
@@ -378,6 +393,9 @@ class Pi:
     presets_chat_session = True
     rpc_models = False
 
+    def model_settings(self) -> list[Path]:
+        return []
+
     def session_file(self, session_id: str) -> Path | None:
         """`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`."""
         return _find(Path.home() / ".pi" / "agent" / "sessions", session_id, "*/*_{id}.jsonl")
@@ -442,6 +460,9 @@ class Claude:
     name = "claude"
     presets_chat_session = True
     rpc_models = False
+
+    def model_settings(self) -> list[Path]:
+        return []
     permission_mode = "bypassPermissions"
 
     def _context(self, agent: Agent) -> str:

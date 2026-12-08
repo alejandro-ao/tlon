@@ -46,4 +46,6 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats from `tlon chat` have none, since tlon doesn't see their output; chats from apps (`"via": "api"`) do. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
+`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s). A run with no end whose process is gone is shown as `lost`. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
+
 Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`. Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.

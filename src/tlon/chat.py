@@ -7,12 +7,17 @@ so the thread view shows it; apps follow a chat's live events (the reply as it's
 with `Chat.wait`.
 """
 
+import dataclasses
 import json
+import os
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 from tlon import AgentError, harnesses, registry, runs
 
@@ -25,6 +30,46 @@ MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are drop
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+# One model switch at a time, so each puts back the harness's settings as they were before.
+_SWITCH = threading.Lock()
+
+
+@contextmanager
+def _kept(files: list[Path]):
+    """Put these files back as they were (or remove them if they didn't exist)."""
+    saved = {}
+    for file in files:
+        try:
+            saved[file] = file.read_bytes()
+        except FileNotFoundError:
+            saved[file] = None
+        except OSError:
+            pass  # can't read it, so don't touch it
+    try:
+        yield
+    finally:
+        for file, data in saved.items():
+            try:
+                current = file.read_bytes() if file.exists() else None
+                if current == data:
+                    continue
+                if data is None:
+                    file.unlink(missing_ok=True)
+                    continue
+                fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.")
+                with os.fdopen(fd, "wb") as out:
+                    out.write(data)
+                os.replace(tmp, file)
+            except OSError:
+                pass
+
+
+def chosen_model(session_id: str) -> str | None:
+    """The model last picked in a chat of this session (`provider/id`), if any."""
+    return next((r["model_choice"] for r in reversed(runs.history())
+                 if r.get("session_id") == session_id and r.get("model_choice")), None)
 
 
 def _model(wire) -> dict | None:
@@ -40,6 +85,10 @@ class Chat:
     def __init__(self, agent_name: str, session_id: str | None = None):
         self.agent = registry.get(agent_name)
         self.harness = harnesses.get(self.agent.harness)
+        choice = chosen_model(session_id) if session_id else None
+        if choice:  # the model picked in this conversation, over agent.toml's
+            self.agent = dataclasses.replace(
+                self.agent, models={**self.agent.models, self.harness.name: choice})
         cmd = self.harness.rpc(self.agent, session_id)
         if cmd is None:
             raise AgentError(f"chatting from apps doesn't support {self.harness.name} yet; "
@@ -140,10 +189,15 @@ class Chat:
         return {"current": self.model, "models": models}
 
     def set_model(self, provider: str, model: str) -> dict:
-        """Switch the chat's model; its next model call uses it."""
+        """Switch the chat's model; its next model call uses it. Only this conversation:
+        the harness's default (which Tau's switch also sets) is put back, and reopening the
+        conversation starts it with this model."""
         self.activity = time.monotonic()
-        self.model = _model(self.request("set_model", provider=provider, modelId=model)) or {
-            "provider": provider, "id": model, "name": model}
+        with _SWITCH, _kept(self.harness.model_settings()):
+            reply = self.request("set_model", provider=provider, modelId=model)
+        self.model = _model(reply) or {"provider": provider, "id": model, "name": model}
+        runs.note(self.id, model_choice=f"{self.model['provider'] or provider}/"
+                                       f"{self.model['id']}")
         return {"current": self.model}
 
     def abort(self) -> None:
