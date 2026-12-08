@@ -69,6 +69,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | `tlon chat <name>` | Open an interactive conversation. |
 | `tlon run <name> -p "task"` | Run a task headless and print the answer. |
 | `tlon runs [name]` | List recent runs. |
+| `tlon search <query>` | Search your conversations with agents. |
 | `tlon resume <run \| last>` | Continue a run's conversation. |
 | `tlon retry <run \| last>` | Run a finished run's task again, from the start. |
 | `tlon jobs` | List scheduled jobs and how they last went. |

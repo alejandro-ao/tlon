@@ -10,10 +10,11 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `agents/<name>/` | One agent each; found automatically | Yes |
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
 | `paused.json` | Paused jobs, by agent (`tlon pause`) | No |
+| `titles.json` | Conversation titles you set from an app, by session id ([rename](api.md#rename-a-conversation)) | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when launchd runs a job | No |
 | `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |
-| `.cache/` | Files tlon can rebuild: Claude Code plugin folders, and `serve.json` (the running `tlon serve`'s URL and token) | No |
+| `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), and `search.db` (the [search](api.md#the-index) index) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `tlon schedule` manage them |
 
 `config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file.

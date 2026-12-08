@@ -131,6 +131,26 @@ List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the 
 | `-n, --limit <n>` | How many runs to show. Default 20. |
 | `--json` | One JSON object per run, with every recorded field, including the log path. |
 
+### `tlon search <query>`
+
+Search the conversations tlon started: your messages, the agents' replies and notes, and their tool calls. Words, `"exact phrases"` and filters work as in the [search API](api.md#search): `agent:<name>`, `from:me` or `from:agent`, `after:2026-12-01`, `before:2026-12-08`, `in:tools` (also search what tools returned), `is:failed`, `kind:chat` or `kind:run`.
+
+```console
+$ tlon search caching from:me
+content-bot · what can we post about today? · 2026-12-06 19:44 · run e7bedbcc, turn 1
+  you    go with caching, but make it shorter. add this chart at the end
+
+1 message in 1 conversation · 4 ms
+```
+
+Each match shows the agent, the conversation's title, when it was said, and the run and turn it's in (continue it with `tlon resume <run>`). On a terminal, the matching words are bold. When tool output matches too, a last line says how many: add `in:tools` to see them. Quote the query if it has `"` or other characters your shell treats specially.
+
+| Option | |
+| --- | --- |
+| `--agent <name>` | Only this agent's conversations. |
+| `-n, --limit <n>` | How many matches to show. Default 20. |
+| `--json` | Print the API's JSON ([message results](api.md#message-results)). |
+
 ## Jobs
 
 ### `tlon jobs`
