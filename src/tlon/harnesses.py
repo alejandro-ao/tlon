@@ -175,7 +175,11 @@ def _pi_steps(message: dict) -> list[dict | None]:
     if role == "toolResult":
         return [_step("result", _text(content), message.get("toolName"))]
     if role == "assistant":
-        return _assistant_steps(content, "toolCall", "arguments")
+        steps = _assistant_steps(content, "toolCall", "arguments")
+        if message.get("stopReason") == "error":  # a model call that failed (rate limit…)
+            error = message.get("errorMessage") or "the model call failed"
+            steps.append(_step("error", str(error)))
+        return steps
     if role == "error":
         return [_step("error", _text(content))]
     return []

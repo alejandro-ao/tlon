@@ -286,6 +286,13 @@ def test_transcripts():
     assert harnesses.get("pi").transcript(pi) == [
         {"kind": "tool", "text": '{\n  "path": "x.md"\n}', "name": "read"},
         {"kind": "result", "text": "hi", "name": "read"}]
+    # A model call that failed (Tau and pi end it with stopReason "error") is an error step,
+    # which is also the failed run's error line.
+    failed = json.dumps({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": "Rate limit reached for gpt-x."}})
+    assert harnesses.get("tau").transcript(failed) == [
+        {"kind": "error", "text": "Rate limit reached for gpt-x."}]
 
 
 def test_same_job_ignores_which_tlon(tmp_path):
