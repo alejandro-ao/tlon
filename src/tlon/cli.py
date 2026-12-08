@@ -22,6 +22,7 @@ from tlon import (
     registry,
     runs,
     schedule,
+    search,
     server,
     status,
 )
@@ -461,6 +462,54 @@ def cmd_serve(args, extra) -> int:
     return server.serve(args.port, args.max_upload * 1024 * 1024, args.idle_limit * 60)
 
 
+SPEAKERS = {"user": "you", "steer": "you", "reply": "agent", "note": "agent", "tool": "tool",
+            "tool_output": "output"}
+
+
+def cmd_search(args, extra) -> int:
+    if args.limit < 1:
+        raise AgentError("--limit must be at least 1")
+    try:
+        found = search.search(" ".join(args.query), limit=args.limit, agent=args.agent)
+    except search.QueryError as exc:
+        raise AgentError(str(exc)) from None
+    except search.sqlite3.Error as exc:  # the index is locked (a long rebuild) or broken
+        raise AgentError(f"search index error: {exc}") from None
+    if args.json:
+        print(json.dumps(found, indent=2))
+        return 0
+    bold = sys.stdout.isatty()
+    for hit in found["results"]:
+        where = f"run {hit['run_id'][:8]}, turn {hit['turn']}" if hit["run_id"] else ""
+        print(" · ".join(x for x in (hit["agent"], hit["title"], _local(hit["at"]), where) if x))
+        print(f"  {SPEAKERS.get(hit['piece'], hit['piece']):<7}{_marked(hit, bold)}")
+    total, chats = found["total_messages"], found["total_conversations"]
+    if not total:
+        print("no matches")
+    else:
+        more = f"; showing {len(found['results'])}" if total > len(found["results"]) else ""
+        print(f"\n{total} message{'s' * (total != 1)} in {chats} "
+              f"conversation{'s' * (chats != 1)}{more} · {found['took_ms']} ms")
+    outputs = found["tool_output_matches"]
+    if outputs and "in" not in found["filters"]:
+        print(f"+ {outputs} match{'es' * (outputs != 1)} in tool output: add in:tools")
+    return 0
+
+
+def _marked(hit: dict, bold: bool) -> str:
+    """A snippet with its matches in bold on a terminal. Offsets are UTF-16 code units."""
+    text = hit["snippet"]
+    if not bold or not hit["highlights"]:
+        return text
+    units = text.encode("utf-16-le")
+    out, last = [], 0
+    for start, end in hit["highlights"]:
+        out += [units[last * 2:start * 2].decode("utf-16-le"), "\033[1m",
+                units[start * 2:end * 2].decode("utf-16-le"), "\033[0m"]
+        last = end
+    return "".join(out) + units[last * 2:].decode("utf-16-le")
+
+
 def _run_id(value: str) -> str:
     try:
         return str(uuid.UUID(value))
@@ -575,6 +624,14 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("schedule", help="install, update or remove launchd jobs from manifests")
     s.add_argument("--dry-run", action="store_true", help="show changes without making them")
     s.set_defaults(func=cmd_schedule)
+
+    s = sub.add_parser("search", help="search the conversations tlon started")
+    s.add_argument("query", nargs="+", help='words, "exact phrases" and filters such as '
+                   "from:me, after:2026-12-01, in:tools, is:failed, kind:chat")
+    s.add_argument("--agent", help="only this agent's conversations")
+    s.add_argument("-n", "--limit", type=int, default=20, help="how many matches (default 20)")
+    s.add_argument("--json", action="store_true", help="print the API's JSON")
+    s.set_defaults(func=cmd_search)
 
     s = sub.add_parser("runs", help="list recent runs")
     s.add_argument("name", nargs="?", help="only this agent's runs")

@@ -33,7 +33,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, and [Actions](#actions) `POST` and `PATCH` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, and [renaming](#rename-a-conversation) a `PATCH`. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -45,8 +45,9 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md` |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
-| `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out) |
+| `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
+| `/api/v1/search?q=…&group=message&limit=20&offset=0` | [Search](#search) every conversation tlon started |
 
 ### Agent status
 
@@ -89,18 +90,22 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
 
 ```json
 [{"session_id": "e7bedbcc…", "harness": "tau", "title": "what can we post about today?",
-  "kinds": ["chat"], "runs": 1, "started_at": "…", "last_at": "…", "last_status": "ok"}]
+  "title_is_custom": false, "kinds": ["chat"], "runs": 1, "started_at": "…", "last_at": "…",
+  "last_status": "ok"}]
 ```
+
+Every conversation in the run history is listed, however old. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else the first line of the first run's prompt, else (a chat, which has no prompt) of its first message, else the job's name.
 
 `/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
 
 ```json
 {
   "session_id": "e7bedbcc…", "agent": "content-bot", "harness": "tau",
+  "title": "what can we post about today?", "title_is_custom": false,
   "file": "/Users/you/.tau/sessions/…/e7bedbcc….jsonl",
   "runs": ["…run summaries, oldest first…"],
   "live": false,
-  "turn_total": 3, "from_turn": 0, "turns": ["…turns, oldest first…"],
+  "turn_total": 3, "from_turn": 0, "to_turn": 3, "turns": ["…turns, oldest first…"],
   "total": 107, "since": 0, "steps": ["…the same conversation as a flat list…"]
 }
 ```
@@ -164,6 +169,18 @@ A message you send while the agent is working is a steer: it's in the turn's `wo
 
 To follow a live conversation, pass `from_turn` set to the `index` of the last turn you have: finished turns don't change, so only that turn and newer ones come back. Add `steps=0` if you only show turns: `steps` is then empty (`total` still counts them), so each refetch stays small. Both `turns` and `steps` are recomputed from the session file each time; it's parsed once per change.
 
+#### Opening a conversation at a turn
+
+A [search](#search) result says which turn it's in (`turn`, the turn's `index`). To open the conversation there, ask for the turns around it:
+
+```text
+GET /api/v1/threads/e7bedbcc…?around_turn=7&steps=0
+```
+
+That sends turns 5 to 9 (two before and two after, fewer at either end), with `from_turn: 5` and `to_turn: 10` (the turn after the last one sent; `turn_total` says how many there are). Load earlier turns with `?from_turn=0&to_turn=5`, and later ones with `?from_turn=10`. The result's `item_id` is the `id` of the matching message, note or reply in that turn (for a tool call, use `call_id`), so you can scroll to it.
+
+`to_turn` works on its own too: `?from_turn=2&to_turn=4` sends turns 2 and 3.
+
 #### Steps
 
 `steps` is the same conversation as a flat list, for simple views and older clients:
@@ -210,6 +227,136 @@ Where each harness keeps sessions:
 | Claude Code | `~/.claude/projects/<folder>/<session_id>.jsonl` (`$CLAUDE_CONFIG_DIR` if set) |
 
 Only sessions that a tlon run recorded are served. A Tau chat started with `tlon chat` gets its session id when it ends, so it doesn't have a thread while it's open; a chat started from an app has one from the start. If the harness deleted the file, `file` is `null` and `turns` and `steps` are empty.
+
+## Search
+
+`GET /api/v1/search?q=<query>` finds messages in every conversation tlon started (the ones [`/threads`](#threads) lists; other sessions of the same harness are never searched). Type words, `"exact phrases"` and filters:
+
+```text
+GET /api/v1/search?q=make it shorter agent:content-bot from:me after:2026-12-01
+```
+
+| Filter | Keeps |
+| --- | --- |
+| `agent:<name>` | That agent's conversations (or pass `&agent=<name>`) |
+| `from:me`, `from:agent` | Your messages and steers, or the agent's notes, replies and tool calls |
+| `after:YYYY-MM-DD`, `before:YYYY-MM-DD` | Messages from that day on, or before that day (your Mac's time zone) |
+| `in:tools` | Also what tools returned (left out by default; `tool_output_matches` counts them anyway) |
+| `is:failed` | Conversations whose last run failed or was lost |
+| `kind:chat`, `kind:run` | Chats, or headless runs (jobs, one-offs) |
+
+Words match whole words in any case and without accents (`cafe` finds "Café"), in any script, and compatibility forms count as their plain letters (`file` finds "ﬁle", `abc` finds "ＡＢＣ"). Chinese, Japanese and Korean have no spaces between words, so there every character counts as a word and a run of them matches anywhere, in order (`勉強` finds "日本語を勉強しています"). The last word also matches longer words, so results come while you type (`shor` finds "shorter"). Every word must be in the same message. Anything else you type is text: an unknown filter such as `foo:bar`, and characters such as `*`, `(`, `-` or `NEAR`. A filter with a value that can't work (`after:yesterday`, `from:bob`) is a 400.
+
+| Parameter | |
+| --- | --- |
+| `q` | The query |
+| `group` | `message` (default): one result per matching message. `conversation`: one per conversation, with its best matches. |
+| `limit`, `offset` | Page through results: `limit` 1–200 (default 20) |
+| `agent` | Same as `agent:` in the query |
+
+### Message results
+
+```json
+{
+  "query": "shorter agent:content-bot", "filters": {"agent": "content-bot"},
+  "group": "message", "limit": 20, "offset": 0, "engine": "fts5",
+  "total_messages": 23, "total_conversations": 9, "tool_output_matches": 4,
+  "totals_capped": false, "took_ms": 40,
+  "title_matches": [
+    {"session_id": "9a1f…", "agent": "content-bot", "title": "make it shorter: the MiniMax thread",
+     "title_is_custom": true, "kind": "chat", "job": null, "last_at": "…", "last_status": "ok",
+     "title_highlights": [[8, 15]], "score": 21.3}
+  ],
+  "results": [
+    {"session_id": "e7bedbcc…", "agent": "content-bot", "title": "what can we post about today?",
+     "title_is_custom": false, "kind": "chat", "job": null, "last_at": "…", "last_status": "ok",
+     "run_id": "e7bedbcc…", "turn": 1, "piece": "user", "call_id": null, "item_id": "a41c…",
+     "tool_title": null, "at": "2026-12-06T19:44:02+00:00",
+     "snippet": "go with caching, but make it shorter. add this chart at the end",
+     "highlights": [[29, 36]], "score": 9.82}
+  ]
+}
+```
+
+| Field | Means |
+| --- | --- |
+| `total_messages` | Matching messages (with `in:tools`, tool output too) |
+| `total_conversations` | Conversations with a matching message or title |
+| `tool_output_matches` | Matches in what tools returned. Without `in:tools` they aren't in `results`: show "+ 4 matches in tool output" and add `in:tools` to show them. |
+| `totals_capped` | `true` when a total reached 10,000: counting stops there, so the totals are "at least" (show "10,000+"). The results still page through every match. |
+| `title_matches` | Up to 5 conversations whose title matches, best first (none with `from:`) |
+| `engine` | `fts5`, or `like` on a Python whose SQLite has no FTS5 (or one older than 3.25): the same words match, it's slower and ranks more simply (how often the words appear, times the weights below) |
+| `piece` | What matched: `user` (your message), `steer` (a message you sent while the agent worked: it's in the turn's `work`, so open the turn's folded work to show it), `reply` (the agent's final answer), `note` (its text between tool calls), `tool` (a call's title and its command or arguments) or `tool_output` |
+| `kind`, `job` | `chat` or `run`, and the job's name for a job's run |
+| `run_id` | The tlon run the turn belongs to |
+| `turn` | The turn's `index` in the thread's [`turns`](#turns): [open it there](#opening-a-conversation-at-a-turn) |
+| `item_id`, `call_id` | The matching item's `id` in the turn (`user.id`, `reply.id`, or the `work` item's: notes, steers and tools), and a tool's `call_id` |
+| `tool_title` | For `tool` and `tool_output`: the call's title |
+| `snippet` | About 160 characters around the first match, on one line, as plain text; `…` marks cut ends |
+| `highlights` | Where the matches are in `snippet` (`title_highlights`: in `title`), as `[start, end]` pairs in UTF-16 code units, so `snippet.slice(start, end)` in JavaScript is the matched text. Wrap those in `<mark>` yourself; never render the snippet as HTML. |
+| `score` | Higher is better; only for ordering |
+
+### Conversation results
+
+`group=conversation` returns one result per conversation, conversations whose title matches first, then by their best match. `limit` and `offset` count conversations:
+
+```json
+{
+  "query": "shorter", "group": "conversation", "total_messages": 23, "total_conversations": 9,
+  "tool_output_matches": 4, "took_ms": 41, "title_matches": [],
+  "results": [
+    {"session_id": "e7bedbcc…", "agent": "content-bot", "title": "what can we post about today?",
+     "title_is_custom": false, "kind": "chat", "job": null, "last_at": "…", "last_status": "ok",
+     "title_match": false, "title_highlights": [], "matches": 3, "score": 9.82,
+     "hits": [
+       {"run_id": "e7bedbcc…", "turn": 1, "piece": "user", "call_id": null, "item_id": "a41c…",
+        "tool_title": null, "at": "…", "snippet": "go with caching, but make it shorter. …",
+        "highlights": [[29, 36]], "score": 9.82}
+     ]}
+  ]
+}
+```
+
+`matches` counts the conversation's matching messages; `hits` are its best 3, in the order they were said. A conversation that matches only by title has `title_match: true` and no `hits`. A query with filters and no words lists the newest matching messages.
+
+### Ranking
+
+Results are ranked by bm25 (how often the words appear, how rare they are, how short the message is) times a weight for what matched, plus a little for recent messages:
+
+| Matched | Weight |
+| --- | --- |
+| Conversation title | 10 |
+| Your message or steer | 4 |
+| The agent's reply or note | 2 |
+| A tool call (title, command) | 1 |
+| Tool output | 0.5 |
+
+A message from today counts up to 20% more; that boost halves after a week and keeps fading. In `conversation` mode a title match always ranks above conversations that only match in messages.
+
+### The index
+
+Search reads an SQLite index, `~/.tlon/.cache/search.db`, that tlon builds itself. A search first checks every conversation in the run history: one whose session file (path, modified time, size) or runs changed since is read again, one whose file is gone loses its messages, and one no longer in the history is dropped. So the index stays current without a background job. While you type, a server checks at most once every 1.5 seconds and searches the index as it is in between, so a message sent a moment ago may take a second to show up. Renaming a conversation makes the next search check again. A conversation whose session file is missing (the harness deleted it) is looked for again only when its runs change, or after 6 hours.
+
+Ranking and paging happen in SQLite, so a page costs about the same however many messages match; the totals stop counting at 10,000 (`totals_capped`).
+
+Deleting the file is safe: the next search rebuilds it (a few seconds for a big history). A new tlon version rebuilds it too, in case it reads conversations differently. An older tlon still running beside a newer one (a `tlon serve` started before you upgraded) leaves the newer index alone: it searches it without updating it, so the two never take turns rebuilding it. Restart it to bring it up to date. A file that isn't a database, or is corrupt, is deleted and built again; one that's busy (another process is writing) is waited for, and after 30 seconds the search fails with a 500 rather than deleting it.
+
+Indexed: your messages (and the names of files you attached), the agent's notes and replies (not its thinking), each tool call's title and its command or arguments, and what tools returned, cut to the first 1,000 and last 3,000 characters per call. What read and write tools returned (file contents) and images aren't indexed.
+
+## Rename a conversation
+
+`PATCH /api/v1/threads/<session_id>` with a new title:
+
+```json
+{"title": "MiniMax thread, short version"}
+```
+
+```json
+{"session_id": "e7bedbcc…", "agent": "content-bot", "title": "MiniMax thread, short version",
+ "title_is_custom": true}
+```
+
+The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false`). The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. 404 if no tlon run recorded that session.
 
 ## Chat
 

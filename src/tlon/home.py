@@ -8,9 +8,10 @@ from pathlib import Path
 from tlon import paths
 
 GITIGNORE = """\
-# Written by tlon: machine-local run history and logs.
+# Written by tlon: machine-local run history, titles and logs.
 runs.jsonl
 paused.json
+titles.json
 logs/
 .cache/
 .DS_Store
