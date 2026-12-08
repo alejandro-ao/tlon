@@ -252,7 +252,7 @@ A chat:
 | `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at` |
 | `tool_output` | A call's streamed output: `call_id`, `output`. Tau sends it only once the call has finished (just before `tool_end`), and its built-in tools send none, so show a running call's elapsed time rather than wait for output. |
 | `tool_end` | A tool call finished: `call` with everything from its start plus `status`, `output`, `exit_code`, `duration_s` and `ended_at` |
-| `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up` |
+| `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up`. Each is the message as the agent gets it: one sent with [attachments](#attachments) still ends with tlon's `Attached files:` block of `- attachments/…` lines, which saved messages have split out into `attachments` |
 | `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
 | `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
 | `closed` | The harness process ended; the chat is over |
