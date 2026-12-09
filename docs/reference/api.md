@@ -29,7 +29,7 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, or a file path outside the agent's folder), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409.
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409.
 
 ## Routes
 
@@ -48,6 +48,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
+| `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
@@ -562,6 +563,43 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 - A file that can't be read (no permission) gets 500, `couldn't read '<path>'`; error messages never show the folder's real path.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+### Images from your home folder
+
+`GET /api/v1/agents/<name>/image?path=<path>` returns an image from anywhere in your home folder, for markdown that shows one outside the agent's folder, such as `![Top posts](/Users/you/Downloads/top-posts.png)`. Images in the agent's folder keep using [`/raw`](#fetching-files). `path` is absolute, or starts with `~/` (your home folder); encode it once in the query. Use `?token=` in an `<img src>`, where headers can't be set.
+
+```
+GET /api/v1/agents/demo/image?path=~%2FDownloads%2Ftop-posts.png
+
+200 OK
+Content-Type: image/png
+Content-Length: 48213
+Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+```
+
+- Only images: PNG, JPEG, GIF, WebP, BMP, AVIF and SVG, recognised by their first bytes, never by name (a PNG named `chart.txt` is served as `image/png`; text named `x.png` isn't served). An SVG may start with a byte order mark, whitespace, an XML declaration, comments and an SVG doctype (as matplotlib writes) before `<svg`, all within its first 8 KB; a doctype that defines entities isn't accepted. TIFF and HEIC aren't served: browsers can't show them.
+- Only from inside your home folder (the real path of `HOME` where `tlon serve` runs), once symbolic links are resolved: a link that leads out is refused even if it points to nothing. `/tmp` and other places outside home aren't served.
+- Never from a `.git` folder, `~/.ssh`, `~/.gnupg` or `~/Library/Keychains`, in any letter case, whether the path names them or a link leads there.
+- At most 20 MB (20,971,520 bytes).
+- The file is opened once, without waiting (a FIFO can't hold the request), and without following a link in its last part. Where it really is, that it's a regular file, its size and its type are all checked on that open file, and that file is what's sent, so a file or folder swapped for a link meanwhile can't be read.
+- The agent must exist, but doesn't limit where the image may be.
+- Every response has `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`, so an SVG opened on its own can't run script or load anything.
+
+Errors are `{"error": "…", "reason": "…"}`, and never show an absolute path:
+
+| Status | `reason` | When |
+| --- | --- | --- |
+| 400 | `bad_path` | No path, a relative one, `~user/…`, or a NUL byte |
+| 403 | `outside_home` | Not in your home folder, by its text or where its links lead |
+| 403 | `private` | In a `.git` folder, `~/.ssh`, `~/.gnupg` or `~/Library/Keychains` |
+| 403 | `not_image` | Not one of the image types above |
+| 404 | `missing` | No such file, a folder, a FIFO or other special file, or a link loop |
+| 404 | `unknown_agent` | No agent by that name |
+| 413 | `too_large` | Over 20 MB |
+| 500 | `unreadable` | The file can't be read (no permission) |
+| 500 | `failed` | A bug in tlon |
 
 ### Listing folders
 
