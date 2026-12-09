@@ -187,7 +187,7 @@ When the harness compacts the conversation (Tau and pi save it in the session: [
   ```
 
   The summary is under `compaction`, since a turn's `summary` is its folded line. `tokens_before` (the context before compacting) is `null` when the harness didn't save it.
-- In the middle of a turn (Tau compacting an overflowing context before it retries), it's an item of the turn's `work`: `{"type": "compaction", "summary": "…", "tokens_before": 9000, "at": "…", "id": "…"}`.
+- In the middle of a turn, it's an item of the turn's `work`: `{"type": "compaction", "summary": "…", "tokens_before": 9000, "at": "…", "id": "…"}`. That's where Tau's own compaction goes: a model call fails because the context overflowed, Tau compacts, and retries, so the turn goes on (the failed call doesn't fail it). A compaction right after a turn that failed is in that turn too.
 
 The flat `steps` list leaves compactions out.
 
@@ -393,7 +393,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
 | `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
-| `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing |
+| `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing: `{}`. During a [`/compact`](#compact) it stops that: `{"stopped": "compact"}` |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
 | `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
@@ -407,12 +407,15 @@ A chat:
 ```json
 {"chat_id": "0a2766c4-…", "agent": "content-bot", "harness": "tau",
  "session_id": "dda63b6c…", "model": {"provider": "hf", "id": "Qwen/Qwen3-Coder",
- "name": "Qwen3 Coder"}, "thinking": "medium", "busy": false, "closed": false, "last_seq": 7,
+ "name": "Qwen3 Coder"}, "thinking": "medium", "busy": false, "running": null,
+ "closed": false, "last_seq": 7,
  "commands": ["session", "compact", "thinking", "export", "reload"],
  "context_changed": ["AGENTS.md"]}
 ```
 
-`model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none). `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again.
+`model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none), and `running` the one running now (`"compact"`, `"export"`, `"thinking"`, `"reload"`), else `null`. `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again; `null` if tlon couldn't tell (it couldn't read them when the process started).
+
+Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 
@@ -445,14 +448,19 @@ Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the 
 
 | Status | When |
 | --- | --- |
-| 404 | No such chat, or it has ended (like messages: open the conversation again with `POST /agents/<name>/chats` `{"session_id"}`, then retry) |
+| 404 | No such chat. One that has ended (its process stopped) has `reason: "ended"`, for messages too: open the conversation again with `POST /agents/<name>/chats` `{"session_id"}`, then retry. |
 | 400 `reason: "unknown_command"` | Not one of the chat's `commands` |
 | 400 `reason: "bad_args"` | A field it doesn't take, one that isn't a string, or a thinking level the model doesn't have |
-| 409 `reason: "busy"` | A command that needs the agent idle (`compact`, `thinking` with a `level`, `export`, `reload`) while it's replying, or while another of them runs. Queue it in the app and run it when the reply ends (the `busy: false` event). |
+| 409 `reason: "busy"` | A command that needs the agent idle (`compact`, `thinking` with a `level`, `export`, `reload`) while it's replying, or while another of them runs (`command` names it: `{"error": "…", "reason": "busy", "command": "compact"}`). Queue it in the app and run it when the reply ends (the `busy: false` event). Right after a reply ends, tlon gives Tau about a second to settle before saying busy. |
+| 409 `reason: "aborted"` | `compact` that Stop ended |
 | 409 `reason: "no_downloads"` | `export` with no `~/Downloads` folder |
-| 502 | The harness refused or failed: its own text, as is (`"Nothing to compact (no messages yet)"`) |
+| 409 `reason: "no_access"` | `export` when tlon can't write to Downloads: `{"error": "tlon can't write to your Downloads folder", "reason": "no_access"}` |
+| 409 `reason: "taken"` | `export` when the name and 998 numbered ones are all taken |
+| 502 | The harness refused or failed: its own text (`"Nothing to compact (no messages yet)"`). A process that stopped gives the last line of what it printed, never a traceback. |
 
-While `compact`, `export`, `thinking` or `reload` runs, the chat's other requests (messages, `session`, …) wait for it, up to 30 seconds; then they get the 409 `busy` too.
+Errors never carry absolute paths: paths in your home folder read `~/…`.
+
+While `export`, `thinking` or `reload` runs, the chat's other requests (messages, `session`, abort, …) wait for it, up to 30 seconds; then they get the 409 `busy` too. While `compact` runs they get the 409 at once, with `command: "compact"` (Tau answers nothing while it compacts), except abort, which stops it.
 
 #### session
 
@@ -480,9 +488,11 @@ Any time, also while the agent replies. Tau's `get_session_stats` and `get_state
 
 `tokens_after` is Tau's estimate of the context after compacting.
 
+To stop it, abort the chat (`POST /chats/<chat_id>/abort`): Tau can't stop a compaction, so tlon ends its process and starts it again on the same session, like [reload](#reload) (same chat, events and model). Tau saves the compaction only when it's done, so nothing is half saved. The abort returns `{"stopped": "compact"}` once the process is back; the compact request gets a 409 with `reason: "aborted"`. If the process doesn't start again, the chat ends (a `closed` event).
+
 #### thinking
 
-`{}` lists the levels of the chat's model: `{"current": "medium", "levels": ["off", "low", "medium", "high"]}` (`levels` is empty for a model without thinking). `{"level": "high"}` switches it: `{"current": "high"}`; its next model call uses it. Like a [model switch](#chat), only this conversation changes: Tau also saves the level as the model's default, so tlon puts Tau's `providers.json` back, and remembers the choice (`thinking_choice` in the run's record). Opening the conversation again, or reloading it, sets it again right after the process starts, if the harness didn't keep it and the model still has that level (switching to a model without it lets the harness pick one).
+`{}` lists the levels of the chat's model: `{"current": "medium", "levels": ["off", "low", "medium", "high"]}` (`levels` is empty for a model without thinking). `{"level": "high"}` switches it: `{"current": "high"}`; its next model call uses it. Like a [model switch](#chat), only this conversation changes: Tau also saves the level as the model's default, so tlon puts Tau's `providers.json` back. Tau keeps the level in the session, so opening the conversation again, or reloading it, starts with it (or with whatever it was last set to in that session, in Tau's own UI say). Switching to a model without that level lets Tau pick one.
 
 #### export
 
@@ -492,7 +502,7 @@ Any time, also while the agent replies. Tau's `get_session_stats` and `get_state
 {"path": "/Users/you/Downloads/what can we post about today.html"}
 ```
 
-tlon picks the path, never the app: `~/Downloads/<title>.html`, from the conversation's title (else its session id), with `/`, `:`, other characters Finder or Windows refuse and control characters made spaces, no leading dots, cut to 120 bytes. It never overwrites a file: a name that's taken gets ` 2`, ` 3`, … It creates nothing outside Downloads, and not Downloads itself (409 `no_downloads`).
+tlon picks the path, never the app: `~/Downloads/<title>.html`, from the conversation's title (else its session id), with `/`, `:`, other characters Finder or Windows refuse, and control and invisible characters made spaces (emoji joined into one, like 👨‍👩‍👧, stay whole), no leading dots, cut to 120 bytes between characters. It never overwrites a file: a name that's taken gets ` 2`, ` 3`, … It creates nothing outside Downloads, and not Downloads itself (409 `no_downloads`); a link left where the file would go is skipped like a taken name. tlon creates the file and Tau writes into it: if Tau fails, the empty file is removed; if it says it wrote somewhere else, that's a 502. If Tau takes over a minute, the file stays (Tau may still write it) and the error says so: `"tau is still exporting; ~/Downloads/<name>.html may still finish"`.
 
 #### reload
 
@@ -505,7 +515,7 @@ tlon picks the path, never the app: `~/Downloads/<title>.html`, from the convers
  "seconds": 0.9}
 ```
 
-`context_files` are what the agent reads at each start, as `GET /agents/<name>` lists them: its context files, then each skill (a folder with a `SKILL.md`; every file in it counts) with `skill` set to its name. Paths are relative to the agent's folder when inside it. `changed` means its content differs from when the process last started (new ones count as changed); one that's gone since has `removed: true`. If the new process doesn't start, the chat ends (a `closed` event) and the reload is a 502 with the harness's error.
+`context_files` are what the agent reads at each start, as `GET /agents/<name>` lists them: its context files, then each skill (a folder with a `SKILL.md`) with `skill` set to its name. What counts is what the harness reads into its context when it starts: the context files and each skill's `SKILL.md`, not the rest of a skill's folder (scripts, `.git`, caches). Links are followed, as the harness follows them (shared context files and skills are links out of the folder); only regular files are read, and a file over 1 MB counts by its size and time. Paths are relative to the agent's folder when inside it (else just the file's name). `changed` means its content differs from when the process last started (new ones count as changed); `null` when tlon can't tell (a file it can't read); one that's gone since has `removed: true`. If the new process doesn't start, the chat ends (a `closed` event) and the reload is a 502 with the harness's error.
 
 ## Attachments
 
