@@ -37,6 +37,7 @@ from tlon import (
     exports,
     folders,
     harnesses,
+    images,
     jobs,
     paths,
     registry,
@@ -203,6 +204,16 @@ def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
         raise NotFound(str(exc)) from None
     except OSError:  # its message may name the real path: say only what was asked
         raise HTTPError(500, f"couldn't read {path!r}") from None
+
+
+def image_file(name: str, path: str) -> tuple[BinaryIO, str, str, int]:
+    """An image from anywhere in the user's home folder, opened, for `/image`: its stream, file
+    name, type and size. The agent must exist, but doesn't limit where the image is."""
+    _known(name)
+    try:
+        return images.open_image(path)
+    except OSError:  # its message may name the real path: say nothing of where
+        raise HTTPError(500, "couldn't read that file", reason="unreadable") from None
 
 
 def agent_dir(name: str, path: str, offset: int = 0) -> dict:
@@ -952,6 +963,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._events(parts[1], query)
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
             return self._raw(parts[1], query.get("path", [""])[0])
+        if len(parts) == 3 and parts[0] == "agents" and parts[2] == "image":
+            return self._image(parts[1], query.get("path", [""])[0])
         self._answer(200, lambda: route(parts, query, self.chats, self.max_upload))
 
     def _body(self) -> dict:
@@ -1040,6 +1053,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             if kind.startswith("text/html") or "xml" in kind or "javascript" in kind:
                 self.send_header("Content-Security-Policy", "sandbox")  # never runs as a page
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                if attachments.copy(stream, self.wfile, size) < size:
+                    self.close_connection = True  # it shrank: end the response by closing
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _image(self, agent: str, path: str) -> None:
+        """An image from the user's home folder, for markdown that shows one from outside the
+        agent's folder. Every error has a `reason` and never an absolute path."""
+        try:
+            stream, name, kind, size = image_file(agent, path)
+        except NotFound as exc:
+            return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
+        except images.Refused as exc:
+            return self._send(exc.code, {"error": str(exc), "reason": exc.reason})
+        except HTTPError as exc:
+            return self._send(exc.code, {"error": str(exc), **exc.extra})
+        except Exception as exc:  # a bug: answer it rather than drop the connection
+            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}",
+                                    "reason": "failed"})
+        with stream:
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # An SVG shown on its own can't run script or load anything.
+            self.send_header("Content-Security-Policy",
+                             "sandbox; default-src 'none'; style-src 'unsafe-inline'")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             try:
