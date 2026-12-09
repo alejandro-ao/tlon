@@ -208,9 +208,9 @@ def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
         raise HTTPError(500, f"couldn't read {path!r}") from None
 
 
-def image_file(name: str, path: str) -> tuple[BinaryIO, str, str, int]:
-    """An image from anywhere in the user's home folder, opened, for `/image`: its stream, file
-    name, type and size. The agent must exist, but doesn't limit where the image is."""
+def image_file(name: str, path: str) -> tuple[BinaryIO, str, int]:
+    """An image from anywhere in the user's home folder, opened, for `/image`: its stream,
+    type and size. The agent must exist, but doesn't limit where the image is."""
     _known(name)
     try:
         return images.open_image(path)
@@ -900,10 +900,11 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
-    def _token_ok(self, query: dict) -> bool:
+    def _token_ok(self, query: dict | None) -> bool:
+        """The token in the Authorization header, or in `?token=` unless `query` is None."""
         header = self.headers.get("Authorization", "")
         given = header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
-        given = given or query.get("token", [""])[0]
+        given = given or (query or {}).get("token", [""])[0]
         return bool(given) and hmac.compare_digest(given, self.token)
 
     def do_OPTIONS(self):  # CORS preflight: no token needed to ask what's allowed
@@ -966,6 +967,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
             return self._raw(parts[1], query.get("path", [""])[0])
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "image":
+            if not self._token_ok(None):  # a token in a URL can leak (history, logs, the DOM)
+                return self._send(401, {"error": "send the token in the Authorization header"})
             return self._image(parts[1], query.get("path", [""])[0])
         self._answer(200, lambda: route(parts, query, self.chats, self.max_upload))
 
@@ -1067,7 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
         """An image from the user's home folder, for markdown that shows one from outside the
         agent's folder. Every error has a `reason` and never an absolute path."""
         try:
-            stream, name, kind, size = image_file(agent, path)
+            stream, kind, size = image_file(agent, path)
         except NotFound as exc:
             return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
         except images.Refused as exc:
@@ -1080,8 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
         with stream:
             self.send_response(200)
             self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(name)}")
+            self.send_header("Content-Length", str(size))  # no file name: it may be a link's
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             # An SVG shown on its own can't run script or load anything.

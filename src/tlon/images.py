@@ -2,15 +2,18 @@
 with `![…](/Users/you/Downloads/chart.png)`, `file:///…` or `~/…`.
 
 Only images are served, recognised by their first bytes, never by name; only from inside the
-real home folder, and never from `.git`, `~/.ssh`, `~/.gnupg` or `~/Library/Keychains`. The
-file is opened once; everything after that (where it really is, what it is, its size, its
-type) is checked on that open file, which is also what's sent, so a file swapped for a link
-in between can't be read.
+real home folder, and never from `.git`, `~/.ssh`, `~/.gnupg`, `~/Library` or a Photos library.
+The file is opened once; everything after that (where it really is, what it is, its links, its
+size, its type) is checked on that open file, which is also what's sent, so a file swapped for
+a link in between can't be read.
 """
 
 import os
+import pwd
 import re
 import stat
+import unicodedata
+import zlib
 from pathlib import Path
 from typing import BinaryIO
 
@@ -18,10 +21,13 @@ from tlon.attachments import MISSING, OPEN_FLAGS, real_path
 
 LIMIT = 20 * 1024 * 1024  # bytes
 SNIFF = 8192  # bytes read to recognise the type; an SVG must start within them
-PRIVATE = [(".ssh",), (".gnupg",), ("library", "keychains")]  # under home, any letter case
+PRIVATE = [".ssh", ".gnupg", "library"]  # folders right under home, any letter case
 # Sizes of a BMP's DIB header: what tells a bitmap from text that starts with "BM".
 BMP_HEADERS = {12, 16, 40, 52, 56, 64, 108, 124}
 SPACE = b" \t\r\n"
+# A cloud file (iCloud Drive, File Provider) whose bytes aren't on this Mac: reading it would
+# download it.
+DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
 
 
 class Refused(Exception):
@@ -50,35 +56,57 @@ def missing() -> Refused:
     return Refused(404, "missing", "no file at that path")
 
 
-def user_home() -> Path:
-    """The user's home folder, from `HOME`."""
-    return Path(os.path.expanduser("~"))
+def not_downloaded() -> Refused:
+    return Refused(403, "not_downloaded", "that file is in the cloud and isn't downloaded")
 
 
-def requested(path: str, home: Path) -> Path:
+def user_home() -> str:
+    """The user's home folder, from the user database (not `HOME`, which a caller may set)."""
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def requested(path: str, home: str) -> Path:
     """The path asked for, absolute and normalised: `~/…` is in `home`, `~user` isn't
     allowed, nor is a relative path or a NUL byte."""
     if not path or "\x00" in path:
         raise bad_path()
     if path == "~" or path.startswith("~/"):
-        path = str(home) + path[1:]
+        path = home + path[1:]
     elif not path.startswith("/"):  # relative, or ~user
         raise bad_path()
-    if any(part.casefold() == ".git" for part in Path(path).parts):  # before `..` is collapsed
+    if any(key(part) == ".git" for part in Path(path).parts):  # before `..` is collapsed
         raise private()
     return Path(os.path.normpath(path))
 
 
-def under(path: Path, homes: set[Path]) -> tuple[str, ...]:
+def key(part: str) -> str:
+    """A path part as macOS compares names: ignoring case and Unicode normalisation."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold())
+
+
+def _below(path: Path, home: Path, exact: bool) -> tuple[str, ...] | None:
+    """`path`'s parts below `home`, or None if it isn't in it."""
+    parts, top = path.parts, home.parts
+    head = parts[:len(top)]
+    same = head == top if exact else [key(p) for p in head] == [key(p) for p in top]
+    return parts[len(top):] if len(parts) >= len(top) and same else None
+
+
+def under(path: Path, homes: list[Path], exact: bool = False) -> tuple[str, ...]:
     """`path`'s parts below the home folder (given as any of its spellings), checked: Refused
-    if it's outside it or in a private folder."""
-    home = next((h for h in homes if path.is_relative_to(h)), None)
-    if home is None:
+    if it's outside it or in a private folder. Home is matched ignoring case and Unicode
+    normalisation, unless `exact` (for real paths, spelled as they are on disk)."""
+    for home in homes:
+        rest = _below(path, home, exact)
+        if rest is not None:
+            break
+    else:
         raise outside()
-    parts = tuple(p.casefold() for p in path.relative_to(home).parts)
-    if ".git" in parts or any(parts[:len(p)] == p for p in PRIVATE):
+    keys = [key(p) for p in rest]
+    if (".git" in keys or keys[:1] and keys[0] in PRIVATE
+            or any(k.endswith(".photoslibrary") for k in keys)):
         raise private()
-    return parts
+    return rest
 
 
 def resolve(path: Path) -> Path:
@@ -88,9 +116,13 @@ def resolve(path: Path) -> Path:
 
 def kind(head: bytes) -> str | None:
     """The image type of a file that starts with `head`, by its magic bytes; None if it isn't
-    one served (TIFF and HEIC aren't: browsers can't show them)."""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
+    one served (TIFF and HEIC aren't: browsers can't show them). Only the start is checked:
+    a valid header followed by anything else still passes (served as that image type, which
+    nosniff and the CSP keep from being run or read as anything else)."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):  # and a whole IHDR chunk, with its checksum
+        ihdr = head[8:16] == b"\0\0\0\x0dIHDR"
+        return "image/png" if ihdr and zlib.crc32(head[12:29]) == int.from_bytes(
+            head[29:33], "big") else None
     if head.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if head[:6] in (b"GIF87a", b"GIF89a"):
@@ -129,9 +161,7 @@ def _svg(head: bytes) -> bool:
         elif rest.startswith(b"<!--"):
             end, skip = text.find(b"-->", i + 4), 3
         elif re.match(rb"<!DOCTYPE\s+svg[\s>]", rest):
-            end, skip = text.find(b">", i), 1
-            if b"[" in text[i:end]:
-                return False
+            end, skip = _doctype_end(text, i), 1
         else:
             return re.match(rb"<svg[\s/>]", rest) is not None
         if end < 0:
@@ -139,21 +169,45 @@ def _svg(head: bytes) -> bool:
         i = end + skip
 
 
-def open_image(path: str) -> tuple[BinaryIO, str, str, int]:
-    """An image under the home folder, opened: its stream, file name, type and size. Refused if
-    it isn't served; OSError if it can't be read."""
+def _doctype_end(text: bytes, i: int) -> int:
+    """Where the doctype at `i` ends (its `>` outside quotes); -1 if it doesn't within `text`
+    or defines its own entities (a `[`)."""
+    quote = None
+    for j in range(i, len(text)):
+        c = text[j]
+        if quote is not None:
+            quote = None if c == quote else quote
+        elif c in b"\"'":
+            quote = c
+        elif c == ord("["):
+            return -1
+        elif c == ord(">"):
+            return j
+    return -1
+
+
+def open_image(path: str) -> tuple[BinaryIO, str, int]:
+    """An image under the home folder, opened: its stream, type and size. Refused if it isn't
+    served; OSError if it can't be read."""
     home = user_home()
+    if not os.path.isabs(home):
+        raise Refused(403, "outside_home", "tlon can't tell where your home folder is")
     asked = requested(path, home)
     home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         real_home = real_path(home_fd)
     finally:
         os.close(home_fd)
-    homes = {Path(os.path.normpath(home)), Path(os.path.realpath(home)), real_home}
+    homes = [Path(os.path.normpath(home)), Path(os.path.realpath(home)), real_home]
+    if Path("/") in homes:  # everything would be "in" it
+        raise Refused(403, "outside_home", "tlon can't tell where your home folder is")
     under(asked, homes)  # by its text, before the disk is touched
     resolved = resolve(asked)
     under(resolved, homes)  # where its links lead, so a link out is refused even if dangling
     try:
+        # A cloud file is refused before it's opened, which may already download it.
+        if getattr(os.lstat(resolved), "st_flags", 0) & DATALESS:
+            raise not_downloaded()
         # The last part isn't a link once resolved: if it's one now, it was swapped in.
         fd = os.open(resolved, OPEN_FLAGS | os.O_NOFOLLOW)
     except OSError as exc:
@@ -161,17 +215,21 @@ def open_image(path: str) -> tuple[BinaryIO, str, str, int]:
             raise missing() from None
         raise
     try:
-        under(real_path(fd), {real_home})  # what was opened, wherever its folders lead now
+        under(real_path(fd), [real_home], exact=True)  # what was opened, wherever it leads now
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):  # a folder, a FIFO, a device: opened without waiting
             raise missing()
+        if info.st_nlink != 1:  # its path is only the name it was opened by: it may be private
+            raise Refused(403, "linked", "that file has other hard links")
+        if getattr(info, "st_flags", 0) & DATALESS:
+            raise not_downloaded()
+        if info.st_size > LIMIT:
+            raise Refused(413, "too_large", f"the image is over the {LIMIT // 2**20} MB limit")
         mime = kind(os.pread(fd, SNIFF, 0))
         if mime is None:
             raise Refused(403, "not_image",
                           "that file isn't a PNG, JPEG, GIF, WebP, BMP, AVIF or SVG image")
-        if info.st_size > LIMIT:
-            raise Refused(413, "too_large", f"the image is over the {LIMIT // 2**20} MB limit")
-        return os.fdopen(fd, "rb"), resolved.name, mime, info.st_size
+        return os.fdopen(fd, "rb"), mime, info.st_size
     except BaseException:
         os.close(fd)
         raise
