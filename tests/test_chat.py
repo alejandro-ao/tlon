@@ -23,6 +23,7 @@ session = args[args.index("--session") + 1] if "--session" in args else "fake-se
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
 import os, time
 open(sys.argv[0] + ".pids", "a").write(f"{os.getpid()}\n")
+time.sleep(float(os.environ.get("FAKE_TAU_START_DELAY") or 0))  # a slow start
 def out(obj): print(json.dumps(obj), flush=True)
 def reply(cmd, data=None, ok=True, error=None):
     out({"type": "response", "id": cmd.get("id"), "command": cmd["type"], "success": ok,
@@ -37,8 +38,14 @@ model = models[0]
 if "--model" in args:  # agent.toml's model, or the one picked in the conversation
     model = next((m for m in models if m["id"] == args[args.index("--model") + 1]), model)
 levels = {"gpt-test": ["off", "low", "medium", "high"], "qwen-test": []}
-thinking = "medium"  # each start, like a Tau that doesn't keep the session's level
+# Like Tau, the session keeps its thinking level: a resumed one starts with it.
+saved = sys.argv[0] + ".thinking"
+levels_by_session = json.loads(open(saved).read()) if os.path.exists(saved) else {}
+thinking = levels_by_session.get(session, "medium") if "--session" in args else "medium"
+if thinking not in levels[model["id"]]:
+    thinking = (levels[model["id"]] or ["off"])[-1]
 said = 0
+lag = 0  # until when Tau still says it's streaming after a reply ends ("lag")
 def save_settings(**fields):
     # Like Tau, a switch also saves the choice as the default for every session.
     home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
@@ -48,7 +55,8 @@ for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy, "model": model,
+        reply(cmd, {"sessionId": session, "isStreaming": busy or time.time() < lag,
+                    "model": model,
                     "thinkingLevel": thinking if levels[model["id"]] else "off"})
     elif kind == "get_session_stats":
         reply(cmd, {"sessionFile": f"/sessions/{session}.jsonl", "sessionId": session,
@@ -65,12 +73,16 @@ for line in sys.stdin:
             reply(cmd, ok=False, error=f"Thinking mode {cmd['level']} is not available")
             continue
         thinking = cmd["level"]
+        levels_by_session[session] = thinking
+        open(saved, "w").write(json.dumps(levels_by_session))
         save_settings(thinking={model["id"]: thinking})
         reply(cmd)
     elif kind == "compact":
         note = cmd.get("customInstructions")
         if note == "slow":
             time.sleep(1)
+        if note == "hang":
+            time.sleep(60)
         if said == 0:
             reply(cmd, ok=False, error="Nothing to compact (no messages yet)")
             continue
@@ -79,6 +91,10 @@ for line in sys.stdin:
                     "estimatedTokensAfter": 14000, "details": {}})
     elif kind == "export_html":
         dest = cmd["outputPath"]
+        if "slow" in dest:
+            time.sleep(1)
+        if "elsewhere" in dest:
+            dest = dest.replace("elsewhere", "other")
         open(dest, "w").write(f"<html>{session}</html>")
         reply(cmd, {"path": dest})
     elif kind == "get_available_models":
@@ -91,7 +107,8 @@ for line in sys.stdin:
             continue
         model = found[0]
         if thinking not in levels[model["id"]]:
-            thinking = (levels[model["id"]] or ["off"])[-1]
+            thinking = levels_by_session[session] = (levels[model["id"]] or ["off"])[-1]
+            open(saved, "w").write(json.dumps(levels_by_session))
         save_settings(default_provider=model["provider"], default_model=model["id"])
         reply(cmd, model)
     elif kind == "prompt":
@@ -130,6 +147,8 @@ for line in sys.stdin:
             out({"type": "agent_settled"})
             busy = False
             continue
+        if cmd["message"] == "lag":
+            lag = time.time() + 0.4
         out({"type": "message_update", "message": assistant("Hel")})
         out({"type": "message_end", "message": assistant("Hello!")})
         out({"type": "agent_settled"})
@@ -161,6 +180,8 @@ def fake_rpc_tau(bin_dir: Path, monkeypatch) -> Path:
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    for var in ("TAU_HOME", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(var, raising=False)  # the harnesses' folders, under that HOME
     chats = Chats()
     srv = server.make_server(0, TOKEN, chats)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

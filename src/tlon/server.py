@@ -46,7 +46,7 @@ from tlon import (
     threads,
     titles,
 )
-from tlon.chat import IDLE_LIMIT, BadArgs, Busy, Chat, Chats
+from tlon.chat import IDLE_LIMIT, Aborted, BadArgs, Busy, Chat, Chats
 from tlon.manifest import Agent
 
 API = "v1"
@@ -694,8 +694,7 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
                 text = threads.attach(text, _message_files(chat.agent.path, files))
             return {"sent": chat.say(text)}
         case ["chats", chat_id, "abort"]:
-            _chat(chats, chat_id).abort()
-            return {}
+            return _chat(chats, chat_id).abort()
         case ["chats", chat_id, "model"]:
             chat = _model_chat(chats, chat_id)
             return chat.set_model(_text(body, "provider"), _text(body, "model"))
@@ -745,11 +744,19 @@ def run_command(chat: Chat, name: str, body: dict) -> dict:
                     return chat.set_thinking(args["level"])
                 return chat.thinking_levels()
             case "export":
-                return chat.export(_export_name(chat))
+                try:
+                    return chat.export(_export_name(chat))
+                except PermissionError:
+                    raise Conflict("tlon can't write to your Downloads folder",
+                                   reason="no_access") from None
+                except exports.Taken as exc:
+                    raise Conflict(str(exc), reason="taken") from None
             case "reload":
                 return chat.reload()
     except BadArgs as exc:
         raise HTTPError(400, str(exc), reason="bad_args") from None
+    except Aborted as exc:
+        raise Conflict(str(exc), reason="aborted") from None
     except exports.NoDownloads as exc:
         raise Conflict(str(exc), reason="no_downloads") from None
     raise NotFound("not found")
@@ -797,7 +804,8 @@ def _chat(chats: Chats, chat_id: str) -> Chat:
     except LookupError as exc:
         raise NotFound(str(exc)) from None
     if chat.closed:
-        raise NotFound(f"chat {chat_id!r} has ended; open the conversation again")
+        raise HTTPError(404, f"chat {chat_id!r} has ended; open the conversation again",
+                        reason="ended")
     return chat
 
 
@@ -924,11 +932,14 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             self._send(exc.code, {"error": str(exc), **exc.extra})
         except Busy as exc:  # a command that needs the agent idle, or one holding the chat
-            self._send(409, {"error": str(exc), "reason": "busy"})
+            self._send(409, {"error": str(exc), "reason": "busy",
+                             **({"command": exc.command} if exc.command else {})})
         except AgentError as exc:  # the harness failed to start or answer
             self._send(502, {"error": str(exc)})
-        except OSError as exc:
-            self._send(500, {"error": str(exc)})
+        except OSError as exc:  # without the folders it's in
+            name = Path(str(exc.filename)).name if exc.filename else ""
+            self._send(500, {"error": (exc.strerror or type(exc).__name__)
+                             + (f": {name}" if name else "")})
         except Exception as exc:  # a bug: answer it rather than drop the connection
             self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
 
