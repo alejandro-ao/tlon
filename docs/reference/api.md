@@ -48,6 +48,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
+| `/api/v1/agents/<name>/dir?path=drafts` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
@@ -458,6 +459,27 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 - Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing file or a folder gets 404.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+### Listing folders
+
+`GET /api/v1/agents/<name>/dir?path=<folder>` lists a folder of the agent's folder: for browsing the files it wrote, and for resolving relative links in a previewed file. `path` is relative to the agent's folder (`""`, or no `path`, for the folder itself), or absolute inside it.
+
+```json
+{"path": "drafts/2026-12-07-harness-optimization",
+ "entries": [
+   {"name": "images", "path": "drafts/2026-12-07-harness-optimization/images", "kind": "dir",
+    "bytes": null, "modified": "2026-12-07T10:02:11+00:00", "type": null},
+   {"name": "README.md", "path": "drafts/2026-12-07-harness-optimization/README.md", "kind": "file",
+    "bytes": 3141, "modified": "2026-12-07T10:04:52+00:00", "type": "text/markdown"}],
+ "truncated": false}
+```
+
+- The same rules as [`/raw`](#fetching-files): a folder that leads out of the agent's folder, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing folder, or a path that isn't a folder, gets 404.
+- `path` is the folder's real path, relative to the agent's folder (`""` for the folder itself): a folder reached through a link inside the agent's folder is answered under the folder it points to. Each entry's `path` is that path and its `name`, ready for `/raw` or `/dir`.
+- Folders come first, then files, each sorted by name ignoring case. Dotfiles such as `.gitignore` are listed and sorted with the rest; `.git` (in any case) never is.
+- `kind` is `file`, `dir` or `link`. A symbolic link is listed only if its target is inside the agent's folder and not in a `.git`; then `bytes`, `modified` and `type` describe the target, and it sorts with the folders when it points to one. Links that lead out, and broken links, are left out.
+- `bytes` is `null` for folders (and links to them). `modified` is in UTC. `type` is the MIME type guessed from the name, `null` if unknown and for folders.
+- At most 1,000 entries, the first in that order; `truncated` is `true` when there were more.
 
 ## Actions
 

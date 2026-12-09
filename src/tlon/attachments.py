@@ -51,7 +51,7 @@ def safe_name(name: str) -> str:
     return (stem.rstrip() or "file") + suffix
 
 
-def _inside(root: Path, path: Path) -> Path:
+def inside(root: Path, path: Path) -> Path:
     """`path` resolved, if it's in `root` and not in a .git folder; else Outside. The .git check
     ignores case: on case-insensitive file systems (macOS's default) `.GIT` is the same folder."""
     real_root, real = root.resolve(), path.resolve()
@@ -64,12 +64,12 @@ def _inside(root: Path, path: Path) -> Path:
 def _folder(root: Path, day: date) -> Path:
     """The day's attachments folder, made on first use. `attachments/` ignores itself in git, so
     uploads don't show as uncommitted files or get pushed with the agent."""
-    base = _inside(root, root / FOLDER)
+    base = inside(root, root / FOLDER)
     base.mkdir(exist_ok=True)  # uploads run at once: several may make it
     _ignore(base)
     folder = base / day.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
-    return _inside(root, folder)
+    return inside(root, folder)
 
 
 def _ignore(base: Path) -> None:
@@ -146,13 +146,21 @@ def describe(root: Path, file: Path) -> dict:
     }
 
 
+def locate(root: Path, path: str) -> Path:
+    """`path` (relative to the agent's folder, or absolute inside it) resolved; "" is the folder
+    itself. Outside if it leads out or into a .git folder, FileNotFoundError for a NUL byte."""
+    if "\x00" in path:
+        raise FileNotFoundError(f"no file {path!r} in the agent's folder")
+    given = Path(path).expanduser()
+    return inside(root, given if given.is_absolute() else root / given)
+
+
 def resolve(root: Path, path: str) -> Path:
     """A file in the agent's folder, from a path relative to it or an absolute one inside it:
     FileNotFoundError if there's no such file, Outside if it isn't in the folder."""
-    if not path or "\x00" in path:
+    if not path:
         raise FileNotFoundError("pass a file's path")
-    given = Path(path).expanduser()
-    real = _inside(root, given if given.is_absolute() else root / given)
+    real = locate(root, path)
     if not real.is_file():
         raise FileNotFoundError(f"no file {path!r} in the agent's folder")
     return real

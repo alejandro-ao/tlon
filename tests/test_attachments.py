@@ -10,7 +10,7 @@ import pytest
 
 from tests.test_chat import TOKEN, fake_rpc_tau
 from tests.test_cli import make_agent
-from tlon import attachments, cli, registry, server
+from tlon import attachments, cli, folders, registry, server
 from tlon.chat import Chats
 
 DAY = date.today().isoformat()
@@ -310,6 +310,58 @@ def test_raw_traversal(tmp_path, api, path, code):
     assert status == code and body != b"secret"
     assert api("GET", "/api/v1/agents/ghost/raw?path=MISSION.md")[0] == 404
 
+
+
+def test_dir_lists_a_folder(tmp_path, api, monkeypatch):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (root / "drafts" / "post").mkdir(parents=True)
+    (root / "drafts" / "post" / "README.md").write_text("# Post")
+    (root / ".gitignore").write_text("x")
+    (root / ".git").mkdir()
+    code, data = api("GET", "/api/v1/agents/demo/dir?path=drafts/post")
+    assert code == 200
+    modified = data["entries"][0]["modified"]
+    assert data == {"path": "drafts/post", "truncated": False, "entries": [
+        {"name": "README.md", "path": "drafts/post/README.md", "kind": "file", "bytes": 6,
+         "modified": modified, "type": "text/markdown"}]}
+    for query in ["?path=", ""]:
+        code, data = api("GET", f"/api/v1/agents/demo/dir{query}")
+        assert code == 200 and data["path"] == "" and data["truncated"] is False
+        assert [e["name"] for e in data["entries"]] == [
+            "drafts", ".gitignore", "agent.toml", "MISSION.md"]
+    monkeypatch.setattr(folders, "LIMIT", 2)
+    data = api("GET", "/api/v1/agents/demo/dir?path=")[1]
+    assert [e["name"] for e in data["entries"]] == ["drafts", ".gitignore"]
+    assert data["truncated"] is True
+
+
+@pytest.mark.parametrize("path, code", [
+    ("..", 403),
+    ("..%2F..", 403),
+    ("attachments/../..", 403),
+    ("{tmp}", 403),
+    ("/etc", 403),
+    ("outdir", 403),
+    (".git", 403),
+    (".GIT", 403),
+    ("sub/.Git", 403),
+    ("nope", 404),
+    ("MISSION.md", 404),
+])
+def test_dir_traversal(tmp_path, api, path, code):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "secret.txt").write_text("secret")
+    (root / "outdir").symlink_to(tmp_path / "elsewhere")
+    (root / ".git").mkdir()
+    (root / "sub" / ".git").mkdir(parents=True)
+    (root / "attachments").mkdir()
+    status, body, _ = api("GET", "/api/v1/agents/demo/dir?path=" + path.format(tmp=tmp_path),
+                          raw=True)
+    assert status == code and b"secret" not in body
+    assert api("GET", "/api/v1/agents/ghost/dir?path=")[0] == 404
 
 def test_messages_carry_attachment_paths(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)

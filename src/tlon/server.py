@@ -33,6 +33,7 @@ from tlon import (
     __version__,
     attachments,
     context,
+    folders,
     harnesses,
     jobs,
     paths,
@@ -194,6 +195,17 @@ def raw_file(name: str, path: str) -> Path:
     root = agent_folder(name)
     try:
         return attachments.resolve(root, path)
+    except attachments.Outside:
+        raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
+    except FileNotFoundError as exc:
+        raise NotFound(str(exc)) from None
+
+
+def agent_dir(name: str, path: str) -> dict:
+    """A folder of the agent's folder, for `/dir`: the same rules as `/raw`."""
+    root = agent_folder(name)
+    try:
+        return folders.listing(root, path)
     except attachments.Outside:
         raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
     except FileNotFoundError as exc:
@@ -755,6 +767,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return agent_threads(name)
         case ["agents", name, "files"]:
             return agent_file(name, _path(query))
+        case ["agents", name, "dir"]:
+            return agent_dir(name, _path(query))
         case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):
             return context_get(name, rest, query)
         case ["runs", ref]:
