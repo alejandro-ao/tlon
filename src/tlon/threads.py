@@ -670,7 +670,9 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
         role = m["role"]
         if role == "compaction":
             marker = {"summary": m["summary"], "tokens_before": m["tokens_before"]}
-            if turn and turn["_open"]:  # mid-turn (Tau compacts an overflowing context)
+            if turn and (turn["_open"] or turn["error"]):
+                # Mid-turn: Tau compacts an overflowing context (after the failed call) and
+                # retries, which continues the turn
                 turn["work"].append({"type": "compaction", **marker, "at": m["at"],
                                      "id": m["entry"]})
             else:  # between turns: a marker of its own

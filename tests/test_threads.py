@@ -535,3 +535,17 @@ def test_compactions_show_where_they_happened():
     # Compacted last (right after /compact): the marker ends the thread.
     messages = harnesses.get("tau").messages(text(session[:4]))
     assert [t.get("kind") for t in threads.turns(messages, ROOT)] == [None, "compaction"]
+
+
+def test_an_overflow_compaction_continues_the_failed_turn():
+    # Real Tau: the call fails on the overflow, Tau compacts, and the retry answers.
+    session = chain((0, user("big task")),
+                    (2, assistant(stop="error", error="context_length_exceeded")))
+    session.append({"id": "k1", "parent_id": "e1", "type": "compaction", "timestamp": T0 + 3,
+                    "summary": "sum", "tokens_before": 300000})
+    session.append(entry("e2", "k1", 5, assistant({"type": "text", "text": "Done."},
+                                                  stop="stop")))
+    (turn,) = threads.turns(harnesses.get("tau").messages(text(session)), ROOT)
+    assert (turn["status"], turn["error"], turn["reply"]["text"]) == ("done", None, "Done.")
+    assert [w["type"] for w in turn["work"]] == ["compaction"]
+    assert turn["user"]["text"] == "big task"
