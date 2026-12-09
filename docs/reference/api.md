@@ -172,6 +172,25 @@ A tool call:
 
 A message you send while the agent is working is a steer: it's in the turn's `work`, not a new turn. tlon tells them apart from the session: a message that comes after the agent's first step and before its final answer, with no new tlon run starting in between, is a steer.
 
+#### Compactions
+
+When the harness compacts the conversation (Tau and pi save it in the session: [`/compact`](#chat-commands), or Tau on its own when the context fills up), the model reads a summary instead of the messages before it; you still see them. The thread shows where it happened:
+
+- Between turns (the usual case: `/compact` while the agent is idle), it's a turn of its own, with `kind: "compaction"`, an empty `work`, `user` and `reply` `null`, and status `done`. Other turns have no `kind`. Its `id` is the compaction's entry id; `started_at` and `ended_at` are when it happened.
+
+  ```json
+  {"index": 4, "kind": "compaction", "id": "f924…", "status": "done",
+   "started_at": "2026-12-04T19:20:00+00:00", "ended_at": "2026-12-04T19:20:00+00:00",
+   "compaction": {"summary": "## Goal\n…", "tokens_before": 118000},
+   "user": null, "work": [], "reply": null, "error": null, "files": [],
+   "usage": {"model": null, "tokens": 0, "cost_usd": 0.0}, "summary": {"tool_calls": 0, "…": "…"}}
+  ```
+
+  The summary is under `compaction`, since a turn's `summary` is its folded line. `tokens_before` (the context before compacting) is `null` when the harness didn't save it.
+- In the middle of a turn, it's an item of the turn's `work`: `{"type": "compaction", "summary": "…", "tokens_before": 9000, "at": "…", "id": "…"}`. That's where Tau's own compaction goes: a model call fails because the context overflowed, Tau compacts, and retries, so the turn goes on (the failed call doesn't fail it). A compaction right after a turn that failed is in that turn too.
+
+The flat `steps` list leaves compactions out.
+
 To follow a live conversation, pass `from_turn` set to the `index` of the last turn you have: finished turns don't change, so only that turn and newer ones come back. Add `steps=0` if you only show turns: `steps` is then empty (`total` still counts them), so each refetch stays small. Both `turns` and `steps` are recomputed from the session file each time; it's parsed once per change.
 
 #### Opening a conversation at a turn
@@ -374,11 +393,12 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
 | `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
-| `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing |
+| `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing: `{}`. During a [`/compact`](#compact) it stops that: `{"stopped": "compact"}` |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
 | `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
 | `POST /api/v1/chats/<chat_id>/model` `{"provider": "hf", "model": "Qwen/Qwen3-Coder"}` | Switches the chat's model (Tau's `set_model`); its next model call uses it. Only this conversation changes: Tau's switch also saves the model as its default for every session, so tlon puts Tau's `providers.json` back as it was (other agents' runs and your own `tau` keep their model). tlon remembers the choice, so when the conversation is opened again (say after the [idle limit](#chat)) it starts with this model, even over the one in the agent's `[models]`. Returns `{"current": {…}}`; 502 if the harness refuses it. |
+| `POST /api/v1/chats/<chat_id>/commands/<name>` `{…}` | Runs a [chat command](#chat-commands): `session`, `compact`, `thinking`, `export` or `reload` |
 
 `POST` bodies must be JSON objects sent with `Content-Type: application/json` (1 MB at most).
 
@@ -387,10 +407,15 @@ A chat:
 ```json
 {"chat_id": "0a2766c4-…", "agent": "content-bot", "harness": "tau",
  "session_id": "dda63b6c…", "model": {"provider": "hf", "id": "Qwen/Qwen3-Coder",
- "name": "Qwen3 Coder"}, "busy": false, "closed": false, "last_seq": 7}
+ "name": "Qwen3 Coder"}, "thinking": "medium", "busy": false, "running": null,
+ "closed": false, "last_seq": 7,
+ "commands": ["session", "compact", "thinking", "export", "reload"],
+ "context_changed": ["AGENTS.md"]}
 ```
 
-`model` is the model the chat uses now (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models.
+`model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none), and `running` the one running now (`"compact"`, `"export"`, `"thinking"`, `"reload"`), else `null`. `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again; `null` if tlon couldn't tell (it couldn't read them when the process started).
+
+Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 
@@ -414,6 +439,83 @@ A chat:
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
 A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle (`tlon serve --idle-limit`). Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+
+### Chat commands
+
+Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the work with the harness's RPC commands; nothing goes to the agent as a message, and they add nothing to the event stream. Tau chats have them all; a chat's `commands` lists them.
+
+`POST /api/v1/chats/<chat_id>/commands/<name>` with a JSON object body (`{}` when it takes nothing). Errors are the usual `{"error": "…"}`, some with a `reason`:
+
+| Status | When |
+| --- | --- |
+| 404 | No such chat. One that has ended (its process stopped) has `reason: "ended"`, for messages too: open the conversation again with `POST /agents/<name>/chats` `{"session_id"}`, then retry. |
+| 400 `reason: "unknown_command"` | Not one of the chat's `commands` |
+| 400 `reason: "bad_args"` | A field it doesn't take, one that isn't a string, or a thinking level the model doesn't have |
+| 409 `reason: "busy"` | A command that needs the agent idle (`compact`, `thinking` with a `level`, `export`, `reload`) while it's replying, or while another of them runs (`command` names it: `{"error": "…", "reason": "busy", "command": "compact"}`). Queue it in the app and run it when the reply ends (the `busy: false` event). Right after a reply ends, tlon gives Tau about a second to settle before saying busy. |
+| 409 `reason: "aborted"` | `compact` that Stop ended |
+| 409 `reason: "no_downloads"` | `export` with no `~/Downloads` folder |
+| 409 `reason: "no_access"` | `export` when tlon can't write to Downloads: `{"error": "tlon can't write to your Downloads folder", "reason": "no_access"}` |
+| 409 `reason: "taken"` | `export` when the name and 998 numbered ones are all taken |
+| 502 | The harness refused or failed: its own text (`"Nothing to compact (no messages yet)"`). A process that stopped gives the last line of what it printed, never a traceback. |
+
+Errors never carry absolute paths: paths in your home folder read `~/…`.
+
+While `export`, `thinking` or `reload` runs, the chat's other requests (messages, `session`, abort, …) wait for it, up to 30 seconds; then they get the 409 `busy` too. While `compact` runs they get the 409 at once, with `command: "compact"` (Tau answers nothing while it compacts), except abort, which stops it.
+
+#### session
+
+Any time, also while the agent replies. Tau's `get_session_stats` and `get_state`:
+
+```json
+{"context": {"tokens": 118000, "window": 272000, "percent": 43.4},
+ "tokens": {"input": 41000, "output": 9200, "cache_read": 412000, "cache_write": 38000, "total": 500200},
+ "cost": 0.41,
+ "messages": {"user": 12, "assistant": 12, "tool_calls": 38, "total": 62},
+ "model": {"provider": "openai-codex", "id": "gpt-5.5", "name": "GPT-5.5"},
+ "thinking": "medium",
+ "session_id": "dda63b6c…", "session_file": "/Users/you/.tau/sessions/…/dda63b6c….jsonl"}
+```
+
+`context` is how full the model's context is now (Tau's estimate); `tokens` and `cost` add up the conversation's model calls (`input` without cached tokens). `session_file` is `null` if the harness keeps no file. A reloaded chat's process counts its `messages` from the session it reads again.
+
+#### compact
+
+`{"instructions": "keep the scheduling decisions"}` (optional: what the summary must keep). The harness summarizes the conversation so far for the model and saves the summary in the session, where the thread [shows it](#compactions). It can take minutes: tlon waits up to 15.
+
+```json
+{"summary": "## Goal\n…", "tokens_before": 118000, "tokens_after": 14000}
+```
+
+`tokens_after` is Tau's estimate of the context after compacting.
+
+To stop it, abort the chat (`POST /chats/<chat_id>/abort`): Tau can't stop a compaction, so tlon ends its process and starts it again on the same session, like [reload](#reload) (same chat, events and model). Tau saves the compaction only when it's done, so nothing is half saved. The abort returns `{"stopped": "compact"}` once the process is back; the compact request gets a 409 with `reason: "aborted"`. If the process doesn't start again, the chat ends (a `closed` event).
+
+#### thinking
+
+`{}` lists the levels of the chat's model: `{"current": "medium", "levels": ["off", "low", "medium", "high"]}` (`levels` is empty for a model without thinking). `{"level": "high"}` switches it: `{"current": "high"}`; its next model call uses it. Like a [model switch](#chat), only this conversation changes: Tau also saves the level as the model's default, so tlon puts Tau's `providers.json` back. Tau keeps the level in the session, so opening the conversation again, or reloading it, starts with it (or with whatever it was last set to in that session, in Tau's own UI say). Switching to a model without that level lets Tau pick one.
+
+#### export
+
+`{}` saves the conversation as HTML (Tau's `export_html`) in your Downloads folder and returns where:
+
+```json
+{"path": "/Users/you/Downloads/what can we post about today.html"}
+```
+
+tlon picks the path, never the app: `~/Downloads/<title>.html`, from the conversation's title (else its session id), with `/`, `:`, other characters Finder or Windows refuse, and control and invisible characters made spaces (emoji joined into one, like 👨‍👩‍👧, stay whole), no leading dots, cut to 120 bytes between characters. It never overwrites a file: a name that's taken gets ` 2`, ` 3`, … It creates nothing outside Downloads, and not Downloads itself (409 `no_downloads`); a link left where the file would go is skipped like a taken name. tlon creates the file and Tau writes into it: if Tau fails, the empty file is removed; if it says it wrote somewhere else, that's a 502. If Tau takes over a minute, the file stays (Tau may still write it) and the error says so: `"tau is still exporting; ~/Downloads/<name>.html may still finish"`.
+
+#### reload
+
+`{}` restarts the chat's harness process on the same session, so it reads its context files and skills again (and agent.toml: a broken one is a 502 and leaves the chat as it was). It's the same chat: same `chat_id`, run and event stream (`seq` goes on), same model and thinking level.
+
+```json
+{"context_files": [{"path": "AGENTS.md", "changed": true}, {"path": "MISSION.md", "changed": false},
+                   {"path": "skills/post", "changed": false, "skill": "post"},
+                   {"path": "NOTES.md", "changed": true, "removed": true}],
+ "seconds": 0.9}
+```
+
+`context_files` are what the agent reads at each start, as `GET /agents/<name>` lists them: its context files, then each skill (a folder with a `SKILL.md`) with `skill` set to its name. What counts is what the harness reads into its context when it starts: the context files and each skill's `SKILL.md`, not the rest of a skill's folder (scripts, `.git`, caches). Links are followed, as the harness follows them (shared context files and skills are links out of the folder); only regular files are read, and a file over 1 MB counts by its size and time. Paths are relative to the agent's folder when inside it (else just the file's name). `changed` means its content differs from when the process last started (new ones count as changed); `null` when tlon can't tell (a file it can't read); one that's gone since has `removed: true`. If the new process doesn't start, the chat ends (a `closed` event) and the reload is a 502 with the harness's error.
 
 ## Attachments
 
