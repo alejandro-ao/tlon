@@ -26,6 +26,7 @@ import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from tlon import (
@@ -190,26 +191,30 @@ def agent_folder(name: str) -> Path:
     return registry.load()[name]
 
 
-def raw_file(name: str, path: str) -> Path:
-    """A file in the agent's folder, for `/raw`: attachments, files a thread mentions."""
+def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
+    """A file in the agent's folder, opened, for `/raw`: attachments, files a thread mentions."""
     root = agent_folder(name)
     try:
-        return attachments.resolve(root, path)
+        return attachments.open_file(root, path)
     except attachments.Outside:
         raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
     except FileNotFoundError as exc:
         raise NotFound(str(exc)) from None
+    except OSError:  # its message may name the real path: say only what was asked
+        raise HTTPError(500, f"couldn't read {path!r}") from None
 
 
-def agent_dir(name: str, path: str) -> dict:
+def agent_dir(name: str, path: str, offset: int = 0) -> dict:
     """A folder of the agent's folder, for `/dir`: the same rules as `/raw`."""
     root = agent_folder(name)
     try:
-        return folders.listing(root, path)
+        return folders.listing(root, path, offset)
     except attachments.Outside:
         raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
     except FileNotFoundError as exc:
         raise NotFound(str(exc)) from None
+    except OSError:  # its message may name the real path: say only what was asked
+        raise HTTPError(500, f"couldn't list {path!r}") from None
 
 
 def _root(agent_name: str | None) -> Path | None:
@@ -768,7 +773,7 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
         case ["agents", name, "files"]:
             return agent_file(name, _path(query))
         case ["agents", name, "dir"]:
-            return agent_dir(name, _path(query))
+            return agent_dir(name, _path(query), _int(query, "offset", 0, 0, 10**9))
         case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):
             return context_get(name, rest, query)
         case ["runs", ref]:
@@ -868,6 +873,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(502, {"error": str(exc)})
         except OSError as exc:
             self._send(500, {"error": str(exc)})
+        except Exception as exc:  # a bug: answer it rather than drop the connection
+            self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
 
     def do_GET(self):
         started = self._start()
@@ -942,15 +949,20 @@ class Handler(BaseHTTPRequestHandler):
     def _raw(self, agent: str, path: str) -> None:
         """A file's bytes, with its type, for previews and opening."""
         try:
-            file = raw_file(agent, path)
-            stream = file.open("rb")
-            size = os.fstat(stream.fileno()).st_size
+            stream, file = raw_file(agent, path)
         except NotFound as exc:
             return self._send(404, {"error": str(exc).strip("'\"")})
         except Forbidden as exc:
             return self._send(403, {"error": str(exc)})
-        except OSError as exc:
-            return self._send(500, {"error": str(exc)})
+        except HTTPError as exc:
+            return self._send(exc.code, {"error": str(exc)})
+        except Exception as exc:  # a bug: answer it rather than drop the connection
+            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
+        try:
+            size = os.fstat(stream.fileno()).st_size
+        except OSError:
+            stream.close()
+            return self._send(500, {"error": f"couldn't read {path!r}"})
         kind = attachments.mime(file)
         with stream:
             self.send_response(200)
