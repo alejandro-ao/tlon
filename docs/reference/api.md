@@ -48,6 +48,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
+| `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
@@ -453,11 +454,33 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 
 ### Fetching files
 
-`GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). Use `?token=` in an `<img src>`, where headers can't be set.
+`GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). `~` isn't your home folder: `~/x` is a file `x` in a folder named `~` inside the agent's folder. Use `?token=` in an `<img src>`, where headers can't be set.
 
-- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing file or a folder gets 404.
+- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A path whose `..` leaves the folder is refused by its text, before anything is looked up, so `../x/../<agent>` is a 403 even though it leads back. A missing file, a folder, or a link loop gets 404. The file is checked again once it's open, so a folder swapped for a link out in between can't be read.
+- A file that can't be read (no permission) gets 500, `couldn't read '<path>'`; error messages never show the folder's real path.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+### Listing folders
+
+`GET /api/v1/agents/<name>/dir?path=<folder>` lists a folder of the agent's folder: for browsing the files it wrote, and for resolving relative links in a previewed file. `path` is relative to the agent's folder (`""`, or no `path`, for the folder itself), or absolute inside it; `~` is a name, as for `/raw`. `offset` (default 0) skips that many entries, for the next page.
+
+```json
+{"path": "drafts/2026-12-07-harness-optimization",
+ "entries": [
+   {"name": "images", "path": "drafts/2026-12-07-harness-optimization/images", "kind": "dir",
+    "bytes": null, "modified": "2026-12-07T10:02:11+00:00", "type": null},
+   {"name": "README.md", "path": "drafts/2026-12-07-harness-optimization/README.md", "kind": "file",
+    "bytes": 3141, "modified": "2026-12-07T10:04:52+00:00", "type": "text/markdown"}],
+ "offset": 0, "total": 2, "truncated": false}
+```
+
+- The same rules as [`/raw`](#fetching-files): a folder that leads out of the agent's folder, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A missing folder, a path that isn't a folder, or a link loop gets 404; a folder that can't be read gets 500, `couldn't list '<path>'`. The folder listed is the one that was checked, and each link is checked by what it opens, so changes made meanwhile can't lead out.
+- `path` is the folder's real path, relative to the agent's folder (`""` for the folder itself), in the letter case it has on disk (`?path=DRAFTS` answers `drafts`): a folder reached through a link inside the agent's folder is answered under the folder it points to. Each entry's `path` is that path and its `name`, ready for `/raw` or `/dir`.
+- Folders come first, then files, each sorted by name ignoring case. Dotfiles such as `.gitignore` are listed and sorted with the rest; `.git` (in any case) never is.
+- `kind` is `file`, `dir` or `link`. A symbolic link is listed only if its target is inside the agent's folder and not in a `.git`; then `bytes`, `modified` and `type` describe the target, and it sorts with the folders when it points to one. Links that lead out, broken links and link loops are left out, and so is anything that's neither a file nor a folder (a socket, a FIFO).
+- `bytes` is `null` for folders (and links to them). `modified` is in UTC (`null` in the rare case it's out of range). `type` is the MIME type guessed from the name, `null` if unknown and for folders.
+- At most 1,000 entries from `offset` on, in that order. `total` counts every entry listed (after hiding `.git` and links that lead out), `truncated` is `true` when there are more after this page: ask again with `offset` + 1,000. Only the entries on the page are read in full, so a page of a huge folder stays quick.
 
 ## Actions
 

@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -10,7 +11,7 @@ import pytest
 
 from tests.test_chat import TOKEN, fake_rpc_tau
 from tests.test_cli import make_agent
-from tlon import attachments, cli, registry, server
+from tlon import attachments, cli, folders, registry, server
 from tlon.chat import Chats
 
 DAY = date.today().isoformat()
@@ -138,11 +139,11 @@ def test_resolve_stays_in_the_folder(tmp_path):
     assert attachments.resolve(root, "notes/a.md") == (root / "notes/a.md").resolve()
     assert attachments.resolve(root, str(root / "notes/a.md")) == (root / "notes/a.md").resolve()
     for bad in ["../secret.txt", "notes/../../secret.txt", str(tmp_path / "secret.txt"),
-                "link.txt", ".git/config", ".GIT/config", "sub/.Git/HEAD", "/etc/passwd",
-                "~/secret.txt"]:
+                "link.txt", ".git/config", ".GIT/config", "sub/.Git/HEAD", "/etc/passwd"]:
         with pytest.raises(attachments.Outside):
             attachments.resolve(root, bad)
-    for missing in ["", "nope.md", "notes", "a\x00b"]:
+    # `~` is a name, not the home folder.
+    for missing in ["", "nope.md", "notes", "a\x00b", "~/secret.txt", "~nosuchuser/x"]:
         with pytest.raises(FileNotFoundError):
             attachments.resolve(root, missing)
 
@@ -236,11 +237,8 @@ def test_raw_sends_what_it_announced(tmp_path, api, monkeypatch):
                     out.write(b"more\n" * 1000)
             return super().read(n)
 
-    class Log(type(log)):
-        def open(self, mode="r", *args, **kwargs):
-            return Growing(io.FileIO(self, "rb"))
-
-    monkeypatch.setattr(server, "raw_file", lambda agent, path: Log(log))
+    monkeypatch.setattr(server, "raw_file",
+                        lambda agent, path: (Growing(io.FileIO(log, "rb")), log))
     with socket.create_connection(("127.0.0.1", api.port), timeout=10) as sock:
         sock.sendall(f"GET /api/v1/agents/demo/raw?path=run.log HTTP/1.1\r\n"
                      f"Host: 127.0.0.1:{api.port}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
@@ -291,9 +289,12 @@ def test_upload_errors(tmp_path, api):
     (".git/config", 403),
     (".GIT/config", 403),
     ("sub/.Git/HEAD", 403),
+    ("../elsewhere/../a/MISSION.md", 403),
     ("nope.md", 404),
     ("", 404),
     ("attachments", 404),
+    ("MISSION.md%00", 404),
+    ("~nosuchuserzz/x", 404),
 ])
 def test_raw_traversal(tmp_path, api, path, code):
     root = make_agent(tmp_path / "a")
@@ -310,6 +311,106 @@ def test_raw_traversal(tmp_path, api, path, code):
     assert status == code and body != b"secret"
     assert api("GET", "/api/v1/agents/ghost/raw?path=MISSION.md")[0] == 404
 
+
+
+def test_dir_lists_a_folder(tmp_path, api, monkeypatch):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (root / "drafts" / "post").mkdir(parents=True)
+    (root / "drafts" / "post" / "README.md").write_text("# Post")
+    (root / ".gitignore").write_text("x")
+    (root / ".git").mkdir()
+    code, data = api("GET", "/api/v1/agents/demo/dir?path=drafts/post")
+    assert code == 200
+    modified = data["entries"][0]["modified"]
+    assert data == {"path": "drafts/post", "offset": 0, "total": 1, "truncated": False, "entries": [
+        {"name": "README.md", "path": "drafts/post/README.md", "kind": "file", "bytes": 6,
+         "modified": modified, "type": "text/markdown"}]}
+    for query in ["?path=", ""]:
+        code, data = api("GET", f"/api/v1/agents/demo/dir{query}")
+        assert code == 200 and data["path"] == "" and data["truncated"] is False
+        assert [e["name"] for e in data["entries"]] == [
+            "drafts", ".gitignore", "agent.toml", "MISSION.md"]
+    monkeypatch.setattr(folders, "LIMIT", 2)
+    data = api("GET", "/api/v1/agents/demo/dir?path=")[1]
+    assert [e["name"] for e in data["entries"]] == ["drafts", ".gitignore"]
+    assert data["truncated"] is True
+
+
+@pytest.mark.parametrize("path, code", [
+    ("..", 403),
+    ("..%2F..", 403),
+    ("attachments/../..", 403),
+    ("{tmp}", 403),
+    ("/etc", 403),
+    ("outdir", 403),
+    (".git", 403),
+    (".GIT", 403),
+    ("sub/.Git", 403),
+    ("../plain/../a", 403),
+    ("../elsewhere/../a", 403),
+    ("g", 403),
+    ("nope", 404),
+    ("MISSION.md", 404),
+    ("loop", 404),
+    ("a%00b", 404),
+    ("~nosuchuserzz", 404),
+])
+def test_dir_traversal(tmp_path, api, path, code):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "secret.txt").write_text("secret")
+    (tmp_path / "plain").mkdir()
+    (root / "outdir").symlink_to(tmp_path / "elsewhere")
+    (root / ".git").mkdir()
+    (root / "sub" / ".git").mkdir(parents=True)
+    (root / "g").symlink_to(root / "sub" / ".git")
+    (root / "loop").symlink_to("loop")
+    (root / "attachments").mkdir()
+    status, body, _ = api("GET", "/api/v1/agents/demo/dir?path=" + path.format(tmp=tmp_path),
+                          raw=True)
+    assert status == code and b"secret" not in body
+    assert api("GET", "/api/v1/agents/ghost/dir?path=")[0] == 404
+
+
+def test_dir_offset(tmp_path, api):
+    registry.add(make_agent(tmp_path / "a"))
+    data = api("GET", "/api/v1/agents/demo/dir?path=&offset=1")[1]
+    assert data["offset"] == 1 and data["total"] == 2 and data["truncated"] is False
+    assert [e["name"] for e in data["entries"]] == ["MISSION.md"]
+    assert api("GET", "/api/v1/agents/demo/dir?offset=-1")[0] == 400
+
+
+def test_dir_and_raw_errors_answer_without_real_paths(tmp_path, api, monkeypatch):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (root / "~").mkdir()
+    (root / "~" / "x.md").write_text("tilde")
+    assert api("GET", "/api/v1/agents/demo/raw?path=~/x.md", raw=True)[1] == b"tilde"
+    (root / "locked").mkdir()
+    (root / "locked.md").write_text("no")
+    os.chmod(root / "locked", 0)
+    os.chmod(root / "locked.md", 0)
+    try:
+        if os.access(root / "locked.md", os.R_OK):
+            pytest.skip("running as a user that reads everything")
+        code, data = api("GET", "/api/v1/agents/demo/dir?path=locked")
+        assert code == 500 and data == {"error": "couldn't list 'locked'"}
+        code, data = api("GET", "/api/v1/agents/demo/raw?path=locked.md")
+        assert code == 500 and data == {"error": "couldn't read 'locked.md'"}
+    finally:
+        os.chmod(root / "locked", 0o755)
+        os.chmod(root / "locked.md", 0o644)
+
+    def broken(*args):
+        raise RuntimeError(str(tmp_path))
+
+    monkeypatch.setattr(folders, "listing", broken)
+    monkeypatch.setattr(attachments, "open_file", broken)
+    for route in ["dir?path=", "raw?path=MISSION.md"]:
+        code, data = api("GET", f"/api/v1/agents/demo/{route}")
+        assert code == 500 and data == {"error": "tlon failed: RuntimeError"}
 
 def test_messages_carry_attachment_paths(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)

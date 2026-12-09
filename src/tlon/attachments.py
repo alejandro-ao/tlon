@@ -5,9 +5,12 @@ Every path here is checked against the agent's real folder (symlinks resolved), 
 path can't reach outside it.
 """
 
+import errno
+import fcntl
 import itertools
 import mimetypes
 import os
+import stat
 import unicodedata
 from datetime import date
 from pathlib import Path, PurePosixPath
@@ -17,6 +20,12 @@ from tlon.threads import IMAGE_TYPES
 
 FOLDER = "attachments"
 DEFAULT_LIMIT = 100 * 1024 * 1024  # bytes per file
+# Errors that mean "no such file here": missing, a file used as a folder, a link loop, too long.
+MISSING = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
+# Opens without side effects: a FIFO or a terminal can't block or become the controlling one.
+OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+# macOS can open a file only to look at it (no read permission needed); elsewhere, read-only.
+PEEK_FLAGS = OPEN_FLAGS | getattr(os, "O_EVTONLY", 0)
 MAX_NAME = 200  # bytes, below every file system's limit with room for "-N"
 CHUNK = 1024 * 1024
 UNSAFE = set('/\\:*?"<>|')
@@ -51,25 +60,39 @@ def safe_name(name: str) -> str:
     return (stem.rstrip() or "file") + suffix
 
 
-def _inside(root: Path, path: Path) -> Path:
+def inside(root: Path, path: Path) -> Path:
     """`path` resolved, if it's in `root` and not in a .git folder; else Outside. The .git check
     ignores case: on case-insensitive file systems (macOS's default) `.GIT` is the same folder."""
     real_root, real = root.resolve(), path.resolve()
-    if not real.is_relative_to(real_root) or any(
-            part.casefold() == ".git" for part in real.relative_to(real_root).parts):
+    if not within(real_root, real):
         raise Outside(f"{path} isn't in the agent's folder")
     return real
+
+
+def within(real_root: Path, real: Path) -> bool:
+    """Whether a real (resolved) path is in the agent's real folder and not in a .git folder."""
+    return real.is_relative_to(real_root) and not any(
+        part.casefold() == ".git" for part in real.relative_to(real_root).parts)
+
+
+def real_path(fd: int) -> Path:
+    """The real path of what `fd` has open, in the case it has on disk: what was opened, which
+    a check of the name before opening can't promise (the name may have changed since)."""
+    if hasattr(fcntl, "F_GETPATH"):  # macOS
+        buffer = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(buffer.split(b"\0", 1)[0]))
+    return Path(os.readlink(f"/proc/self/fd/{fd}"))
 
 
 def _folder(root: Path, day: date) -> Path:
     """The day's attachments folder, made on first use. `attachments/` ignores itself in git, so
     uploads don't show as uncommitted files or get pushed with the agent."""
-    base = _inside(root, root / FOLDER)
+    base = inside(root, root / FOLDER)
     base.mkdir(exist_ok=True)  # uploads run at once: several may make it
     _ignore(base)
     folder = base / day.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
-    return _inside(root, folder)
+    return inside(root, folder)
 
 
 def _ignore(base: Path) -> None:
@@ -146,13 +169,86 @@ def describe(root: Path, file: Path) -> dict:
     }
 
 
-def resolve(root: Path, path: str) -> Path:
-    """A file in the agent's folder, from a path relative to it or an absolute one inside it:
+def relative(root: Path, path: str) -> str:
+    """`path` (relative to the agent's folder, or absolute inside it) as a normalised path
+    relative to the folder, "." for the folder itself; checked by its text alone, before the
+    disk is touched, so a request can't learn what lies outside through `..` (`a/../..` leaves
+    even if `a` is a link). Outside if it leaves the folder or names a .git folder;
+    FileNotFoundError for a NUL byte. `~` is a name like any other, not the home folder."""
+    if "\x00" in path:
+        raise FileNotFoundError(f"no file {path!r} in the agent's folder")
+    norm = os.path.normpath(path or ".")
+    if os.path.isabs(norm):
+        bases = {root.resolve(), Path(os.path.normpath(root.absolute()))}
+        base = next((b for b in bases if Path(norm).is_relative_to(b)), None)
+        if base is None:
+            raise Outside(f"{path!r} isn't in the agent's folder")
+        norm = os.path.relpath(norm, base)
+    parts = Path(norm).parts
+    if parts[:1] == (os.pardir,) or any(part.casefold() == ".git" for part in parts):
+        raise Outside(f"{path!r} isn't in the agent's folder")
+    return norm
+
+
+def open_inside(root: Path, path: str, flags: int = OPEN_FLAGS) -> tuple[int, Path, Path]:
+    """Open `path` in the agent's folder; its fd, its real path and the folder's real path. The
+    name is checked first (`relative`, then its links resolved), and what was opened is checked
+    again by its fd, so a folder swapped for a link out in between can't lead out. Outside if
+    it isn't in the folder; FileNotFoundError if it's missing (or a link loop)."""
+    rel = relative(root, path)
+    try:
+        inside(root, root / rel)
+    except Outside:
+        raise
+    except (OSError, RuntimeError):
+        raise FileNotFoundError(f"no file {path!r} in the agent's folder") from None
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        real_root = real_path(root_fd)
+        fd = os.open(rel, flags, dir_fd=root_fd)
+    except OSError as exc:
+        if exc.errno in MISSING:
+            raise FileNotFoundError(f"no file {path!r} in the agent's folder") from None
+        raise
+    finally:
+        os.close(root_fd)
+    try:
+        real = real_path(fd)
+        if not within(real_root, real):
+            raise Outside(f"{path!r} isn't in the agent's folder")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, real, real_root
+
+
+def open_file(root: Path, path: str) -> tuple[BinaryIO, Path]:
+    """A file of the agent's folder opened for reading, and its real path (see `open_inside`):
     FileNotFoundError if there's no such file, Outside if it isn't in the folder."""
-    if not path or "\x00" in path:
+    if not path:
         raise FileNotFoundError("pass a file's path")
-    given = Path(path).expanduser()
-    real = _inside(root, given if given.is_absolute() else root / given)
+    fd, real, _ = open_inside(root, path)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise FileNotFoundError(f"no file {path!r} in the agent's folder")
+        return os.fdopen(fd, "rb"), real
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def resolve(root: Path, path: str) -> Path:
+    """A file in the agent's folder, from a path relative to it or an absolute one inside it,
+    checked by name (for paths a message names): FileNotFoundError if there's no such file,
+    Outside if it isn't in the folder."""
+    if not path:
+        raise FileNotFoundError("pass a file's path")
+    try:
+        real = inside(root, root / relative(root, path))
+    except Outside:
+        raise
+    except (OSError, RuntimeError):
+        raise FileNotFoundError(f"no file {path!r} in the agent's folder") from None
     if not real.is_file():
         raise FileNotFoundError(f"no file {path!r} in the agent's folder")
     return real
