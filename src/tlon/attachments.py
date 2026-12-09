@@ -44,6 +44,11 @@ class Outside(PermissionError):
     """A path that isn't in the agent's folder (or is in its .git)."""
 
 
+class Linked(PermissionError):
+    """A file with other hard links (or none left): its fd's path is only the name it was
+    opened by, so it could be a file outside the folder, or in a .git, under another name."""
+
+
 def safe_name(name: str) -> str:
     """A file name that stays in its folder: the last path part, without control characters,
     characters some file systems reject, or leading dots; "file" if nothing is left."""
@@ -224,13 +229,17 @@ def open_inside(root: Path, path: str, flags: int = OPEN_FLAGS) -> tuple[int, Pa
 
 def open_file(root: Path, path: str) -> tuple[BinaryIO, Path]:
     """A file of the agent's folder opened for reading, and its real path (see `open_inside`):
-    FileNotFoundError if there's no such file, Outside if it isn't in the folder."""
+    FileNotFoundError if there's no such file, Outside if it isn't in the folder, Linked if it
+    has other hard links."""
     if not path:
         raise FileNotFoundError("pass a file's path")
     fd, real, _ = open_inside(root, path)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise FileNotFoundError(f"no file {path!r} in the agent's folder")
+        if info.st_nlink != 1:
+            raise Linked(f"{path!r} has other hard links")
         return os.fdopen(fd, "rb"), real
     except BaseException:
         os.close(fd)

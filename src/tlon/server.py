@@ -198,6 +198,8 @@ def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
     root = agent_folder(name)
     try:
         return attachments.open_file(root, path)
+    except attachments.Linked:
+        raise Forbidden(f"{path!r} has other hard links: tlon doesn't serve it") from None
     except attachments.Outside:
         raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
     except FileNotFoundError as exc:

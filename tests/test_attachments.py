@@ -382,6 +382,17 @@ def test_dir_offset(tmp_path, api):
     assert api("GET", "/api/v1/agents/demo/dir?offset=-1")[0] == 400
 
 
+def test_raw_refuses_hard_links(tmp_path, api):
+    """A hard link's open fd shows the name it was opened by: another name may be outside."""
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (tmp_path / "id_rsa").write_text("-----BEGIN OPENSSH PRIVATE KEY-----")
+    os.link(tmp_path / "id_rsa", root / "key.txt")
+    code, data = api("GET", "/api/v1/agents/demo/raw?path=key.txt")
+    assert code == 403 and "hard links" in data["error"] and str(tmp_path) not in data["error"]
+    assert api("GET", "/api/v1/agents/demo/raw?path=MISSION.md", raw=True)[1] == b"mission"
+
+
 def test_dir_and_raw_errors_answer_without_real_paths(tmp_path, api, monkeypatch):
     root = make_agent(tmp_path / "a")
     registry.add(root)
