@@ -496,3 +496,42 @@ def test_a_call_cancelled_by_a_stop_is_stopped_not_failed():
     assert turn["status"] == "stopped"
     assert turn["work"][0]["status"] == "stopped"
     assert (turn["summary"]["failed"], turn["summary"]["stopped"]) == (0, True)
+
+
+def test_compactions_show_where_they_happened():
+    def compaction(id_, parent, ts, summary, **extra):
+        return {"id": id_, "parent_id": parent, "type": "compaction", "timestamp": T0 + ts,
+                "summary": summary, "first_kept_entry_id": "e0", **extra}
+
+    session = chain(
+        (0, user("hi")),
+        (2, assistant({"type": "text", "text": "Hello"}, stop="stop")),
+    )
+    # /compact between turns, then a turn that overflows and is compacted mid-way.
+    session.append(compaction("k1", "e1", 3, "We said hello.", tokens_before=1200))
+    session += [entry("e2", "k1", 5, user("next")),
+                entry("e3", "e2", 6, assistant(call("c1", "read", path="MISSION.md"))),
+                compaction("k2", "e3", 7, "Reading the mission.", tokensBefore=9000),
+                entry("e4", "k2", 8, result("c1", "read", "one")),
+                entry("e5", "e4", 9, assistant({"type": "text", "text": "Done."}, stop="stop"))]
+    messages = harnesses.get("tau").messages(text(session))
+    assert [m["role"] for m in messages] == [
+        "user", "assistant", "compaction", "user", "assistant", "compaction", "result",
+        "assistant"]
+    first, marker, last = threads.turns(messages, ROOT)
+    assert first["reply"]["text"] == "Hello"
+    assert marker["index"] == 1 and marker["kind"] == "compaction" and marker["id"] == "k1"
+    assert marker["compaction"] == {"summary": "We said hello.", "tokens_before": 1200}
+    assert (marker["user"], marker["work"], marker["reply"], marker["status"]) == (
+        None, [], None, "done")
+    assert "kind" not in first and last["user"]["text"] == "next"
+    assert [w["type"] for w in last["work"]] == ["tool", "compaction"]
+    assert last["work"][1] == {"type": "compaction", "summary": "Reading the mission.",
+                               "tokens_before": 9000, "at": last["work"][1]["at"], "id": "k2"}
+    assert last["status"] == "done" and last["reply"]["text"] == "Done."
+    # The flat steps leave compactions out.
+    assert "compaction" not in {s["kind"] for s in threads.steps(messages, ROOT)}
+
+    # Compacted last (right after /compact): the marker ends the thread.
+    messages = harnesses.get("tau").messages(text(session[:4]))
+    assert [t.get("kind") for t in threads.turns(messages, ROOT)] == [None, "compaction"]

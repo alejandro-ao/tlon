@@ -34,7 +34,7 @@ from tlon import __version__, harnesses, paths, registry, runs, status, threads,
 
 # Bump when what's indexed changes (tables, pieces, tokens, turn grouping): indexes from an
 # older format, or from an older tlon, are rebuilt. See `open_index`.
-INDEX_FORMAT = 3
+INDEX_FORMAT = 4  # 4: compactions between turns are turns of their own
 SNIPPET = 160  # characters of a snippet
 OUTPUT_HEAD, OUTPUT_TAIL = 1000, 3000  # characters of a tool's output that are indexed
 ARGS_LIMIT = 1000  # characters of a tool call's command or arguments that are indexed

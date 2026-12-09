@@ -9,6 +9,8 @@ session file into one list of plain messages:
   "name", "args"}`; `stop` is `tool`, `end`, `aborted` or `error`
 - `{"role": "result", "call_id", "name", "text", "images", "is_error", "details"}`
 - `{"role": "error", "text"}`
+- `{"role": "compaction", "summary", "tokens_before"}`: the harness summarized the messages
+  before it for the model (Tau, pi); you still see them
 
 Every message also has `entry` (the session entry's id) and `at` (an ISO time). `turns` groups
 them: your message, the agent's work (thinking, notes, tool calls, steers), its reply, and a
@@ -159,15 +161,29 @@ def pi_message(message: dict) -> dict | None:
             "duration_s": _ms(timing.get("totalDurationMs", message.get("durationMs")))}
 
 
+def _pi_compaction(entry: dict) -> dict | None:
+    """A compaction entry (`tokens_before` in Tau, `tokensBefore` in pi) as a plain message."""
+    if entry.get("type") != "compaction" or not isinstance(entry.get("summary"), str):
+        return None
+    before = entry.get("tokens_before", entry.get("tokensBefore"))
+    return {"role": "compaction", "summary": entry["summary"],
+            "tokens_before": before if isinstance(before, int)
+            and not isinstance(before, bool) else None}
+
+
 def pi_messages(text: str) -> list[dict]:
     """Tau and pi sessions: one entry per message, linked by `parent_id` (Tau), `parentId`
-    (pi) or `parent` (older Tau)."""
+    (pi) or `parent` (older Tau). Compactions are on the branch too."""
     entries = list(events(text))
     parent = next((k for k in ("parent_id", "parentId", "parent")
                    if any(k in e for e in entries)), "parent_id")
     found = []
-    for entry in branch(entries, "id", parent, lambda e: _pi_message(e) is not None):
-        message = pi_message(_pi_message(entry))
+
+    def is_message(e: dict) -> bool:
+        return _pi_message(e) is not None or _pi_compaction(e) is not None
+
+    for entry in branch(entries, "id", parent, is_message):
+        message = _pi_compaction(entry) or pi_message(_pi_message(entry))
         if message:
             message.update(entry=str(entry.get("id", "")), at=iso(entry.get("timestamp")))
             found.append(message)
@@ -652,6 +668,16 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
 
     for m in messages:
         role = m["role"]
+        if role == "compaction":
+            marker = {"summary": m["summary"], "tokens_before": m["tokens_before"]}
+            if turn and turn["_open"]:  # mid-turn (Tau compacts an overflowing context)
+                turn["work"].append({"type": "compaction", **marker, "at": m["at"],
+                                     "id": m["entry"]})
+            else:  # between turns: a marker of its own
+                turn = new_turn(m["at"], m["entry"])
+                turn.update(kind="compaction", compaction=marker, ended_at=m["at"],
+                            _open=False)
+            continue
         if role == "user":
             text = m.get("text") or ""
             if text.startswith(INTERRUPTED):  # Claude: you stopped it
@@ -670,7 +696,8 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
                 turn["user"] = item
             last_at = m["at"]
             continue
-        if turn is None:  # messages before the first one you sent
+        if turn is None or turn.get("kind") == "compaction":
+            # messages before the first one you sent, or right after a compaction
             turn = new_turn(m["at"], m["entry"])
         if turn["error"] and role in ("assistant", "result"):
             # The harness retried the failed call (Tau does after compacting an overflowing
