@@ -21,6 +21,8 @@ import json, sys
 args = sys.argv[1:]
 session = args[args.index("--session") + 1] if "--session" in args else "fake-sess"
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
+import os, time
+open(sys.argv[0] + ".pids", "a").write(f"{os.getpid()}\n")
 def out(obj): print(json.dumps(obj), flush=True)
 def reply(cmd, data=None, ok=True, error=None):
     out({"type": "response", "id": cmd.get("id"), "command": cmd["type"], "success": ok,
@@ -32,11 +34,53 @@ busy = False
 models = [{"id": "gpt-test", "name": "GPT Test", "provider": "openai", "api": "x"},
           {"id": "qwen-test", "provider": "hf", "api": "x"}]
 model = models[0]
+if "--model" in args:  # agent.toml's model, or the one picked in the conversation
+    model = next((m for m in models if m["id"] == args[args.index("--model") + 1]), model)
+levels = {"gpt-test": ["off", "low", "medium", "high"], "qwen-test": []}
+thinking = "medium"  # each start, like a Tau that doesn't keep the session's level
+said = 0
+def save_settings(**fields):
+    # Like Tau, a switch also saves the choice as the default for every session.
+    home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
+    os.makedirs(home, exist_ok=True)
+    open(os.path.join(home, "providers.json"), "w").write(json.dumps(fields))
 for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy, "model": model})
+        reply(cmd, {"sessionId": session, "isStreaming": busy, "model": model,
+                    "thinkingLevel": thinking if levels[model["id"]] else "off"})
+    elif kind == "get_session_stats":
+        reply(cmd, {"sessionFile": f"/sessions/{session}.jsonl", "sessionId": session,
+                    "userMessages": said, "assistantMessages": said, "toolCalls": 3,
+                    "toolResults": 3, "totalMessages": 2 * said + 3,
+                    "tokens": {"input": 41000, "output": 9200, "cacheRead": 412000,
+                               "cacheWrite": 38000, "total": 500200},
+                    "cost": 0.41, "contextUsage": {"tokens": 118000, "contextWindow": 272000,
+                                                   "percent": 43.38}})
+    elif kind == "get_available_thinking_levels":
+        reply(cmd, {"levels": levels[model["id"]]})
+    elif kind == "set_thinking_level":
+        if cmd["level"] not in levels[model["id"]]:
+            reply(cmd, ok=False, error=f"Thinking mode {cmd['level']} is not available")
+            continue
+        thinking = cmd["level"]
+        save_settings(thinking={model["id"]: thinking})
+        reply(cmd)
+    elif kind == "compact":
+        note = cmd.get("customInstructions")
+        if note == "slow":
+            time.sleep(1)
+        if said == 0:
+            reply(cmd, ok=False, error="Nothing to compact (no messages yet)")
+            continue
+        reply(cmd, {"summary": "Summary" + (f" keeping {note}" if note else ""),
+                    "firstKeptEntryId": "e9", "tokensBefore": 118000,
+                    "estimatedTokensAfter": 14000, "details": {}})
+    elif kind == "export_html":
+        dest = cmd["outputPath"]
+        open(dest, "w").write(f"<html>{session}</html>")
+        reply(cmd, {"path": dest})
     elif kind == "get_available_models":
         reply(cmd, {"models": models})
     elif kind == "set_model":
@@ -46,12 +90,9 @@ for line in sys.stdin:
             reply(cmd, ok=False, error=f"unknown model {cmd['modelId']}")
             continue
         model = found[0]
-        # Like Tau, a switch also saves the model as the default for every session.
-        import os
-        home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
-        os.makedirs(home, exist_ok=True)
-        open(os.path.join(home, "providers.json"), "w").write(json.dumps(
-            {"default_provider": model["provider"], "default_model": model["id"]}))
+        if thinking not in levels[model["id"]]:
+            thinking = (levels[model["id"]] or ["off"])[-1]
+        save_settings(default_provider=model["provider"], default_model=model["id"])
         reply(cmd, model)
     elif kind == "prompt":
         if busy:
@@ -59,6 +100,7 @@ for line in sys.stdin:
             continue
         reply(cmd)
         busy = True
+        said += 1
         out({"type": "agent_start"})
         out({"type": "message_end", "message": {"role": "user", "content": cmd["message"]}})
         if cmd["message"] == "slow":

@@ -19,10 +19,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tlon import AgentError, harnesses, registry, runs
+from tlon import AgentError, exports, fingerprints, harnesses, registry, runs
 
 START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
+COMPACT_TIMEOUT = 15 * 60  # seconds for `/compact`: a model call summarizing the conversation
 IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long (0: never); reopening
 # continues it
 MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are dropped
@@ -81,14 +82,25 @@ def _model(wire) -> dict | None:
             "name": str(wire.get("name") or wire["id"])}
 
 
+class Busy(Exception):
+    """A command that needs the agent idle came while it works, or while another such
+    command holds the chat."""
+
+
+class BadArgs(ValueError):
+    """A command's arguments don't fit (such as a thinking level the model doesn't have)."""
+
+
+def chosen_thinking(session_id: str) -> str | None:
+    """The thinking level last picked in a chat of this session, if any."""
+    return next((r["thinking_choice"] for r in reversed(runs.history())
+                 if r.get("session_id") == session_id and r.get("thinking_choice")), None)
+
+
 class Chat:
     def __init__(self, agent_name: str, session_id: str | None = None):
-        self.agent = registry.get(agent_name)
+        self.agent = self._agent(agent_name, session_id)
         self.harness = harnesses.get(self.agent.harness)
-        choice = chosen_model(session_id) if session_id else None
-        if choice:  # the model picked in this conversation, over agent.toml's
-            self.agent = dataclasses.replace(
-                self.agent, models={**self.agent.models, self.harness.name: choice})
         cmd = self.harness.rpc(self.agent, session_id)
         if cmd is None:
             raise AgentError(f"chatting from apps doesn't support {self.harness.name} yet; "
@@ -100,6 +112,8 @@ class Chat:
         self.closed = False
         self.activity = time.monotonic()
         self.events: list[dict] = []  # {"seq": n, "type": ..., ...}
+        self.model: dict | None = None
+        self.thinking: str | None = None
         self._seq = 0
         self._cond = threading.Condition()
         self._replies: dict[str, dict] = {}
@@ -107,28 +121,86 @@ class Chat:
         self._stderr = ""
         self._write = threading.Lock()
         self._calls: dict[str, tuple[dict, float]] = {}  # running tool calls by call id
+        # Requests share the process; a command that needs the agent idle (compact, export,
+        # reload, ...) holds it alone: `_holder` names it, `_users` counts requests in flight.
+        self._gate = threading.Condition()
+        self._holder: str | None = None
+        self._users = 0
+        self._retiring: subprocess.Popen | None = None  # the process a reload is replacing
+        self._ended = False  # `closed` event sent
+        self._context: dict[str, fingerprints.Seen] = {}
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
+        self._spawn(cmd, log_mode="w")
         try:
-            self.proc = subprocess.Popen(
-                cmd, cwd=self.agent.path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, bufsize=1)
-        except FileNotFoundError:
-            raise AgentError(f"{cmd[0]} not found on PATH") from None
-        threading.Thread(target=self._read, daemon=True).start()
-        self._stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
-        self._stderr_reader.start()
-        try:
-            state = self.request("get_state", timeout=START_TIMEOUT)
+            state = self._call("get_state", timeout=START_TIMEOUT)
         except AgentError:
             self.close(record=False)
             raise
         self.session_id = state.get("sessionId") or session_id
-        self.model = _model(state.get("model"))
+        self._state(state)
         record = {"resumed_from_session": session_id} if session_id else {}
         runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                    session_id=self.session_id, log=str(self.log), mode="chat", via="api",
                    **record)
+        self._restore_thinking(session_id)
+        self._context = fingerprints.snapshot(self.agent)
+
+    @property
+    def commands(self) -> tuple[str, ...]:
+        """The slash commands tlon runs for this chat."""
+        return self.harness.commands
+
+    @staticmethod
+    def _agent(name: str, session_id: str | None):
+        """The agent as agent.toml says, with the model picked in this conversation (if
+        any) over agent.toml's."""
+        agent = registry.get(name)
+        choice = chosen_model(session_id) if session_id else None
+        if choice:
+            harness = harnesses.get(agent.harness)
+            agent = dataclasses.replace(agent, models={**agent.models, harness.name: choice})
+        return agent
+
+    def _spawn(self, cmd: list[str], log_mode: str) -> None:
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=self.agent.path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, bufsize=1)
+        except FileNotFoundError:
+            raise AgentError(f"{cmd[0]} not found on PATH") from None
+        with self._cond:
+            closed = self.closed  # closed while a reload started it
+            if not closed:
+                self.proc = proc
+                self._stderr = ""
+        if closed:
+            _stop(proc)
+            raise AgentError("the chat was closed")
+        self._reader = threading.Thread(target=self._read, args=(proc, log_mode), daemon=True)
+        self._reader.start()
+        self._stderr_reader = threading.Thread(target=self._read_stderr, args=(proc,),
+                                               daemon=True)
+        self._stderr_reader.start()
+
+    def _state(self, state: dict) -> None:
+        """Take the model and thinking level from a `get_state` answer."""
+        self.model = _model(state.get("model")) or self.model
+        level = state.get("thinkingLevel")
+        self.thinking = level if isinstance(level, str) and level else None
+
+    def _restore_thinking(self, session_id: str | None) -> None:
+        """Reopening a conversation (or reloading its process): the thinking level picked
+        in it, if the harness didn't keep it and the model still has it."""
+        choice = chosen_thinking(session_id) if session_id else None
+        if not choice or choice == self.thinking:
+            return
+        try:
+            with _SWITCH, _kept(self.harness.model_settings()):
+                self._call("set_thinking_level", level=choice)
+            self.thinking = choice
+        except AgentError:
+            pass  # this model doesn't have that level: keep the harness's
 
     # Talking to the harness
 
@@ -150,8 +222,59 @@ class Chat:
         detail = self._stderr.strip()[-300:]
         return AgentError(f"{self.harness.name} stopped" + (f": {detail}" if detail else ""))
 
+    @contextmanager
+    def _shared(self, timeout: float):
+        """Use the process alongside other requests; waits up to `timeout` for a command
+        that holds it alone."""
+        deadline = time.monotonic() + timeout
+        with self._gate:
+            while self._holder is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Busy(f"the chat is busy running /{self._holder}")
+                self._gate.wait(left)
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._gate:
+                self._users -= 1
+                self._gate.notify_all()
+
+    @contextmanager
+    def _alone(self, name: str):
+        """Hold the process for a command that needs the agent idle: no other request runs
+        meanwhile (they wait for it), and Busy if the agent is working."""
+        with self._gate:
+            if self._holder is not None:
+                raise Busy(f"the chat is busy running /{self._holder}")
+            self._holder = name
+            while self._users:  # requests already sent finish first (each has a timeout)
+                self._gate.wait()
+        try:
+            if self.closed:
+                raise self._stopped()
+            if self.busy or self._call("get_state").get("isStreaming"):
+                raise Busy(f"/{name} waits until the agent is done replying")
+            self.activity = time.monotonic()
+            yield
+        finally:
+            self.activity = time.monotonic()
+            with self._gate:
+                self._holder = None
+                self._gate.notify_all()
+
+    @property
+    def working(self) -> bool:
+        """Replying, or running a command."""
+        return self.busy or self._holder is not None
+
     def request(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
         """Send a command and wait for its response; returns the response's `data`."""
+        with self._shared(timeout):
+            return self._call(kind, timeout, **fields)
+
+    def _call(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
         with self._cond:
             self._next_request += 1
             request_id = f"tlon-{self._next_request}"
@@ -193,22 +316,137 @@ class Chat:
         the harness's default (which Tau's switch also sets) is put back, and reopening the
         conversation starts it with this model."""
         self.activity = time.monotonic()
-        with _SWITCH, _kept(self.harness.model_settings()):
-            reply = self.request("set_model", provider=provider, modelId=model)
+        # The chat first, then the switch lock: a reload holding the chat takes it too.
+        with self._shared(REPLY_TIMEOUT), _SWITCH, _kept(self.harness.model_settings()):
+            reply = self._call("set_model", provider=provider, modelId=model)
         self.model = _model(reply) or {"provider": provider, "id": model, "name": model}
         runs.note(self.id, model_choice=f"{self.model['provider'] or provider}/"
                                        f"{self.model['id']}")
+        try:  # the new model may not have the thinking level: the harness picks another
+            self._state(self.request("get_state"))
+        except (AgentError, Busy):
+            pass
         return {"current": self.model}
 
     def abort(self) -> None:
         self.activity = time.monotonic()
         self.request("abort")
 
+    # Slash commands: tlon runs them for the app; nothing is sent to the agent as a message
+
+    def session(self) -> dict:
+        """The conversation's context use, tokens, cost and messages (any time, also while
+        the agent replies)."""
+        stats = self.request("get_session_stats")
+        self._state(self.request("get_state"))
+        usage = stats.get("contextUsage") or {}
+        tokens = stats.get("tokens") or {}
+        percent = usage.get("percent")
+        return {
+            "context": {"tokens": usage.get("tokens"), "window": usage.get("contextWindow"),
+                        "percent": round(percent, 1) if isinstance(percent, int | float)
+                        else None},
+            "tokens": {"input": tokens.get("input", 0), "output": tokens.get("output", 0),
+                       "cache_read": tokens.get("cacheRead", 0),
+                       "cache_write": tokens.get("cacheWrite", 0),
+                       "total": tokens.get("total", 0)},
+            "cost": stats.get("cost", 0.0),
+            "messages": {"user": stats.get("userMessages", 0),
+                         "assistant": stats.get("assistantMessages", 0),
+                         "tool_calls": stats.get("toolCalls", 0),
+                         "total": stats.get("totalMessages", 0)},
+            "model": self.model,
+            "thinking": self.thinking,
+            "session_id": stats.get("sessionId") or self.session_id,
+            "session_file": stats.get("sessionFile") or None,
+        }
+
+    def compact(self, instructions: str | None = None) -> dict:
+        """Summarize the conversation so far for the model (the harness saves it in the
+        session). `instructions` says what to keep."""
+        with self._alone("compact"):
+            fields = {"customInstructions": instructions} if instructions else {}
+            data = self._call("compact", COMPACT_TIMEOUT, **fields)
+        return {"summary": str(data.get("summary") or ""),
+                "tokens_before": data.get("tokensBefore"),
+                "tokens_after": data.get("estimatedTokensAfter")}
+
+    def thinking_levels(self) -> dict:
+        """The thinking levels the chat's model has, and the one it uses now."""
+        data = self.request("get_available_thinking_levels")
+        self._state(self.request("get_state"))
+        return {"current": self.thinking, "levels": [str(x) for x in data.get("levels") or []]}
+
+    def set_thinking(self, level: str) -> dict:
+        """Switch the thinking level for this conversation only, like `set_model`: Tau also
+        saves it as the model's default, which tlon puts back; reopening the conversation (or
+        reloading it) starts with it."""
+        with self._alone("thinking"):
+            levels = self._call("get_available_thinking_levels").get("levels") or []
+            if level not in levels:
+                raise BadArgs(f"{level!r} isn't a thinking level of this model; it has: "
+                              f"{', '.join(levels)}" if levels else
+                              "this model has no thinking levels")
+            with _SWITCH, _kept(self.harness.model_settings()):
+                self._call("set_thinking_level", level=level)
+            self.thinking = level
+            runs.note(self.id, thinking_choice=level)
+        return {"current": level}
+
+    def export(self, name: str) -> dict:
+        """Save the conversation as HTML in ~/Downloads, as `<name>.html` (numbered if
+        taken)."""
+        with self._alone("export"):
+            path = exports.reserve(name)
+            try:
+                self._call("export_html", outputPath=str(path))
+            except BaseException:
+                exports.discard(path)
+                raise
+        return {"path": str(path)}
+
+    def reload(self) -> dict:
+        """Restart the harness process on the same session, so it reads its context files
+        and skills again. Same chat (id, events), model and thinking level."""
+        with self._alone("reload"):
+            started = time.monotonic()
+            agent = self._agent(self.agent.name, self.session_id)  # agent.toml read again
+            cmd = self.harness.rpc(agent, self.session_id)
+            if cmd is None:
+                raise AgentError(f"{self.harness.name} can't chat from apps")
+            before = self._context
+            self._retire()
+            self.agent = agent
+            try:
+                self._spawn(cmd, log_mode="a")
+                state = self._call("get_state", timeout=START_TIMEOUT)
+            except AgentError:
+                self._end()  # the chat can't go on
+                raise
+            self._state(state)
+            self._restore_thinking(self.session_id)
+            self._context = fingerprints.snapshot(agent)
+        return {"context_files": fingerprints.compare(before, self._context),
+                "seconds": round(time.monotonic() - started, 1)}
+
+    def _retire(self) -> None:
+        """Stop the process for a reload: its readers finish (every event it wrote is
+        emitted and logged) and it's reaped, without ending the chat."""
+        with self._cond:
+            old = self._retiring = self.proc
+        _stop(old)
+        self._reader.join(timeout=10)  # ends at the end of the process's output
+        self._stderr_reader.join(timeout=2)
+        with self._cond:
+            self._replies.clear()
+            self._calls.clear()
+        self.busy = False
+
     # Reading the harness
 
-    def _read(self) -> None:
-        with self.log.open("w", encoding="utf-8") as log:
-            for line in self.proc.stdout:
+    def _read(self, proc: subprocess.Popen, log_mode: str) -> None:
+        with self.log.open(log_mode, encoding="utf-8") as log:
+            for line in proc.stdout:
                 log.write(line)
                 log.flush()
                 try:
@@ -227,7 +465,17 @@ class Chat:
                     if out["type"] == "busy":
                         self.busy = out["busy"]
                     self._emit(self._track(out))
-        self._emit({"type": "closed"})
+        with self._cond:
+            if proc is self._retiring:  # a reload stopped it: the chat goes on
+                return
+        self._end()
+
+    def _end(self) -> None:
+        """The process ended (or never started again): say so once, and close."""
+        with self._cond:
+            ended, self._ended = self._ended, True
+        if not ended:
+            self._emit({"type": "closed"})
         self.close()
 
     def _track(self, event: dict) -> dict:
@@ -245,8 +493,8 @@ class Chat:
             call["ended_at"] = _now()
         return event
 
-    def _read_stderr(self) -> None:
-        for line in self.proc.stderr:
+    def _read_stderr(self, proc: subprocess.Popen) -> None:
+        for line in proc.stderr:
             self._stderr = (self._stderr + line)[-4000:]
 
     def _emit(self, event: dict) -> None:
@@ -285,17 +533,9 @@ class Chat:
             if self.closed:
                 return
             self.closed = True
+            proc = self.proc
             self._cond.notify_all()
-        if self.proc.stdin:
-            try:
-                self.proc.stdin.close()  # the harness exits at the end of its input
-            except OSError:
-                pass
-        try:
-            code = self.proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            code = self.proc.wait()
+        code = _stop(proc)
         if record:
             try:
                 usage = self.harness.usage(self.log.read_text(encoding="utf-8"))
@@ -305,8 +545,31 @@ class Chat:
 
     def info(self) -> dict:
         return {"chat_id": self.id, "agent": self.agent.name, "harness": self.harness.name,
-                "session_id": self.session_id, "model": self.model, "busy": self.busy,
-                "closed": self.closed, "last_seq": self._seq}
+                "session_id": self.session_id, "model": self.model, "thinking": self.thinking,
+                "busy": self.busy, "closed": self.closed, "last_seq": self._seq,
+                "commands": list(self.commands),
+                "context_changed": self._context_changed()}
+
+    def _context_changed(self) -> list[str]:
+        """Context files and skills that changed since the process started."""
+        try:
+            return fingerprints.changed(self.agent, self._context)
+        except OSError:
+            return []
+
+
+def _stop(proc: subprocess.Popen) -> int:
+    """End a harness process and reap it; its exit code."""
+    if proc.stdin:
+        try:
+            proc.stdin.close()  # the harness exits at the end of its input
+        except OSError:
+            pass
+    try:
+        return proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.wait()
 
 
 class Chats:
@@ -355,7 +618,7 @@ class Chats:
         """Chats to close: ended ones, and those idle longer than the limit (if any)."""
         with self._lock:
             return [c for c in self._chats.values()
-                    if c.closed or (self.idle_limit and not c.busy
+                    if c.closed or (self.idle_limit and not c.working
                                     and now - c.activity > self.idle_limit)]
 
     def _reap(self) -> None:

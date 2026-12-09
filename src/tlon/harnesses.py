@@ -23,6 +23,7 @@ class Harness(Protocol):
     # the session a chat created with `sessions`.
     presets_chat_session: bool
     rpc_models: bool  # its RPC mode lists models and switches a chat's model
+    commands: tuple[str, ...]  # slash commands tlon runs for its chats (`Chat`)
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
 
@@ -316,6 +317,7 @@ class Tau:
     name = "tau"
     presets_chat_session = False
     rpc_models = True
+    commands = ("session", "compact", "thinking", "export", "reload")
 
     def session_file(self, session_id: str) -> Path | None:
         """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
@@ -396,6 +398,7 @@ class Pi:
     name = "pi"
     presets_chat_session = True
     rpc_models = False
+    commands = ()
 
     def model_settings(self) -> list[Path]:
         return []
@@ -464,6 +467,7 @@ class Claude:
     name = "claude"
     presets_chat_session = True
     rpc_models = False
+    commands = ()
 
     def model_settings(self) -> list[Path]:
         return []

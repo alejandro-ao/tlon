@@ -34,6 +34,7 @@ from tlon import (
     __version__,
     attachments,
     context,
+    exports,
     folders,
     harnesses,
     jobs,
@@ -45,7 +46,7 @@ from tlon import (
     threads,
     titles,
 )
-from tlon.chat import IDLE_LIMIT, Chat, Chats
+from tlon.chat import IDLE_LIMIT, BadArgs, Busy, Chat, Chats
 from tlon.manifest import Agent
 
 API = "v1"
@@ -698,6 +699,59 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
         case ["chats", chat_id, "model"]:
             chat = _model_chat(chats, chat_id)
             return chat.set_model(_text(body, "provider"), _text(body, "model"))
+        case ["chats", chat_id, "commands", name]:
+            return run_command(_chat(chats, chat_id), name, body)
+    raise NotFound("not found")
+
+
+def _export_name(chat: Chat) -> str:
+    """The export's file name: the conversation's title, else its session id."""
+    session_id = chat.session_id or chat.id
+    title = titles.custom().get(session_id)
+    if not title:
+        first = next((r for r in runs.history() if r.get("session_id") == session_id), {})
+        title = titles.first_line(first.get("prompt")) \
+            or _opening(first.get("harness") or chat.harness.name, session_id)
+    return exports.file_name(title, session_id)
+
+
+def _command_args(name: str, body: dict) -> dict:
+    allowed = {"compact": {"instructions"}, "thinking": {"level"}}.get(name, set())
+    unknown = sorted(set(body) - allowed)
+    if unknown:
+        raise HTTPError(400, f"/{name} takes no `{unknown[0]}`", reason="bad_args")
+    for key, value in body.items():
+        if value is not None and not isinstance(value, str):
+            raise HTTPError(400, f"`{key}` must be a string", reason="bad_args")
+    return {k: v.strip() for k, v in body.items() if isinstance(v, str) and v.strip()}
+
+
+def run_command(chat: Chat, name: str, body: dict) -> dict:
+    """A slash command tlon runs for the app (`/session`, `/compact`, ...)."""
+    if name not in chat.commands:
+        raise HTTPError(400, f"unknown command /{name}" + (
+            f" (this chat has: {', '.join('/' + c for c in chat.commands)})"
+            if chat.commands else f"; {chat.harness.name} chats have none"),
+            reason="unknown_command")
+    args = _command_args(name, body)
+    try:
+        match name:
+            case "session":
+                return chat.session()
+            case "compact":
+                return chat.compact(args.get("instructions"))
+            case "thinking":
+                if "level" in args:
+                    return chat.set_thinking(args["level"])
+                return chat.thinking_levels()
+            case "export":
+                return chat.export(_export_name(chat))
+            case "reload":
+                return chat.reload()
+    except BadArgs as exc:
+        raise HTTPError(400, str(exc), reason="bad_args") from None
+    except exports.NoDownloads as exc:
+        raise Conflict(str(exc), reason="no_downloads") from None
     raise NotFound("not found")
 
 
@@ -869,6 +923,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"error": str(exc)})
         except HTTPError as exc:
             self._send(exc.code, {"error": str(exc), **exc.extra})
+        except Busy as exc:  # a command that needs the agent idle, or one holding the chat
+            self._send(409, {"error": str(exc), "reason": "busy"})
         except AgentError as exc:  # the harness failed to start or answer
             self._send(502, {"error": str(exc)})
         except OSError as exc:
