@@ -309,7 +309,9 @@ def test_raw_traversal(tmp_path, api, path, code):
     status, body, _ = api("GET", "/api/v1/agents/demo/raw?path=" + path.format(tmp=tmp_path),
                           raw=True)
     assert status == code and body != b"secret"
-    assert api("GET", "/api/v1/agents/ghost/raw?path=MISSION.md")[0] == 404
+    assert json.loads(body)["reason"] == {403: "outside", 404: "missing"}[code]
+    assert api("GET", "/api/v1/agents/ghost/raw?path=MISSION.md") == (
+        404, {"error": "unknown agent 'ghost'", "reason": "unknown_agent"})
 
 
 
@@ -382,6 +384,18 @@ def test_dir_offset(tmp_path, api):
     assert api("GET", "/api/v1/agents/demo/dir?offset=-1")[0] == 400
 
 
+def test_raw_refuses_hard_links(tmp_path, api):
+    """A hard link's open fd shows the name it was opened by: another name may be outside."""
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (tmp_path / "id_rsa").write_text("-----BEGIN OPENSSH PRIVATE KEY-----")
+    os.link(tmp_path / "id_rsa", root / "key.txt")
+    code, data = api("GET", "/api/v1/agents/demo/raw?path=key.txt")
+    assert code == 403 and data["reason"] == "linked"
+    assert "hard links" in data["error"] and str(tmp_path) not in data["error"]
+    assert api("GET", "/api/v1/agents/demo/raw?path=MISSION.md", raw=True)[1] == b"mission"
+
+
 def test_dir_and_raw_errors_answer_without_real_paths(tmp_path, api, monkeypatch):
     root = make_agent(tmp_path / "a")
     registry.add(root)
@@ -398,7 +412,8 @@ def test_dir_and_raw_errors_answer_without_real_paths(tmp_path, api, monkeypatch
         code, data = api("GET", "/api/v1/agents/demo/dir?path=locked")
         assert code == 500 and data == {"error": "couldn't list 'locked'"}
         code, data = api("GET", "/api/v1/agents/demo/raw?path=locked.md")
-        assert code == 500 and data == {"error": "couldn't read 'locked.md'"}
+        assert code == 500 and data == {"error": "couldn't read 'locked.md'",
+                                        "reason": "unreadable"}
     finally:
         os.chmod(root / "locked", 0o755)
         os.chmod(root / "locked.md", 0o644)
@@ -408,9 +423,10 @@ def test_dir_and_raw_errors_answer_without_real_paths(tmp_path, api, monkeypatch
 
     monkeypatch.setattr(folders, "listing", broken)
     monkeypatch.setattr(attachments, "open_file", broken)
-    for route in ["dir?path=", "raw?path=MISSION.md"]:
-        code, data = api("GET", f"/api/v1/agents/demo/{route}")
-        assert code == 500 and data == {"error": "tlon failed: RuntimeError"}
+    code, data = api("GET", "/api/v1/agents/demo/dir?path=")
+    assert code == 500 and data == {"error": "tlon failed: RuntimeError"}
+    code, data = api("GET", "/api/v1/agents/demo/raw?path=MISSION.md")
+    assert code == 500 and data == {"error": "tlon failed: RuntimeError", "reason": "failed"}
 
 def test_messages_carry_attachment_paths(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)

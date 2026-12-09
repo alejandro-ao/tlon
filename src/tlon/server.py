@@ -37,6 +37,7 @@ from tlon import (
     exports,
     folders,
     harnesses,
+    images,
     jobs,
     paths,
     registry,
@@ -193,16 +194,30 @@ def agent_folder(name: str) -> Path:
 
 
 def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
-    """A file in the agent's folder, opened, for `/raw`: attachments, files a thread mentions."""
+    """A file in the agent's folder, opened, for `/raw`: attachments, files a thread mentions.
+    NotFound for an unknown agent; HTTPError with a `reason` for the file."""
     root = agent_folder(name)
     try:
         return attachments.open_file(root, path)
+    except attachments.Linked:
+        raise HTTPError(403, f"{path!r} has other hard links: tlon doesn't serve it",
+                        reason="linked") from None
     except attachments.Outside:
-        raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
+        raise HTTPError(403, f"{path!r} isn't in {name}'s folder", reason="outside") from None
     except FileNotFoundError as exc:
-        raise NotFound(str(exc)) from None
+        raise HTTPError(404, str(exc).strip("'\""), reason="missing") from None
     except OSError:  # its message may name the real path: say only what was asked
-        raise HTTPError(500, f"couldn't read {path!r}") from None
+        raise HTTPError(500, f"couldn't read {path!r}", reason="unreadable") from None
+
+
+def image_file(name: str, path: str) -> tuple[BinaryIO, str, int]:
+    """An image from anywhere in the user's home folder, opened, for `/image`: its stream,
+    type and size. The agent must exist, but doesn't limit where the image is."""
+    _known(name)
+    try:
+        return images.open_image(path)
+    except OSError:  # its message may name the real path: say nothing of where
+        raise HTTPError(500, "couldn't read that file", reason="unreadable") from None
 
 
 def agent_dir(name: str, path: str, offset: int = 0) -> dict:
@@ -887,10 +902,11 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
-    def _token_ok(self, query: dict) -> bool:
+    def _token_ok(self, query: dict | None) -> bool:
+        """The token in the Authorization header, or in `?token=` unless `query` is None."""
         header = self.headers.get("Authorization", "")
         given = header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
-        given = given or query.get("token", [""])[0]
+        given = given or (query or {}).get("token", [""])[0]
         return bool(given) and hmac.compare_digest(given, self.token)
 
     def do_OPTIONS(self):  # CORS preflight: no token needed to ask what's allowed
@@ -952,6 +968,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._events(parts[1], query)
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
             return self._raw(parts[1], query.get("path", [""])[0])
+        if len(parts) == 3 and parts[0] == "agents" and parts[2] == "image":
+            if not self._token_ok(None):  # a token in a URL can leak (history, logs, the DOM)
+                return self._send(401, {"error": "send the token in the Authorization header"})
+            return self._image(parts[1], query.get("path", [""])[0])
         self._answer(200, lambda: route(parts, query, self.chats, self.max_upload))
 
     def _body(self) -> dict:
@@ -1018,18 +1038,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             stream, file = raw_file(agent, path)
         except NotFound as exc:
-            return self._send(404, {"error": str(exc).strip("'\"")})
-        except Forbidden as exc:
-            return self._send(403, {"error": str(exc)})
+            return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
         except HTTPError as exc:
-            return self._send(exc.code, {"error": str(exc)})
+            return self._send(exc.code, {"error": str(exc), **exc.extra})
         except Exception as exc:  # a bug: answer it rather than drop the connection
-            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
+            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}",
+                                    "reason": "failed"})
         try:
             size = os.fstat(stream.fileno()).st_size
         except OSError:
             stream.close()
-            return self._send(500, {"error": f"couldn't read {path!r}"})
+            return self._send(500, {"error": f"couldn't read {path!r}", "reason": "unreadable"})
         kind = attachments.mime(file)
         with stream:
             self.send_response(200)
@@ -1040,6 +1059,37 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             if kind.startswith("text/html") or "xml" in kind or "javascript" in kind:
                 self.send_header("Content-Security-Policy", "sandbox")  # never runs as a page
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                if attachments.copy(stream, self.wfile, size) < size:
+                    self.close_connection = True  # it shrank: end the response by closing
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _image(self, agent: str, path: str) -> None:
+        """An image from the user's home folder, for markdown that shows one from outside the
+        agent's folder. Every error has a `reason` and never an absolute path."""
+        try:
+            stream, kind, size = image_file(agent, path)
+        except NotFound as exc:
+            return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
+        except images.Refused as exc:
+            return self._send(exc.code, {"error": str(exc), "reason": exc.reason})
+        except HTTPError as exc:
+            return self._send(exc.code, {"error": str(exc), **exc.extra})
+        except Exception as exc:  # a bug: answer it rather than drop the connection
+            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}",
+                                    "reason": "failed"})
+        with stream:
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(size))  # no file name: it may be a link's
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # An SVG shown on its own can't run script or load anything.
+            self.send_header("Content-Security-Policy",
+                             "sandbox; default-src 'none'; style-src 'unsafe-inline'")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             try:
