@@ -194,18 +194,20 @@ def agent_folder(name: str) -> Path:
 
 
 def raw_file(name: str, path: str) -> tuple[BinaryIO, Path]:
-    """A file in the agent's folder, opened, for `/raw`: attachments, files a thread mentions."""
+    """A file in the agent's folder, opened, for `/raw`: attachments, files a thread mentions.
+    NotFound for an unknown agent; HTTPError with a `reason` for the file."""
     root = agent_folder(name)
     try:
         return attachments.open_file(root, path)
     except attachments.Linked:
-        raise Forbidden(f"{path!r} has other hard links: tlon doesn't serve it") from None
+        raise HTTPError(403, f"{path!r} has other hard links: tlon doesn't serve it",
+                        reason="linked") from None
     except attachments.Outside:
-        raise Forbidden(f"{path!r} isn't in {name}'s folder") from None
+        raise HTTPError(403, f"{path!r} isn't in {name}'s folder", reason="outside") from None
     except FileNotFoundError as exc:
-        raise NotFound(str(exc)) from None
+        raise HTTPError(404, str(exc).strip("'\""), reason="missing") from None
     except OSError:  # its message may name the real path: say only what was asked
-        raise HTTPError(500, f"couldn't read {path!r}") from None
+        raise HTTPError(500, f"couldn't read {path!r}", reason="unreadable") from None
 
 
 def image_file(name: str, path: str) -> tuple[BinaryIO, str, int]:
@@ -1036,18 +1038,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             stream, file = raw_file(agent, path)
         except NotFound as exc:
-            return self._send(404, {"error": str(exc).strip("'\"")})
-        except Forbidden as exc:
-            return self._send(403, {"error": str(exc)})
+            return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
         except HTTPError as exc:
-            return self._send(exc.code, {"error": str(exc)})
+            return self._send(exc.code, {"error": str(exc), **exc.extra})
         except Exception as exc:  # a bug: answer it rather than drop the connection
-            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
+            return self._send(500, {"error": f"tlon failed: {type(exc).__name__}",
+                                    "reason": "failed"})
         try:
             size = os.fstat(stream.fileno()).st_size
         except OSError:
             stream.close()
-            return self._send(500, {"error": f"couldn't read {path!r}"})
+            return self._send(500, {"error": f"couldn't read {path!r}", "reason": "unreadable"})
         kind = attachments.mime(file)
         with stream:
             self.send_response(200)

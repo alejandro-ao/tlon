@@ -322,7 +322,7 @@ def test_raw_is_unchanged(home, api):
     (home / "pic.png").write_bytes(PNG)
     assert api("~/pic.png")[0] == 200
     code, data, _ = api(f"{home}/pic.png", route="raw")
-    assert code == 403 and "reason" not in data
+    assert code == 403 and data["reason"] == "outside"
 
 
 def test_home_comes_from_the_user_database(monkeypatch):
