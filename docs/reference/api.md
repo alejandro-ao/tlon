@@ -559,17 +559,18 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 
 `GET /api/v1/agents/<name>/raw?path=<path>` returns a file from the agent's folder as bytes, with its `Content-Type`: for previews of attachments and of files the agent wrote, and for opening them. `path` is relative to the agent's folder, or absolute inside it (threads may show either). `~` isn't your home folder: `~/x` is a file `x` in a folder named `~` inside the agent's folder. Use `?token=` in an `<img src>`, where headers can't be set.
 
-- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. A path whose `..` leaves the folder is refused by its text, before anything is looked up, so `../x/../<agent>` is a 403 even though it leads back. A missing file, a folder, or a link loop gets 404. The file is checked again once it's open, so a folder swapped for a link out in between can't be read.
+- Only files in the agent's folder: a path that leads out of it, through `..` or a symbolic link, or into a `.git` folder (in any letter case), gets 403. So does a file with more than one hard link, since another name could put it outside the folder or in a `.git`. A path whose `..` leaves the folder is refused by its text, before anything is looked up, so `../x/../<agent>` is a 403 even though it leads back. A missing file, a folder, or a link loop gets 404. The file is checked again once it's open, so a folder swapped for a link out in between can't be read.
 - A file that can't be read (no permission) gets 500, `couldn't read '<path>'`; error messages never show the folder's real path.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
 
 ### Images from your home folder
 
-`GET /api/v1/agents/<name>/image?path=<path>` returns an image from anywhere in your home folder, for markdown that shows one outside the agent's folder, such as `![Top posts](/Users/you/Downloads/top-posts.png)`. Images in the agent's folder keep using [`/raw`](#fetching-files). `path` is absolute, or starts with `~/` (your home folder); encode it once in the query. Use `?token=` in an `<img src>`, where headers can't be set.
+`GET /api/v1/agents/<name>/image?path=<path>` returns an image from anywhere in your home folder, for markdown that shows one outside the agent's folder, such as `![Top posts](/Users/you/Downloads/top-posts.png)`. Images in the agent's folder keep using [`/raw`](#fetching-files). `path` is absolute, or starts with `~/` (your home folder); encode it once in the query. Send the token in the `Authorization` header: this route doesn't accept `?token=` (401), so fetch the image and show it from a blob URL.
 
 ```
 GET /api/v1/agents/demo/image?path=~%2FDownloads%2Ftop-posts.png
+Authorization: Bearer <token>
 
 200 OK
 Content-Type: image/png
@@ -579,21 +580,27 @@ X-Content-Type-Options: nosniff
 Cache-Control: no-store
 ```
 
-- Only images: PNG, JPEG, GIF, WebP, BMP, AVIF and SVG, recognised by their first bytes, never by name (a PNG named `chart.txt` is served as `image/png`; text named `x.png` isn't served). An SVG may start with a byte order mark, whitespace, an XML declaration, comments and an SVG doctype (as matplotlib writes) before `<svg`, all within its first 8 KB; a doctype that defines entities isn't accepted. TIFF and HEIC aren't served: browsers can't show them.
-- Only from inside your home folder (the real path of `HOME` where `tlon serve` runs), once symbolic links are resolved: a link that leads out is refused even if it points to nothing. `/tmp` and other places outside home aren't served.
-- Never from a `.git` folder, `~/.ssh`, `~/.gnupg` or `~/Library/Keychains`, in any letter case, whether the path names them or a link leads there.
-- At most 20 MB (20,971,520 bytes).
-- The file is opened once, without waiting (a FIFO can't hold the request), and without following a link in its last part. Where it really is, that it's a regular file, its size and its type are all checked on that open file, and that file is what's sent, so a file or folder swapped for a link meanwhile can't be read.
+- Your home folder is the one the user database gives for the user running `tlon serve` (not `HOME`), with its links resolved. If it isn't an absolute path, or it's `/`, nothing is served. A path is matched against it ignoring letter case and Unicode normalisation, as macOS names are; the final check, on the open file, uses the real path as it is on disk.
+- Only from inside your home folder, once symbolic links are resolved: a link that leads out is refused even if it points to nothing. `/tmp` and other places outside home aren't served.
+- Never from a `.git` folder, `~/.ssh`, `~/.gnupg`, anything in `~/Library`, or a Photos library (any folder whose name ends in `.photoslibrary`), in any letter case, whether the path names them or a link leads there. Other dot-folders, such as `~/.tlon`, are fine.
+- Never a file with more than one hard link: an open file's path is only the name it was opened by, so another name could put it in a private folder or outside home.
+- Never a cloud file whose bytes aren't on this Mac (iCloud Drive or another File Provider, marked dataless): reading it would download it.
+- At most 20 MB (20,971,520 bytes), checked before anything is read.
+- Only images: PNG, JPEG, GIF, WebP, BMP, AVIF and SVG, recognised by their first bytes, never by name (a PNG named `chart.txt` is served as `image/png`; text named `x.png` isn't served). A PNG must start with a whole `IHDR` chunk with the right checksum. An SVG may start with a byte order mark, whitespace, an XML declaration, comments and an SVG doctype (as matplotlib writes) before `<svg`, all within its first 8 KB; a doctype that defines entities isn't accepted, and neither is a stylesheet instruction. TIFF and HEIC aren't served: browsers can't show them.
+- Only the start of a file is checked: a file that begins with a valid image header and goes on with something else is still served, as that image type. `nosniff` and the sandbox keep it from being read or run as anything else.
+- The file is opened once, without waiting (a FIFO can't hold the request), and without following a link in its last part. Where it really is, that it's a regular file, its links, its size and its type are all checked on that open file, and that file is what's sent, so a file or folder swapped for a link meanwhile can't be read.
 - The agent must exist, but doesn't limit where the image may be.
-- Every response has `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`, so an SVG opened on its own can't run script or load anything.
+- Every image comes with `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`, so an SVG opened on its own can't run script or load anything. There's no `Content-Disposition`: the name it would carry may be a link's target.
 
-Errors are `{"error": "…", "reason": "…"}`, and never show an absolute path:
+Errors are `{"error": "…", "reason": "…"}`, and never show an absolute path (a missing or wrong token gets the usual 401 `{"error": "…"}`):
 
 | Status | `reason` | When |
 | --- | --- | --- |
 | 400 | `bad_path` | No path, a relative one, `~user/…`, or a NUL byte |
-| 403 | `outside_home` | Not in your home folder, by its text or where its links lead |
-| 403 | `private` | In a `.git` folder, `~/.ssh`, `~/.gnupg` or `~/Library/Keychains` |
+| 403 | `outside_home` | Not in your home folder, by its text or where its links lead; or no usable home folder |
+| 403 | `private` | In a `.git` folder, `~/.ssh`, `~/.gnupg`, `~/Library` or a `.photoslibrary` |
+| 403 | `linked` | The file has more than one hard link |
+| 403 | `not_downloaded` | A cloud file that isn't on this Mac |
 | 403 | `not_image` | Not one of the image types above |
 | 404 | `missing` | No such file, a folder, a FIFO or other special file, or a link loop |
 | 404 | `unknown_agent` | No agent by that name |
