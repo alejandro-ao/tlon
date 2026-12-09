@@ -61,8 +61,10 @@ def not_downloaded() -> Refused:
 
 
 def user_home() -> str:
-    """The user's home folder, from the user database (not `HOME`, which a caller may set)."""
-    return pwd.getpwuid(os.getuid()).pw_dir
+    """The user's home folder, from the user database (not `HOME`). `TLON_IMAGE_HOME` replaces
+    it, for tests: only whoever starts `tlon serve` sets its environment, not an agent."""
+    override = os.environ.get("TLON_IMAGE_HOME")
+    return override if override is not None else pwd.getpwuid(os.getuid()).pw_dir
 
 
 def requested(path: str, home: str) -> Path:

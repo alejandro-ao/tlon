@@ -74,7 +74,7 @@ def home(tmp_path, monkeypatch):
     user = tmp_path / "user"
     user.mkdir()
     monkeypatch.setenv("HOME", str(user))
-    monkeypatch.setattr(images, "user_home", lambda: str(user))
+    monkeypatch.setenv("TLON_IMAGE_HOME", str(user))  # the test hook `tlon serve` reads
     registry.add(make_agent(tmp_path / "a"))
     return user
 
@@ -328,7 +328,22 @@ def test_raw_is_unchanged(home, api):
 def test_home_comes_from_the_user_database(monkeypatch):
     import pwd
     monkeypatch.setenv("HOME", "/somewhere/else")
+    monkeypatch.delenv("TLON_IMAGE_HOME", raising=False)
     assert images.user_home() == pwd.getpwuid(os.getuid()).pw_dir
+    monkeypatch.setenv("TLON_IMAGE_HOME", "/test/home")
+    assert images.user_home() == "/test/home"
+
+
+@pytest.mark.parametrize("given", ["", "/", "relative", "//"])
+def test_a_bad_image_home_serves_nothing(tmp_path, monkeypatch, given):
+    """`TLON_IMAGE_HOME` follows the same rules as the real home: absolute and not `/`."""
+    (tmp_path / "pic.png").write_bytes(PNG)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TLON_IMAGE_HOME", given)
+    for path in [f"{tmp_path}/pic.png", "~/pic.png", "/etc/hosts"]:
+        with pytest.raises(images.Refused) as refused:
+            images.open_image(path)
+        assert refused.value.reason in {"outside_home", "bad_path"}
 
 
 @pytest.mark.parametrize("given", ["", "/", "relative", "//"])

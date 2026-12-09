@@ -582,6 +582,7 @@ Cache-Control: no-store
 ```
 
 - Your home folder is the one the user database gives for the user running `tlon serve` (not `HOME`), with its links resolved. If it isn't an absolute path, or it's `/`, nothing is served. A path is matched against it ignoring letter case and Unicode normalisation, as macOS names are; the final check, on the open file, uses the real path as it is on disk.
+- For tests, the environment variable `TLON_IMAGE_HOME` replaces that home folder, under the same rules (absolute, not `/`): an app's end-to-end tests start `tlon serve` with it set to a temporary folder. It's safe because only whoever starts `tlon serve` sets its environment; an agent's markdown can't.
 - Only from inside your home folder, once symbolic links are resolved: a link that leads out is refused even if it points to nothing. `/tmp` and other places outside home aren't served.
 - Never from a `.git` folder, `~/.ssh`, `~/.gnupg`, anything in `~/Library`, or a Photos library (any folder whose name ends in `.photoslibrary`), in any letter case, whether the path names them or a link leads there. Other dot-folders, such as `~/.tlon`, are fine.
 - Never a file with more than one hard link: an open file's path is only the name it was opened by, so another name could put it in a private folder or outside home.
