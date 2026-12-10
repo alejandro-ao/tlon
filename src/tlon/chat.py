@@ -191,6 +191,7 @@ class Chat:
         return agent
 
     def _spawn(self, cmd: list[str], log_mode: str) -> None:
+        harnesses.prepare(self.agent)
         try:
             proc = subprocess.Popen(
                 cmd, cwd=self.agent.path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

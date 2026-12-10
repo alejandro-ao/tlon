@@ -28,7 +28,7 @@ prompt = "Dream: follow the dreaming skill."
 | `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
 | `models` | table | no | Model to use for each harness. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
-| `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
+| `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
 
 ## `[models]`
 

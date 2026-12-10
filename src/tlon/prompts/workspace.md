@@ -3,7 +3,7 @@
 Your working directory is your own folder. Make the files you create (images, plots, drafts, exports) inside it, so the person you work with can open, preview and find them:
 
 - Put a file next to the work it belongs to, for example in the folder of the draft it's for.
-- Otherwise, put it in `outputs/`.
+- Otherwise, put it in `outputs/`, which isn't committed to git.
 - Use a temp folder only for throwaway files nobody needs to see.
 
 If your own instructions or tools say where a file goes, follow them instead.

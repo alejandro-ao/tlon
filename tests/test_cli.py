@@ -1,5 +1,6 @@
 import json
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -341,3 +342,35 @@ def test_claude_agent_with_no_context_gets_only_the_workspace_prompt(tmp_path):
     cmd = harnesses.get("claude").chat(agent, "s1", [])
     assert cmd[cmd.index("--append-system-prompt") + 1] == (
         harnesses.WORKSPACE_PROMPT.read_text().strip())
+
+
+def test_prepare_makes_an_ignored_outputs_folder_once(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    agent = manifest.load(folder)
+    harnesses.prepare(agent)
+    (folder / "outputs" / "plot.png").write_bytes(b"png")
+    ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q",
+                              "outputs/plot.png"])
+    assert ignored.returncode == 0
+    status = subprocess.run(["git", "-C", str(folder), "status", "--porcelain"],
+                            capture_output=True, text=True, check=True).stdout
+    assert "outputs" not in status
+
+    # An outputs/ that's there is left alone, its .gitignore deleted on purpose included.
+    (folder / "outputs" / ".gitignore").unlink()
+    harnesses.prepare(agent)
+    assert not (folder / "outputs" / ".gitignore").exists()
+
+
+def test_prepare_leaves_the_folder_alone_when_off_or_taken(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    toml = folder / "agent.toml"
+    toml.write_text("workspace_prompt = false\n" + toml.read_text())
+    harnesses.prepare(manifest.load(folder))
+    assert not (folder / "outputs").exists()
+
+    other = make_agent(tmp_path / "b")
+    (other / "outputs").write_text("a file, not a folder")
+    harnesses.prepare(manifest.load(other))  # no error
+    assert (other / "outputs").read_text() == "a file, not a folder"

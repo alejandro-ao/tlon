@@ -318,6 +318,29 @@ def workspace_prompt(agent: Agent) -> Path | None:
     return WORKSPACE_PROMPT if agent.workspace_prompt and WORKSPACE_PROMPT.is_file() else None
 
 
+OUTPUTS = "outputs"
+
+
+def prepare(agent: Agent) -> None:
+    """Before a session starts: with the workspace prompt on, make `outputs/` (where it sends
+    files that belong to no draft) with a `.gitignore` of `*`, so plots and exports stay out
+    of git. Only when there is no `outputs/` yet: one that's there, perhaps with its
+    `.gitignore` deleted on purpose, is left alone. Never stops a session from starting."""
+    if not workspace_prompt(agent):
+        return
+    folder = agent.path / OUTPUTS
+    try:
+        folder.mkdir()
+    except OSError:  # there already (a folder, a link or a file), or the folder is read-only
+        return
+    try:
+        fd = os.open(folder / ".gitignore", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w") as out:
+            out.write("# Made by tlon: what agents make here stays out of git.\n*\n")
+    except OSError:
+        pass
+
+
 def tau_home() -> Path:
     """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
     value = os.environ.get("TAU_HOME")

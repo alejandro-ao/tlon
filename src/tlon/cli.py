@@ -47,6 +47,7 @@ def _prompt(value: str) -> str:
 def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str | None,
                  cmd: list[str], discover: Callable[[], str | None] | None = None,
                  **record) -> int:
+    harnesses.prepare(agent)
     runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
     code = 1
     try:
@@ -70,6 +71,7 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     log.parent.mkdir(parents=True, exist_ok=True)
     if record.get("prompt"):
         record["prompt"] = record["prompt"][:PROMPT_LIMIT]
+    harnesses.prepare(agent)
     runs.start(run_id, agent=agent.name, harness=harness.name, session_id=session_id,
                log=str(log), **record)
     print(f"{agent.name}: run {run_id[:8]} started; log: {log}", file=sys.stderr)
