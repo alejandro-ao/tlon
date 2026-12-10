@@ -211,8 +211,9 @@ def test_context_only_commits_and_titles(world, call):
     code, data = call("GET", "/agents/alpha/commits?context=1&by=dream")
     assert [c["sha"] for c in data["commits"]] == [world.c2]
     assert call("GET", "/agents/alpha/commits?context=2")[0] == 400
-    assert context.title("DREAM(alpha): x: y") == "x: y"
-    assert context.title("Create tlon home") == "Create tlon home"
+    assert context.title("DREAM(alpha): x: y", "alpha") == "x: y"
+    assert context.title("Create tlon home", "alpha") == "Create tlon home"
+    assert context.title("beta: theirs", "alpha") == "beta: theirs"
 
 
 def test_history_follows_renames_symlinks_and_linked_repos(world):
@@ -414,7 +415,8 @@ def test_revert_whole_commit_and_redo(world):
     assert data["commit"]["subject"] == f"alpha: undo “DREAM(alpha): tidy memory” ({world.c2[:7]})"
     assert data["commit"]["by"] == "you" and data["commit"]["sha"] == head(world.home)
     assert (data["commit"]["added"], data["commit"]["removed"]) == (1, 3)
-    assert git(world.home, "log", "-1", "--format=%b") == "too much\n\nEdited-in: tlon-app"
+    assert git(world.home, "log", "-1", "--format=%b") == \
+        f"too much\n\nReverts: {world.c2}\nEdited-in: tlon-app"
     assert memory.read_text() == MEMORY + "- line 9\n"  # c3's later line stays
     assert "Likes short posts." not in (world.home / "USER.md").read_text()
     assert (world.beta / "MEMORY.md").read_text() == "beta memory\nbeta again\n"
