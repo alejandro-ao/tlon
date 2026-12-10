@@ -817,11 +817,11 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```
 
 - `model` is `[models] tau`, or `null` when Tau picks its own default.
-- `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when the path is a symlink, `shared` when that link leads out of the agent's folder (the shared `USER.md`).
+- `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
 - `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
-- `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load. Then `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
+- `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
 
 404 with `reason: "unknown_agent"` for an agent that isn't registered.
 
@@ -835,7 +835,9 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
  "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a line it changes), jobs, blank lines and order. A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it.
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it.
+
+Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
 
 Before writing, tlon checks that the new `agent.toml` loads, the same way every run loads it. It doesn't check the model against [Tau's list](#taus-models): that's for the app to warn about.
 
@@ -850,20 +852,21 @@ With `"dry_run": true` nothing is written:
 Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
 
 ```json
-{"hash": "<new hash>", "sha": "<full sha>", "short": "5e1f2a0", "changes": ["model"],
+{"hash": "<new hash>", "sha": "<full sha>", "short": "5e1f2a0", "committed": true, "changes": ["model"],
  "pushed": false, "push_error": null}
 ```
 
-`sha` and `short` are `null` when nothing changed, and when the folder isn't in git (the file is written, not committed).
+`committed` is false, and `sha` and `short` are `null`, when nothing changed, and when there's nothing to commit to: the folder isn't in git, or git doesn't track `agent.toml` (ignored, or never added). Then the file is written, not committed. With `push`, a branch that tracks no remote isn't pushed and that's no error (`pushed: false`, `push_error: null`). `push_error` has paths and remote addresses taken out.
 
 | Answer | When |
 | --- | --- |
 | 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
-| 400 `invalid` | The new `agent.toml` wouldn't load: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context"}`. `field` is `description`, `model`, `context` or `workspace_prompt`, or `null` when the problem is elsewhere in the file (fix it by hand). For example: a context file that doesn't exist, one listed twice, a path outside the agent's folder that `agent.toml` didn't already list (link the file into the folder instead), or an empty model. Nothing is written. |
+| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `context` or `workspace_prompt`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
 | 400 `not_tau` | The agent doesn't run on Tau. |
 | 404 `unknown_agent` | No agent by that name is registered. |
 | 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
-| 409 | `uncommitted` (`agent.toml` has changes git hasn't committed), `repo_busy`, `repo_moved` or `symlink`, as for [saving a file](#save-a-file). |
+| 409 `symlink` | `agent.toml` is a symlink (on disk, or in git's last commit): edit the file it points to by hand. |
+| 409 | `uncommitted` (`agent.toml` has changes git hasn't committed), `repo_busy` or `repo_moved`, as for [saving a file](#save-a-file). |
 | 503 `busy` | The repository's locks are held, as for saving a file. |
 
 A `changed` answer:
@@ -889,9 +892,11 @@ A `changed` answer:
 
 Providers and models are in Tau's order. `default` is the model Tau uses when an agent names none (`null` if Tau didn't say), and its provider has `"default": true`.
 
-tlon starts `tau --cwd <folder> --mode rpc` in the agent's folder (without `agent`, in the tlon home), sends `get_state` and `get_available_models`, and lets it exit. It never sends `set_model`, which would change Tau's saved default. Tau's RPC mode always makes a session (an empty transcript, a lock and an index entry), so tlon runs it with `TAU_HOME` set to a temporary folder that links to everything in yours except `sessions`, and deletes that folder afterwards. A file Tau replaces there, such as `credentials.json` when it refreshes a sign-in, is moved back into your Tau folder, unless that file changed meanwhile.
+tlon starts `tau --cwd <folder> --mode rpc` in the agent's folder (without `agent`, in the tlon home), sends `get_state` and `get_available_models`, and lets it exit. It never sends `set_model`, which would change Tau's saved default. It runs Tau with `TAU_OFFLINE=1`, so Tau answers from its own caches and makes no network call: it never refreshes a sign-in. Tau's RPC mode always makes a session (an empty transcript, a lock and an index entry), so tlon also sets `TAU_HOME` to a temporary folder only you can read: copies of your Tau folder's files and its `state`, empty `sessions`, `logs` and `cache`, and links to its other folders (extensions, prompts, themes). That folder is deleted afterwards, and nothing in it goes back: tlon never writes your Tau folder. Temporary folders a killed tlon left behind are deleted after an hour.
 
-Answers are kept in memory for 5 minutes per folder (`cached: true`); `refresh=1` asks Tau again. Requests for the same folder while Tau is being asked share that one process.
+If Tau can't answer that way (for example its default provider isn't signed in, or its offline cache lacks the default model), tlon asks `tau providers` instead and answers from its table: the providers whose credentials aren't `missing`, each with its default model first and the models Tau knows built in (their names are their ids). That answer adds `"partial": true` and a `note` to show; `default` is `null` there when Tau's default provider isn't signed in. Only when both fail is it a 502.
+
+Answers are kept in memory for 5 minutes per folder (`cached: true`); `refresh=1` asks Tau again. Tau is asked for one folder at a time, and requests for the same folder while it's being asked share that answer.
 
 | Answer | When |
 | --- | --- |
@@ -1066,7 +1071,7 @@ The commit is built without touching the repository's index (in a temporary one,
 | 503 | Another git process (often an agent committing) held the repository's locks for 10 seconds in all. Nothing changed; try again. tlon never deletes a lock. |
 | 200, `commit: null` | `text` is what the file already holds (nothing is written), or the file isn't in a git repository (it's written, not committed). |
 
-With `"push": true` tlon runs `git push` after committing (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
+With `"push": true` tlon runs `git push` after committing, if the branch tracks a remote (else it's skipped, with no error) (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
 
 Every 409 from saving or undoing has a `reason`:
 

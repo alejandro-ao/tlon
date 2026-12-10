@@ -19,13 +19,23 @@ from tlon import create, paths, registry, server, taumodels
 TOKEN = "secret-token"
 
 # `tau --mode rpc`, faked like the real one: it makes a session (transcript, lock, index) in
-# $TAU_HOME/sessions before answering, and may rotate credentials.json as a token refresh.
+# $TAU_HOME/sessions before answering. FAKE_TAU_WRITE makes it write to Tau's own files as
+# well (a token refresh, a settings migration, trust, extension state). `tau providers`
+# prints FAKE_TAU_TABLE.
 FAKE_TAU = r'''
 import json, os, sys, time, uuid
 home = os.environ["TAU_HOME"]
 log = sys.argv[0] + ".log"
 with open(log, "a") as out:
-    out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "home": home}) + "\n")
+    out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "home": home,
+                          "offline": os.environ.get("TAU_OFFLINE")}) + "\n")
+if sys.argv[1:] == ["providers"]:
+    if os.environ.get("FAKE_TAU_TABLE") is None:
+        sys.exit(1)
+    print(os.environ["FAKE_TAU_TABLE"])
+    sys.exit(0)
+with open(sys.argv[0] + ".times", "a") as out:
+    out.write(f"start {time.time()}\n")
 if os.environ.get("FAKE_TAU_FAIL"):
     sys.stderr.write("Traceback (most recent call last):\n  boom\n")
     sys.stderr.write(f"Error: no key in {home}/providers.json\n")
@@ -37,11 +47,20 @@ open(os.path.join(folder, sid + ".jsonl"), "x").close()
 open(os.path.join(folder, "." + sid + ".jsonl.lock"), "w").close()
 with open(os.path.join(folder, "index.jsonl"), "a") as out:
     out.write(json.dumps({"id": sid}) + "\n")
-if os.environ.get("FAKE_TAU_ROTATE"):
+if os.environ.get("FAKE_TAU_WRITE"):
     tmp = os.path.join(home, ".credentials.json.tmp")
     open(tmp, "w").write('{"token": "rotated"}\n')
     os.replace(tmp, os.path.join(home, "credentials.json"))
+    open(os.path.join(home, "providers.json"), "w").write("migrated\n")
+    with open(os.path.join(home, "trust.json"), "a") as out:
+        out.write("more\n")
+    open(os.path.join(home, "new.json"), "w").write("{}")
+    os.makedirs(os.path.join(home, "state", "extensions"), exist_ok=True)
+    open(os.path.join(home, "state", "extensions", "x.json.lock"), "w").close()
+    open(os.path.join(home, "logs", "agent-calls.jsonl"), "a").write("x\n")
 time.sleep(float(os.environ.get("FAKE_TAU_DELAY") or 0))
+with open(sys.argv[0] + ".times", "a") as out:
+    out.write(f"end {time.time()}\n")
 def model(provider, id_, name=None):
     return {"provider": provider, "id": id_, "name": name or id_.upper(), "api": "x"}
 models = [model("openai-codex", "gpt-6.2-sol", "GPT 6.2 Sol"), model("openai-codex", "gpt-6.1")]
@@ -76,6 +95,10 @@ def env(tmp_path, monkeypatch):
     (tau_home / "sessions").mkdir(parents=True)
     (tau_home / "providers.json").write_text('{"default": "openai-codex"}\n')
     (tau_home / "credentials.json").write_text('{"token": "old"}\n')
+    (tau_home / "trust.json").write_text("{}\n")
+    (tau_home / "logs").mkdir()
+    (tau_home / "extensions" / "mine").mkdir(parents=True)
+    (tau_home / "extensions" / "mine" / "index.py").write_text("# an extension\n")
     monkeypatch.setenv("TAU_HOME", str(tau_home))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -84,7 +107,7 @@ def env(tmp_path, monkeypatch):
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     taumodels.clear()
-    yield {"tau_home": tau_home, "log": bin_dir / "tau.log"}
+    yield {"tau_home": tau_home, "log": bin_dir / "tau.log", "times": bin_dir / "tau.times"}
     taumodels.clear()
 
 
@@ -173,6 +196,7 @@ def test_models_grouped_cached_and_no_session_left(api, env, agent):
     assert start["argv"] == ["--cwd", str(agent.resolve()), "--mode", "rpc"]
     assert Path(start["cwd"]).resolve() == agent.resolve()
     assert start["home"] != str(env["tau_home"])  # a temporary TAU_HOME
+    assert start["offline"] == "1"  # no discovery, so no sign-in refresh
     assert [e["command"] for e in log[1:]] == ["get_state", "get_available_models"]
     assert sessions(env["tau_home"]) == []  # no transcript, lock or index left behind
     assert not Path(start["home"]).exists()
@@ -194,14 +218,95 @@ def test_models_grouped_cached_and_no_session_left(api, env, agent):
     assert Path(last["cwd"]).resolve() == paths.home().resolve()
 
 
-def test_models_keep_what_tau_writes_outside_sessions(api, env, agent, monkeypatch):
-    monkeypatch.setenv("FAKE_TAU_ROTATE", "1")
-    code, _ = api("GET", "/api/v1/tau/models?agent=demo")
-    assert code == 200
-    creds = env["tau_home"] / "credentials.json"
-    assert creds.read_text() == '{"token": "rotated"}\n' and not creds.is_symlink()
+def tree(folder: Path) -> dict:
+    return {str(p.relative_to(folder)): (p.read_bytes() if p.is_file() else None)
+            for p in sorted(folder.rglob("*"))}
+
+
+def test_models_never_write_the_real_tau_home(api, env, agent, monkeypatch):
+    monkeypatch.setenv("FAKE_TAU_WRITE", "1")
+    before = tree(env["tau_home"])
+    code, data = api("GET", "/api/v1/tau/models?agent=demo")
+    assert code == 200, data
+    assert tree(env["tau_home"]) == before  # every file byte for byte, and no new entry
+    scratch = Path(json.loads(env["log"].read_text().splitlines()[0])["home"])
+    assert not scratch.exists()  # its copies (credentials too) are gone
+    assert (env["tau_home"] / "extensions" / "mine" / "index.py").exists()  # links only
+
+
+def test_models_remove_old_scratch_folders(api, env, agent, tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    keep = tmp_path / "outside" / "file.txt"
+    keep.parent.mkdir()
+    keep.write_text("not ours")
+    old = tmp_path / "tmp" / "tlon-tau-old"
+    (old / "tau").mkdir(parents=True)
+    (old / "tau" / "credentials.json").write_text("{}")
+    (old / "tau" / "extensions").symlink_to(keep.parent)
+    fresh = tmp_path / "tmp" / "tlon-tau-fresh"
+    fresh.mkdir()
+    os.utime(old, (1, 1))
+    assert api("GET", "/api/v1/tau/models?agent=demo")[0] == 200
+    assert not old.exists() and fresh.exists()
+    assert keep.read_text() == "not ours"
+
+
+def test_models_ask_one_tau_at_a_time(api, env, agent, tmp_path, monkeypatch):
+    registry.add(make_agent(tmp_path / "other", 'name = "other"\n'))
+    monkeypatch.setenv("FAKE_TAU_DELAY", "0.5")
+    results = []
+    threads = [threading.Thread(target=lambda n=n: results.append(
+        api("GET", f"/api/v1/tau/models?agent={n}"))) for n in ("demo", "other")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [code for code, _ in results] == [200, 200]
+    marks = [line.split() for line in env["times"].read_text().splitlines()]
+    assert [kind for kind, _ in marks] == ["start", "end", "start", "end"]  # not interleaved
+
+
+TABLE = "\n".join([
+    " \tanthropic\tanthropic\tclaude-x\tclaude-x,claude-y\tANTHROPIC_API_KEY\tmissing\turl\t60s",
+    "*\topenai-codex\topenai-codex\tgpt-6.2-sol\tgpt-6.1,gpt-6.2-sol\tKEY\tstored:openai-codex"
+    "\turl\t60s",
+    " \tgroq\topenai-compatible\tq/a\tq/a,q/b\tGROQ_API_KEY\tenv:GROQ_API_KEY\turl\t60s",
+])
+
+
+def test_models_fall_back_to_tau_providers(api, env, agent, monkeypatch):
+    monkeypatch.setenv("FAKE_TAU_FAIL", "1")
+    monkeypatch.setenv("FAKE_TAU_TABLE", TABLE)
+    code, data = api("GET", "/api/v1/tau/models?agent=demo")
+    assert code == 200, data
+    assert data == {
+        "providers": [{"name": "openai-codex", "default": True,
+                       "models": [{"id": "gpt-6.2-sol", "name": "gpt-6.2-sol"},
+                                  {"id": "gpt-6.1", "name": "gpt-6.1"}]},
+                      {"name": "groq", "default": False,
+                       "models": [{"id": "q/a", "name": "q/a"}, {"id": "q/b", "name": "q/b"}]}],
+        "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"},
+        "partial": True, "note": data["note"], "cached": False}
+    assert "signed in" in data["note"]
     assert sessions(env["tau_home"]) == []
-    assert not [p for p in env["tau_home"].iterdir() if p.name.startswith(".")]
+    starts = [json.loads(line) for line in env["log"].read_text().splitlines()]
+    assert starts[-1]["argv"] == ["providers"] and starts[-1]["offline"] == "1"
+
+
+def test_models_when_tau_s_default_provider_isn_t_signed_in(api, env, agent, monkeypatch):
+    monkeypatch.setenv("FAKE_TAU_FAIL", "1")
+    monkeypatch.setenv("FAKE_TAU_TABLE", TABLE.replace("stored:openai-codex", "missing"))
+    code, data = api("GET", "/api/v1/tau/models?agent=demo")
+    assert code == 200, data
+    assert data["default"] is None and data["partial"] is True
+    assert [p["name"] for p in data["providers"]] == ["groq"]
+    monkeypatch.setenv("FAKE_TAU_TABLE", TABLE.replace("stored:openai-codex", "missing")
+                       .replace("env:GROQ_API_KEY", "missing"))
+    code, data = api("GET", "/api/v1/tau/models?agent=demo&refresh=1")
+    assert (code, data["reason"]) == (502, "tau_failed")  # nothing signed in: the RPC's error
 
 
 def test_models_requests_at_once_share_one_tau(api, env, agent, monkeypatch):
@@ -360,18 +465,21 @@ def test_validation_writes_nothing(api, env, agent):
     before = (agent / "agent.toml").read_bytes()
     head = git(paths.home(), "rev-parse", "HEAD")
     cases = [
-        ({"context": ["MISSION.md", "GONE.md"]}, "context", "GONE.md doesn't exist"),
+        ({"context": ["MISSION.md", "GONE.md"]}, "context", "GONE.md doesn't exist",
+         "GONE.md"),
         ({"context": ["../../USER.md"]}, "context",
-         "../../USER.md is outside the agent's folder; link it into the folder instead"),
-        ({"context": ["MISSION.md", "./MISSION.md"]}, "context", "./MISSION.md is listed twice"),
-        ({"model": ""}, "model", "the model can't be empty; pick one, or Tau's default"),
-        ({"model": "a b"}, "model", "a model is `provider/id`, without spaces"),
+         "../../USER.md is outside the agent's folder; link it into the folder instead",
+         "../../USER.md"),
+        ({"context": ["MISSION.md", "./MISSION.md"]}, "context", "./MISSION.md is listed twice",
+         "./MISSION.md"),
+        ({"model": ""}, "model", "the model can't be empty; pick one, or Tau's default", None),
+        ({"model": "a b"}, "model", "a model is `provider/id`, without spaces", None),
     ]
-    for fields, field, message in cases:
+    for fields, field, message, path in cases:
         for dry_run in (True, False):
             code, data = put(api, {"base": base, "dry_run": dry_run, **fields})
-            assert (code, data) == (400, {"error": message, "reason": "invalid",
-                                          "field": field}), fields
+            expected = {"error": message, "reason": "invalid", "field": field}
+            assert (code, data) == (400, {**expected, **({"path": path} if path else {})})
     for body in ({"base": base, "model": 3}, {"base": base, "context": "MISSION.md"},
                  {"base": base, "workspace_prompt": "no"}, {"base": base, "name": "x"},
                  {"description": "x"}, {"base": base, "push": "yes"}):
@@ -468,3 +576,165 @@ def test_save_pushes(api, env, agent, tmp_path):
     code, data = put(api, {"base": settings(api)["hash"], "description": "x", "push": True})
     assert code == 200 and data["pushed"] is True and data["push_error"] is None
     assert git(remote, "rev-parse", "HEAD") == data["sha"]
+
+
+def test_save_without_an_upstream_skips_the_push(api, env, agent):
+    code, data = put(api, {"base": settings(api)["hash"], "description": "x", "push": True})
+    assert code == 200 and data["pushed"] is False and data["push_error"] is None
+
+
+def test_push_failure_is_scrubbed(api, env, agent, tmp_path):
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(paths.home(), "remote", "add", "origin", str(remote))
+    git(paths.home(), "push", "-q", "-u", "origin", "HEAD")
+    git(paths.home(), "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    code, data = put(api, {"base": settings(api)["hash"], "description": "x", "push": True})
+    assert code == 200 and data["committed"] is True and data["pushed"] is False
+    assert data["push_error"] and str(tmp_path) not in data["push_error"]
+    assert data["sha"] == git(paths.home(), "rev-parse", "HEAD")  # the commit is safe
+
+
+def test_multi_line_values(api, env, agent):
+    multi = TOML.replace('context = ["MISSION.md", "USER.md", "MEMORY.md"]',
+                         'context = [\n  "MISSION.md",\n  "USER.md",\n] # the files')
+    (agent / "agent.toml").write_text(multi)
+    git(paths.home(), "commit", "-qam", "multi")
+    code, data = put(api, {"base": settings(api)["hash"], "context": ["USER.md"]})
+    assert code == 200, data
+    assert 'context = ["USER.md"] # the files\n' in (agent / "agent.toml").read_text()
+
+    inner = TOML.replace('context = ["MISSION.md", "USER.md", "MEMORY.md"]',
+                         'context = [\n  "MISSION.md",  # first\n  "USER.md",\n]')
+    (agent / "agent.toml").write_text(inner)
+    git(paths.home(), "commit", "-qam", "inner")
+    code, data = put(api, {"base": settings(api)["hash"], "context": ["USER.md"]})
+    assert (code, data["reason"], data["field"]) == (400, "invalid", "context")
+    assert "edit agent.toml by hand" in data["error"]
+    assert (agent / "agent.toml").read_text() == inner
+    code, data = put(api, {"base": settings(api)["hash"], "description": "fine"})
+    assert code == 200, data  # other fields still save
+
+
+@pytest.mark.parametrize("models", ['models = { tau = "p/m" }\n', 'models.tau = "p/m"\n'])
+def test_inline_models_are_refused(api, env, tmp_path, models):
+    folder = make_agent(tmp_path / "ext", 'name = "demo"\n' + models)
+    registry.add(folder)
+    before = (folder / "agent.toml").read_bytes()
+    code, data = put(api, {"base": settings(api)["hash"], "model": "p/n"})
+    assert (code, data["reason"], data["field"]) == (400, "invalid", "model")
+    assert (folder / "agent.toml").read_bytes() == before
+
+
+def test_crlf_endings_are_kept(api, env, tmp_path):
+    folder = make_agent(tmp_path / "ext", 'name = "demo"\r\ndescription = "x"\r\n\r\n'
+                                          '[jobs.a]\r\nschedule = "daily 07:00"\r\n'
+                                          'prompt = "p"\r\n')
+    registry.add(folder)
+    code, data = put(api, {"base": settings(api)["hash"], "description": "y", "model": "p/m"})
+    assert code == 200, data
+    assert (folder / "agent.toml").read_bytes() == (
+        b'name = "demo"\r\ndescription = "y"\r\n\r\n[models]\r\ntau = "p/m"\r\n\r\n'
+        b'[jobs.a]\r\nschedule = "daily 07:00"\r\nprompt = "p"\r\n')
+
+
+def test_symlinked_agent_toml_is_refused(api, env, tmp_path):
+    folder = make_agent(tmp_path / "ext")
+    real = tmp_path / "dotfiles.toml"
+    (folder / "agent.toml").rename(real)
+    (folder / "agent.toml").symlink_to(real)
+    registry.add(folder)
+    data = settings(api)
+    assert data["editable"] is False and "symlink" in data["error"]
+    code, data = put(api, {"base": data["hash"], "description": "y"})
+    assert (code, data["reason"]) == (409, "symlink")
+    assert (folder / "agent.toml").is_symlink() and "Demo agent" in real.read_text()
+
+
+def test_untracked_agent_toml_is_written_not_committed(api, env, tmp_path):
+    repo = tmp_path / "repo"
+    folder = make_agent(repo / "demo")
+    git(repo, "init", "-q")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    registry.add(folder)
+    code, data = put(api, {"base": settings(api)["hash"], "description": "y"})
+    assert code == 200, data
+    assert (data["sha"], data["committed"]) == (None, False)
+    assert 'description = "y"' in (folder / "agent.toml").read_text()
+    assert git(repo, "log", "--format=%s") == "init"
+
+
+def test_missing_agent_toml(api, env, tmp_path):
+    folder = make_agent(tmp_path / "ext")
+    registry.add(folder)  # registered by path, so it stays known without its agent.toml
+    (folder / "agent.toml").unlink()
+    data = settings(api)
+    assert data["editable"] is False and data["hash"] is None
+    assert data["error"] == "no agent.toml in demo"
+    code, data = put(api, {"base": "x", "description": "y"})
+    assert (code, data["reason"], data["field"]) == (400, "invalid", None)
+
+
+def test_links_and_paths_outside_by_their_real_place(api, env, agent, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "notes.md").write_text("n")
+    (agent / "linked").symlink_to(outside)
+    (agent / "own").mkdir()
+    (agent / "own" / "a.md").write_text("a")
+    base = settings(api)["hash"]
+    code, data = put(api, {"base": base, "context": ["MISSION.md", "linked/notes.md"]})
+    assert (code, data["field"], data["path"]) == (400, "context", "linked/notes.md")
+    assert "outside the agent's folder" in data["error"]
+    code, data = put(api, {"base": base, "context": ["USER.md", "own/a.md", "MISSION.md"]})
+    assert code == 200, data  # USER.md: a link in the folder, like `tlon new` makes
+    git(paths.home(), "add", "-A")
+    git(paths.home(), "commit", "-qm", "links")
+    (agent / "agent.toml").write_text((agent / "agent.toml").read_text().replace(
+        '"MISSION.md"]', '"MISSION.md", "linked/notes.md"]'))
+    git(paths.home(), "commit", "-qam", "by hand")
+    data = settings(api)
+    assert data["context_files"] == [
+        {"path": "USER.md", "link": True, "shared": True},
+        {"path": "own/a.md", "link": False, "shared": False},
+        {"path": "MISSION.md", "link": False, "shared": False},
+        {"path": "linked/notes.md", "link": True, "shared": True}]
+    code, data = put(api, {"base": data["hash"],  # already listed: it may stay
+                           "context": ["linked/notes.md", "MISSION.md"]})
+    assert code == 200, data
+
+
+def test_dry_runs_are_not_remembered_as_bases(api, env, agent):
+    from tlon import settings as module
+
+    base = settings(api)["hash"]
+    code, dry = put(api, {"base": base, "description": "z", "dry_run": True})
+    assert code == 200
+    assert module._hash(dry["toml"].encode()) not in module._SEEN
+
+
+def test_context_file_save_without_an_upstream_skips_the_push(api, env, agent):
+    code, data = api("GET", "/api/v1/agents/demo/files?path=MISSION.md")
+    assert code == 200
+    code, data = api("PUT", "/api/v1/agents/demo/files?path=MISSION.md",
+                     {"text": "new", "base": data["hash"], "message": "m", "push": True})
+    assert code == 200 and data["commit"] and data["push_error"] is None
+
+
+def test_job_edits_keep_crlf_endings():
+    from tlon import jobs
+
+    text = 'name = "a"\r\n\r\n[jobs.x]\r\nschedule = "daily 07:00"\r\nprompt = "p"\r\n'
+    assert jobs.rewrite(text, "x", {"retries": 2}) == text + "retries = 2\r\n"
+
+
+def test_tau_s_boxed_errors_read_as_one_line():
+    from tlon.chat import _tidy
+
+    err = ("Usage: tau [OPTIONS]\nTry 'tau --help' for help.\n"
+           "╭─ Error ──────────────╮\n"
+           "│ Invalid value: Missing provider API key. Set OPENAI_API_KEY or run /login │\n"
+           "│ openai.                │\n"
+           "╰──────────────────────╯\n")
+    assert _tidy(err) == ("Invalid value: Missing provider API key. Set OPENAI_API_KEY or "
+                          "run /login openai.")
