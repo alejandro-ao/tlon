@@ -10,13 +10,14 @@ import json
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tests.test_threads import T0, assistant, call, chain, result, user
-from tlon import changes, chat, paths, registry, runs, server, threads
+from tlon import changes, chat, context, paths, registry, runs, server, threads
 
 TOKEN = "secret-token"
 SESSION = "sess-files"
@@ -326,3 +327,242 @@ def test_live_tool_calls_say_if_they_change_context(world):
         assert event["call"]["context"] is expected
     event = live._track({"type": "tool_start", "call": {"call_id": "b", "kind": "shell"}})
     assert "context" not in event["call"]
+
+
+# GET /threads/<id>/files
+
+
+def test_file_route_turn_and_chat(world, api):
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/post/x.json&turn=1")
+    assert code == 200
+    assert data == {"path": "drafts/post/x.json", "scope": "turn", "turn": 1, "context": False,
+                    "kind": "text", "created": False, "rewritten": False, "exact": True,
+                    "edits": 1, "added": 1, "removed": 1,
+                    "diff": ["@@ -1,4 +1,4 @@", " {", '   "text": "hello",', '-  "at": "9am"',
+                             '+  "at": "10am"', " }"],
+                    "diff_truncated": False,
+                    "after_text": '{\n  "text": "hello",\n  "at": "10am"\n}\n'}
+    code, data = api("GET", f"/threads/{SESSION}/files?path=./drafts/post/x.json&scope=chat")
+    assert code == 200 and data["created"] and data["exact"] and data["turn"] is None
+    assert data["edits"] == 2 and (data["added"], data["removed"]) == (4, 0)
+    code, data = api("GET", f"/threads/{SESSION}/files?path=MEMORY.md&turn=1")
+    assert data["context"] is True and "+- likes short posts" in data["diff"]
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/old.md&turn=2")
+    assert data["rewritten"] and data["diff"] == [] and data["added"] == 1
+    assert data["after_text"] == "a new draft\n"
+
+    # Changed outside the chat since: the chat's change is the agent's own edits.
+    (world.root / "drafts" / "post" / "x.json").write_text('{\n  "text": "bye",\n  "at": "11"\n}\n')
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/post/x.json&scope=chat")
+    assert code == 200 and data["exact"] is False and data["added"] == 5
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/post/x.json&turn=0")
+    assert data["exact"] is True and data["added"] == 4  # before the change: still exact
+
+
+def test_file_route_images_binary_and_limits(world, api, monkeypatch):
+    s = world.session
+    s.say(300, "chart and blob")
+    s.write(310, "drafts/chart.svg", "<svg/>")
+    s.write(312, "drafts/blob.txt", "x")
+    s.write(314, "drafts/big.md", "line\n" * 50)
+    s.reply(316, "Done.")
+    s.save(world.tmp / "tau")
+    (world.root / "drafts" / "blob.txt").write_bytes(b"\x00\x01")
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/chart.svg&turn=3")
+    assert code == 200 and data["kind"] == "image" and data["diff"] == []
+    assert data["after_text"] is None and data["created"] is True
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/blob.txt&scope=chat")
+    assert code == 200 and data["kind"] == "binary" and data["after_text"] is None
+    monkeypatch.setattr(changes, "DIFF_LINES", 10)
+    monkeypatch.setattr(changes, "MAX_READ", 100)
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/big.md&turn=3")
+    assert data["diff_truncated"] is True and len(data["diff"]) == 10 and data["added"] == 50
+    assert data["after_text"] is None  # over the read limit
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/big.md&scope=chat")
+    assert data["exact"] is False and data["added"] == 50  # too big to read: saved diffs
+
+
+@pytest.mark.parametrize("query,code,reason", [
+    ("turn=1", 400, "bad_args"),
+    ("path=MEMORY.md", 400, "bad_args"),
+    ("path=MEMORY.md&turn=9", 400, "bad_args"),
+    ("path=MEMORY.md&turn=x", 400, "bad_args"),
+    ("path=MEMORY.md&turn=1&scope=week", 400, "bad_args"),
+    ("path=../beta/MEMORY.md&turn=1", 403, "outside"),
+    ("path=/etc/hosts&turn=1", 403, "outside"),
+    ("path=drafts/never.md&turn=1", 404, "missing"),
+    ("path=MEMORY.md&turn=0", 404, "missing"),
+])
+def test_file_route_errors(world, api, query, code, reason):
+    got, data = api("GET", f"/threads/{SESSION}/files?{query}")
+    assert (got, data["reason"]) == (code, reason)
+    no_absolute_paths(data, world.tmp)
+
+
+def test_file_route_unknown_session_and_deleted_file(world, api):
+    code, data = api("GET", "/threads/nope/files?path=MEMORY.md&turn=1")
+    assert (code, data["reason"]) == (404, "unknown_session")
+    (world.root / "drafts" / "post" / "x.json").unlink()
+    code, data = api("GET", f"/threads/{SESSION}/files?path=drafts/post/x.json&turn=1")
+    assert (code, data["reason"]) == (404, "missing")
+    no_absolute_paths(data, world.tmp)
+    code, data = api("GET", f"/threads/{SESSION}/files?path={world.root}/MEMORY.md&turn=1")
+    assert code == 200 and data["context"] is True  # an absolute path to a context file
+
+
+# GET /threads/<id>/turns/<n>/learned
+
+
+def test_learned(world, api):
+    code, data = api("GET", f"/threads/{SESSION}/turns/1/learned")
+    assert code == 200
+    assert data["summary"] == "remember short posts"
+    assert data["commits"] == [{"sha": world.learned, "short": world.learned[:7],
+                                "subject": "demo: remember short posts"}]
+    assert data["files"] == [{"path": "MEMORY.md", "skill": None, "added": 1, "removed": 0,
+                              "diff": data["files"][0]["diff"], "diff_truncated": False,
+                              "exact": True, "created": False, "rewritten": False}]
+    code, data = api("GET", f"/threads/{SESSION}/turns/2/learned")
+    assert [f["path"] for f in data["files"]] == [".agents/skills/posting/SKILL.md"]
+    assert data["files"][0]["skill"] == "posting" and data["summary"] == "tidy the posting skill"
+    code, data = api("GET", f"/threads/{SESSION}/turns/0/learned")
+    assert data == {"turn": 0, "summary": None, "files": [], "commits": []}
+    assert api("GET", f"/threads/{SESSION}/turns/7/learned")[1]["reason"] == "bad_args"
+    assert api("GET", "/threads/nope/turns/0/learned")[1]["reason"] == "unknown_session"
+
+
+def test_learned_ignores_commits_outside_the_turn(world, api):
+    memory = world.root / "MEMORY.md"
+    memory.write_text(memory.read_text() + "- later\n")
+    commit_all(world.home, "demo: much later", at(10_000))
+    code, data = api("GET", f"/threads/{SESSION}/turns/1/learned")
+    assert [c["subject"] for c in data["commits"]] == ["demo: remember short posts"]
+
+
+# POST /threads/<id>/files/undo
+
+
+def head(repo: Path) -> str:
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_undo_clean_then_redo(world, api):
+    memory = world.root / "MEMORY.md"
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert code == 200
+    assert data == {"sha": head(world.home), "short": data["short"], "path": "MEMORY.md",
+                    "pushed": False, "push_error": None}
+    assert memory.read_text() == MEMORY
+    message = git(world.home, "log", "-1", "--format=%B")
+    assert message.splitlines()[0] == "demo: undo “remember short posts” from chat"
+    assert context.TRAILER in message and str(world.tmp) not in message
+    assert git(world.home, "status", "--porcelain") == ""
+    assert git(world.home, "show", "--name-only", "--format=", "HEAD") == "agents/demo/MEMORY.md"
+    code, data = api("GET", "/agents/demo/commits?context=1&limit=1")
+    assert data["commits"][0]["by"] == "you"
+    assert data["commits"][0]["title"] == "undo “remember short posts” from chat"
+
+    code, data = api("POST", f"/agents/demo/commits/{head(world.home)}/revert", {})
+    assert code == 200 and "- likes short posts" in memory.read_text()
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert code == 200 and memory.read_text() == MEMORY
+
+
+def test_undo_three_way_and_conflict(world, api):
+    memory = world.root / "MEMORY.md"
+    memory.write_text(memory.read_text().replace("- six\n", "- six\n- seven\n"))
+    commit_all(world.home, "demo: seven", at(500))
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert code == 200 and memory.read_text() == MEMORY.replace("- six\n", "- six\n- seven\n")
+
+    git(world.home, "revert", "--no-edit", "HEAD")  # the line is back
+    memory.write_text(memory.read_text().replace("- likes short posts\n- four\n",
+                                                 "- likes short posts!\n- four\n"))
+    commit_all(world.home, "demo: stress it", at(600))
+    before = head(world.home)
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert (code, data["reason"]) == (409, "changed_outside")
+    assert head(world.home) == before and "short posts!" in memory.read_text()
+    no_absolute_paths(data, world.tmp)
+
+
+def test_undo_merges_with_later_turns(world, api):
+    memory, s = world.root / "MEMORY.md", world.session
+    s.say(300, "renumber")
+    s.edit(310, "MEMORY.md", ("- six\n", "- 6\n"))
+    s.reply(312, "Renumbered.")
+    s.say(400, "stress it")
+    s.edit(410, "MEMORY.md", ("- likes short posts\n", "- likes very short posts\n"))
+    s.reply(412, "Stressed.")
+    s.save(world.tmp / "tau")
+    commit_all(world.home, "demo: later turns", at(420))
+    before = head(world.home)
+    # Turn 4 changed the same line since: a conflict, and nothing is written.
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert (code, data["reason"]) == (409, "conflict")
+    assert data["error"] == "MEMORY.md changed since in the same lines; undo it from Context " \
+                            "and skills"
+    assert head(world.home) == before and "very short" in memory.read_text()
+    # Turn 3's change is elsewhere: undoing it keeps turn 4's.
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 3})
+    assert code == 200
+    assert memory.read_text() == MEMORY.replace("- three\n", "- three\n- likes very short posts\n")
+    assert git(world.home, "log", "-1", "--format=%s") == \
+        "demo: undo “later turns” from chat"
+
+
+def test_undo_refusals(world, api):
+    undo = f"/threads/{SESSION}/files/undo"
+    code, data = api("POST", undo, {"path": "drafts/post/x.json", "turn": 1})
+    assert (code, data["reason"]) == (403, "not_context")
+    assert api("POST", undo, {"path": "MEMORY.md", "turn": 0})[1]["reason"] == "missing"
+    assert api("POST", undo, {"path": "MEMORY.md"})[1]["reason"] == "bad_args"
+    assert api("POST", undo, {"turn": 1})[1]["reason"] == "bad_args"
+    assert api("POST", undo, {"path": "MEMORY.md", "turn": 1, "push": "yes"})[0] == 400
+    assert api("POST", "/threads/nope/files/undo",
+               {"path": "MEMORY.md", "turn": 1})[1]["reason"] == "unknown_session"
+
+    memory = world.root / "MEMORY.md"
+    memory.write_text(memory.read_text() + "- not committed\n")
+    code, data = api("POST", undo, {"path": "MEMORY.md", "turn": 1})
+    assert (code, data["reason"]) == (409, "uncommitted")
+    git(world.home, "checkout", "--", "agents/demo/MEMORY.md")
+
+    memory.write_text(memory.read_text().replace("- likes short posts\n", "- likes long\n"))
+    commit_all(world.home, "demo: changed my mind", at(800))
+    code, data = api("POST", undo, {"path": "MEMORY.md", "turn": 1})
+    assert (code, data["reason"]) == (409, "changed_outside")
+    no_absolute_paths(data, world.tmp)
+
+
+def test_undo_waits_for_the_index_lock(world, api, monkeypatch):
+    lock = world.home / ".git" / "index.lock"
+    monkeypatch.setattr(context, "LOCK_TIMEOUT", 0.3)
+    lock.write_text("")
+    before = head(world.home)
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert (code, data["reason"]) == (503, "busy") and lock.exists()  # never deleted
+    assert head(world.home) == before and "short posts" in (world.root / "MEMORY.md").read_text()
+    no_absolute_paths(data, world.tmp)
+
+    monkeypatch.setattr(context, "LOCK_TIMEOUT", 10)
+    threading.Timer(0.5, lock.unlink).start()
+    started = time.monotonic()
+    code, data = api("POST", f"/threads/{SESSION}/files/undo", {"path": "MEMORY.md", "turn": 1})
+    assert code == 200 and time.monotonic() - started >= 0.4
+    assert (world.root / "MEMORY.md").read_text() == MEMORY
+
+
+def test_undo_a_skill_and_push(world, api):
+    remote = world.tmp / "remote.git"
+    git(world.tmp, "init", "-q", "--bare", str(remote))
+    git(world.home, "remote", "add", "origin", str(remote))
+    git(world.home, "push", "-q", "-u", "origin", "HEAD")
+    skill = world.root / ".agents" / "skills" / "posting" / "SKILL.md"
+    code, data = api("POST", f"/threads/{SESSION}/files/undo",
+                     {"path": ".agents/skills/posting/SKILL.md", "turn": 2, "push": True})
+    assert code == 200 and data["pushed"] is True
+    assert "no emoji" not in skill.read_text()
+    assert git(world.home, "log", "-1", "--format=%s") == \
+        "demo: undo “tidy the posting skill” from chat"
+    assert git(remote, "rev-parse", "HEAD") == head(world.home)

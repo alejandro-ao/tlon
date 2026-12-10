@@ -14,12 +14,14 @@ import os
 import posixpath
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tlon import attachments, context, threads
 
 MAX_READ = context.MAX_TEXT  # bytes of a file tlon reads to reconstruct it
 DIFF_LINES = context.DIFF_LINES
+COMMIT_GRACE = timedelta(minutes=2)  # a turn's commit may land just after its last step
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 BOM = "﻿"
 
@@ -33,6 +35,14 @@ class Unknown:
 
 UNKNOWN = Unknown()
 # A state is a file's text, None when the file doesn't exist, or UNKNOWN.
+
+
+class Refused(Exception):
+    """An answer other than 200: `code`, and `reason` for the error JSON."""
+
+    def __init__(self, code: int, reason: str, message: str):
+        super().__init__(message)
+        self.code, self.reason = code, reason
 
 
 # Paths
@@ -431,3 +441,155 @@ def annotate(turns: list[dict], files: dict[str, File], context_files) -> None:
             else:
                 entry.update(added=found["added"], removed=found["removed"],
                              rewritten=found["rewritten"])
+
+
+# Commits made during a turn
+
+
+def _when(stamp: str | None) -> datetime | None:
+    if not stamp:
+        return None
+    try:
+        when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def turn_commits(root: Path, paths: list[str], turn: dict) -> list[dict]:
+    """Commits authored during the turn (from its start to 2 minutes after its end) that
+    touched any of these files, oldest first."""
+    start = _when(turn.get("started_at"))
+    if start is None or not paths:
+        return []
+    end = (_when(turn.get("ended_at")) or datetime.now(UTC)) + COMMIT_GRACE
+    by_repo: dict[Path, list[str]] = {}
+    for path in paths:
+        real = (Path(path) if os.path.isabs(path) else root / path).resolve()
+        repo = context._toplevel(real.parent)
+        if repo is not None and real.is_relative_to(repo):
+            by_repo.setdefault(repo, []).append(real.relative_to(repo).as_posix())
+    found = []
+    for repo, specs in by_repo.items():
+        try:
+            log = context._log(repo, f"--since={start.isoformat()}", specs=specs, stats=False)
+        except context.Refused:
+            continue
+        for commit in log:
+            when = context._parse(commit["authored"])
+            if when is not None and start <= when <= end:
+                found.append((when, commit))
+    found.sort(key=lambda pair: pair[0])
+    seen, out = set(), []
+    for _, commit in found:
+        if commit["sha"] not in seen:
+            seen.add(commit["sha"])
+            out.append({"sha": commit["sha"], "short": commit["short"],
+                        "subject": commit["subject"]})
+    return out
+
+
+# The routes' answers
+
+
+def _cap(lines: list[str]) -> dict:
+    return {"diff": lines[:DIFF_LINES], "diff_truncated": len(lines) > DIFF_LINES}
+
+
+def check_path(path, root: Path, context_files) -> str:
+    """A `path` argument as a key of `files_of`; Refused if it's missing or outside the
+    agent's folder (context files may be outside: the shared USER.md)."""
+    if not isinstance(path, str) or not path.strip():
+        raise Refused(400, "bad_args", "pass the file's `path`")
+    key = norm(threads.relative(path.strip(), root))
+    if context_files is not None and key in context_files:
+        return key
+    if os.path.isabs(key) or key == ".." or key.startswith("../") \
+            or not attachments.within(root.resolve(), (root / key).resolve()):
+        raise Refused(403, "outside", f"{shown(key)} isn't in the agent's folder")
+    return key
+
+
+def _exists(file: File, root: Path) -> bool:
+    if file.disk is not UNKNOWN:
+        return file.disk is not None
+    return (Path(file.path) if os.path.isabs(file.path) else root / file.path).is_file()
+
+
+def file_change(files: dict, root: Path, context_files, path, scope_name, turn) -> dict:
+    """GET /threads/<id>/files: one file's change in a turn (`scope_name` "turn") or in the
+    whole chat ("chat")."""
+    key = check_path(path, root, context_files)
+    file = files.get(key)
+    if file is None:
+        raise Refused(404, "missing", f"this conversation didn't write or edit {shown(key)}")
+    if not _exists(file, root):
+        raise Refused(404, "missing", f"{shown(key)} doesn't exist anymore")
+    found = scope(file, turn if scope_name == "turn" else None)
+    if found is None:
+        raise Refused(404, "missing", f"turn {turn} didn't write or edit {shown(key)}")
+    after = found["after"]
+    text = after if isinstance(after, str) and len(after.encode()) <= MAX_READ else None
+    return {"path": key, "scope": scope_name, "turn": turn,
+            "context": context_files is not None and key in context_files,
+            "kind": found["kind"], "created": found["created"],
+            "rewritten": found["rewritten"], "exact": found["exact"], "edits": found["edits"],
+            "added": found["added"], "removed": found["removed"], **_cap(found["diff"]),
+            "after_text": text}
+
+
+def learned(files: dict, root: Path, context_files, turn: dict) -> dict:
+    """GET /threads/<id>/turns/<n>/learned: the turn's changes to the agent's context files
+    and skills, and the commit it made of them."""
+    out = []
+    for entry in turn["files"]:
+        key = norm(entry["path"])
+        if context_files is None or key not in context_files or key not in files:
+            continue
+        found = scope(files[key], turn["index"])
+        if found is None:
+            continue
+        out.append({"path": key, "skill": context_files.skill(key),
+                    "added": found["added"], "removed": found["removed"], **_cap(found["diff"]),
+                    "exact": found["exact"], "created": found["created"],
+                    "rewritten": found["rewritten"]})
+    commits = turn_commits(root, [f["path"] for f in out], turn)
+    return {"turn": turn["index"],
+            "summary": context.title(commits[0]["subject"]) if commits else None,
+            "files": out, "commits": commits}
+
+
+def undo(agent, files: dict, root: Path, context_files, turn: dict, path, push) -> dict:
+    """POST /threads/<id>/files/undo: take one turn's change out of one context file, in a
+    new commit."""
+    if not isinstance(push, bool):
+        raise Refused(400, "bad_args", "`push` must be true or false")
+    if not isinstance(path, str) or not path.strip():
+        raise Refused(400, "bad_args", "pass the file's `path`")
+    key = norm(threads.relative(path.strip(), root))
+    if context_files is None or key not in context_files:
+        raise Refused(403, "not_context",
+                      f"{shown(key)} isn't one of the agent's context files or skills; only "
+                      "those can be undone here")
+    file = files.get(key)
+    found = scope(file, turn["index"]) if file else None
+    if found is None:
+        raise Refused(404, "missing", f"turn {turn['index']} didn't write or edit {shown(key)}")
+    if found["kind"] != "text":
+        raise Refused(400, "bad_args", f"{shown(key)} isn't text")
+    if not found["exact"]:
+        raise Refused(409, "changed_outside",
+                      f"{key} also changed outside this chat; undo it from Context and skills")
+    if found["rewritten"] or not isinstance(found["after"], str):
+        raise Refused(409, "rewritten", f"tlon doesn't know what {key} held before it was "
+                                        "rewritten; undo it from Context and skills")
+    label = key if not os.path.isabs(key) else os.path.basename(key)
+    commits = turn_commits(root, [key], turn)
+    if commits:
+        label = context.title(commits[0]["subject"])
+    message = f"{agent.name}: undo “{label}” from chat"
+    target = Path(key) if os.path.isabs(key) else root / key
+    named = os.path.basename(key) if os.path.isabs(key) else key  # errors never say where
+    done = context.undo_change(agent, target, named, found["before"], found["after"], message,
+                               push)
+    return {**done, "path": key}

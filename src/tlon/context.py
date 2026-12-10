@@ -999,6 +999,92 @@ def save(agent: Agent, path: str, body: dict) -> dict:
             "push_error": error}
 
 
+def undo_change(agent: Agent, file: Path, path: str, before: str | None, after: str,
+                message: str, push: bool = False) -> dict:
+    """POST /threads/<id>/files/undo: put back one context file as it was before a chat's
+    change (`before` → `after`), keeping later changes (a 3-way merge), and commit only it,
+    the way saves are committed. `before` None means the change created the file: undoing it
+    deletes it. `path` is the file as the API names it."""
+    deadline = Deadline()
+    with WRITING:
+        try:
+            current = file.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError:
+            raise Failed(f"couldn't read {path}") from None
+        target = _undone(current, before, after, path)
+        if target == current:
+            raise Conflict(f"{path} is already as it was before that change",
+                           reason="already_undone", files=[path])
+        real = file.resolve()
+        repo = _toplevel(real.parent)
+        done = {"sha": None, "short": None, "path": path, "pushed": False, "push_error": None}
+        rel = real.relative_to(repo).as_posix() if repo and real.is_relative_to(repo) else None
+        if repo is None or rel is None \
+                or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0:
+            _put_plain(file, target)  # not in git: nothing to commit
+            return done
+        if repo != _toplevel(agent.path):
+            raise Invalid(f"{path} is in another repository; undo it there", reason="linked")
+        head = _ready(repo)
+        if _dirty(repo, rel):
+            raise _uncommitted(path)
+        if _behind_symlink(repo, rel):
+            raise Conflict(f"{path} is now behind a symlink; can't undo it here",
+                           reason="symlink", files=[path])
+        mode = (_blob(repo, head, rel) or (b"", "100644"))[1]
+        writes = {rel: None if target is None else (target, mode)}
+        new = _commit_tree(repo, head, writes, [message, TRAILER])
+        if new is None:
+            raise Conflict(f"{path} is already as it was before that change",
+                           reason="already_undone", files=[path])
+
+        def still() -> None:
+            try:
+                now = file.read_bytes()
+            except FileNotFoundError:
+                now = None
+            if now != current or _dirty(repo, rel):
+                raise _uncommitted(path)
+
+        _land(repo, head, new, writes, deadline, still)
+        made = _log(repo, "-n1", new, specs=[rel], merges=True, stats=False)
+    pushed, error = _push(repo) if push else (False, None)
+    commit = made[0] if made else {"sha": new, "short": new[:7]}
+    return {**done, "sha": commit["sha"], "short": commit["short"], "pushed": pushed,
+            "push_error": error}
+
+
+def _undone(current: bytes | None, before: str | None, after: str, path: str) -> bytes | None:
+    """The file with a change from `before` to `after` taken out of `current`: `before` if
+    nothing changed since, else a 3-way merge; Conflict if later changes overlap it."""
+    after_data = after.encode("utf-8")
+    before_data = None if before is None else before.encode("utf-8")
+    if current == after_data:
+        return before_data
+    if current is None or before_data is None:
+        raise Conflict(f"{path} changed since; undo it from Context and skills",
+                       reason="conflict", files=[path])
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for name, data in (("current", current), ("after", after_data),
+                           ("before", before_data)):
+            (folder / name).write_bytes(data)
+        result = _run(folder, "merge-file", "-p", "current", "after", "before")
+    if result.returncode != 0:
+        raise Conflict(f"{path} changed since in the same lines; undo it from Context and "
+                       "skills", reason="conflict", files=[path])
+    return result.stdout
+
+
+def _put_plain(file: Path, data: bytes | None) -> None:
+    if data is None:
+        file.unlink(missing_ok=True)
+    else:
+        _write(file.resolve() if file.is_symlink() else file, data)
+
+
 def _binary(data: bytes) -> bool:
     return b"\0" in data[:8000]
 
