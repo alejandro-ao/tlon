@@ -407,6 +407,11 @@ class Tau:
         cmd = [*self._base(agent), "--mode", "rpc"]
         return [*cmd, "--session", session_id] if session_id else cmd
 
+    def models_rpc(self, cwd: Path) -> list[str]:
+        """`tau --mode rpc` in a folder with no model, context or session of an agent: to
+        ask what Tau itself offers (its default model, the providers it's signed in to)."""
+        return ["tau", "--cwd", str(cwd), "--mode", "rpc"]
+
     def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
         return pi_rpc_events(event, root)
 
