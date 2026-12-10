@@ -314,3 +314,30 @@ def test_workspace_prompt_must_be_a_bool(tmp_path):
     toml.write_text('workspace_prompt = "no"\n' + toml.read_text())
     with pytest.raises(AgentError, match="workspace_prompt"):
         manifest.load(folder)
+
+
+def test_workspace_prompt_reaches_every_command_and_writes_nothing(tmp_path, monkeypatch):
+    folder = make_agent(tmp_path / "a")
+    before = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    agent = manifest.load(folder)
+    prompt = str(harnesses.WORKSPACE_PROMPT)
+    for name in ("tau", "pi"):
+        harness = harnesses.get(name)
+        for cmd in (harness.chat(agent, "s1", []), harness.run(agent, "s1", "task", []),
+                    harness.resume(agent, "s1", "more", [])):
+            assert cmd[cmd.index(prompt) - 1] == "--append-system-prompt"
+    assert prompt in harnesses.get("tau").rpc(agent, "s1")
+    assert sorted(str(p.relative_to(folder)) for p in folder.rglob("*")) == before
+
+    # A file that isn't there is left out: Tau and pi would read the path as the prompt.
+    monkeypatch.setattr(harnesses, "WORKSPACE_PROMPT", tmp_path / "gone.md")
+    assert str(tmp_path / "gone.md") not in harnesses.get("tau").chat(agent, "s1", [])
+    assert "--append-system-prompt" not in harnesses.get("claude").chat(
+        manifest.load(make_agent(tmp_path / "b", 'name = "bare"\n')), "s1", [])
+
+
+def test_claude_agent_with_no_context_gets_only_the_workspace_prompt(tmp_path):
+    agent = manifest.load(make_agent(tmp_path / "a", 'name = "bare"\n'))
+    cmd = harnesses.get("claude").chat(agent, "s1", [])
+    assert cmd[cmd.index("--append-system-prompt") + 1] == (
+        harnesses.WORKSPACE_PROMPT.read_text().strip())

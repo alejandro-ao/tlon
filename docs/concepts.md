@@ -90,6 +90,8 @@ Each harness loads an agent a little differently:
 | Permissions | None | None | `--permission-mode bypassPermissions`: full permissions, nothing asks for approval |
 | Session id | Picked by tlon for headless runs; found afterwards for chats | Picked by tlon | Picked by tlon |
 
+pi reads its own `APPEND_SYSTEM.md` only when no `--append-system-prompt` is passed, so with the note on, a pi agent never gets it; Tau always reads its own. Claude Code keeps a session's system prompt from its first request (`--system-prompt-snapshot`), so a resumed session doesn't see a change to the note, or to the context files, until it's compacted.
+
 Claude Code also loads your own Claude setup (your `~/.claude/CLAUDE.md`, plugins and hooks), as it does in any folder.
 
 To see exactly what the CLI would launch, add `--dry-run`:

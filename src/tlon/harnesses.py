@@ -313,7 +313,9 @@ WORKSPACE_PROMPT = Path(__file__).parent / "prompts" / "workspace.md"
 def workspace_prompt(agent: Agent) -> Path | None:
     """tlon's instruction on where the agent puts the files it makes, unless its
     `agent.toml` turns it off. Passed like a context file; never written to the agent's folder."""
-    return WORKSPACE_PROMPT if agent.workspace_prompt else None
+    # Tau and pi read a value that isn't a file as the prompt's text: a missing file (a
+    # moved install, a checkout without it) would give the agent a bare path. Leave it out.
+    return WORKSPACE_PROMPT if agent.workspace_prompt and WORKSPACE_PROMPT.is_file() else None
 
 
 def tau_home() -> Path:
