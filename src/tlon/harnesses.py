@@ -307,6 +307,40 @@ def last_assistant_text(output: str) -> str:
     return text
 
 
+WORKSPACE_PROMPT = Path(__file__).parent / "prompts" / "workspace.md"
+
+
+def workspace_prompt(agent: Agent) -> Path | None:
+    """tlon's instruction on where the agent puts the files it makes, unless its
+    `agent.toml` turns it off. Passed like a context file; never written to the agent's folder."""
+    # Tau and pi read a value that isn't a file as the prompt's text: a missing file (a
+    # moved install, a checkout without it) would give the agent a bare path. Leave it out.
+    return WORKSPACE_PROMPT if agent.workspace_prompt and WORKSPACE_PROMPT.is_file() else None
+
+
+OUTPUTS = "outputs"
+
+
+def prepare(agent: Agent) -> None:
+    """Before a session starts: with the workspace prompt on, make `outputs/` (where it sends
+    files that belong to no draft) with a `.gitignore` of `*`, so plots and exports stay out
+    of git. Only when there is no `outputs/` yet: one that's there, perhaps with its
+    `.gitignore` deleted on purpose, is left alone. Never stops a session from starting."""
+    if not workspace_prompt(agent):
+        return
+    folder = agent.path / OUTPUTS
+    try:
+        folder.mkdir()
+    except OSError:  # there already (a folder, a link or a file), or the folder is read-only
+        return
+    try:
+        fd = os.open(folder / ".gitignore", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w") as out:
+            out.write("# Made by tlon: what agents make here stays out of git.\n*\n")
+    except OSError:
+        pass
+
+
 def tau_home() -> Path:
     """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
     value = os.environ.get("TAU_HOME")
@@ -333,8 +367,9 @@ class Tau:
         if model:
             provider, _, name = model.partition("/")
             cmd += ["--provider", provider, "--model", name] if name else ["--model", provider]
-        for file in agent.context:
-            cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, workspace_prompt(agent)):
+            if file:
+                cmd += ["--append-system-prompt", str(file)]
         return cmd
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]:
@@ -412,8 +447,9 @@ class Pi:
         model = agent.models.get(self.name)
         if model:
             cmd += ["--model", model]
-        for file in agent.context:
-            cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, workspace_prompt(agent)):
+            if file:
+                cmd += ["--append-system-prompt", str(file)]
         if agent.skills and agent.skills.is_dir():
             cmd += ["--skill", str(agent.skills)]
         return cmd
@@ -478,8 +514,11 @@ class Claude:
         agents_md = agent.path / "AGENTS.md"
         if agents_md.is_file() and not (agent.path / "CLAUDE.md").exists():
             files.insert(0, agents_md)
-        return "\n\n".join(f"# {f.name}\n\n{f.read_text(encoding='utf-8').strip()}"
-                           for f in files)
+        parts = [f"# {f.name}\n\n{f.read_text(encoding='utf-8').strip()}" for f in files]
+        workspace = workspace_prompt(agent)
+        if workspace:
+            parts.append(workspace.read_text(encoding="utf-8").strip())
+        return "\n\n".join(parts)
 
     def _plugin(self, agent: Agent) -> Path | None:
         """A plugin folder whose `skills` links to the agent's skills, rebuilt as needed."""

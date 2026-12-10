@@ -79,6 +79,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "jobs": jobs,
         "git": git,
         "context": [_file(agent.path, f) for f in agent.loaded],
+        "workspace_prompt": agent.workspace_prompt,
         "skills": _skills(agent),
     }
 

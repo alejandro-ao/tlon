@@ -130,6 +130,7 @@ def test_home_agent_git_context_and_skills(tmp_path):
     assert agent["problems"] == ["dream is not scheduled; run `tlon schedule`",
                                  "1 uncommitted file(s): notes.md"]
     assert agent["context"][0]["file"] == "MISSION.md"
+    assert agent["workspace_prompt"] is True
     assert agent["skills"] == [{"name": "linked", "link": str(shared)},
                                {"name": "local", "link": None}]
 

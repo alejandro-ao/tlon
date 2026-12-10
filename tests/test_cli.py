@@ -1,5 +1,6 @@
 import json
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,8 @@ def test_tau_commands(tmp_path):
     agent = manifest.load(make_agent(tmp_path / "a"))
     tau = harnesses.get("tau")
     base = ["tau", "--cwd", str(agent.path), "--provider", "openai-codex", "--model", "gpt-test",
-            "--append-system-prompt", str(agent.context[0])]
+            "--append-system-prompt", str(agent.context[0]),
+            "--append-system-prompt", str(harnesses.WORKSPACE_PROMPT)]
     assert tau.chat(agent, "ignored", ["-t", "high"]) == [*base, "-t", "high"]
     assert tau.run(agent, "s1", "task", []) == [
         *base, "-p", "--mode", "json", "--session-id", "s1", "task"]
@@ -126,7 +128,8 @@ def test_pi_commands(tmp_path):
     agent = manifest.load(with_skills(folder, 'pi = "openai-codex/gpt-pi"'))
     pi = harnesses.get("pi")
     base = ["pi", "--model", "openai-codex/gpt-pi", "--append-system-prompt",
-            str(agent.context[0]), "--skill", str(agent.skills)]
+            str(agent.context[0]), "--append-system-prompt", str(harnesses.WORKSPACE_PROMPT),
+            "--skill", str(agent.skills)]
     assert pi.presets_chat_session
     assert pi.chat(agent, "s1", []) == [*base, "--session-id", "s1"]
     assert pi.run(agent, "s1", "task", []) == [
@@ -148,7 +151,9 @@ def test_claude_commands(tmp_path):
     cmd = claude.run(agent, "s1", "task", ["--effort", "high"])
     assert cmd[:5] == ["claude", "--permission-mode", "bypassPermissions", "--model", "sonnet"]
     context = cmd[cmd.index("--append-system-prompt") + 1]
-    assert context == "# AGENTS.md\n\nCommit every change.\n\n# MISSION.md\n\nmission"
+    workspace = harnesses.WORKSPACE_PROMPT.read_text().strip()
+    assert context == (
+        f"# AGENTS.md\n\nCommit every change.\n\n# MISSION.md\n\nmission\n\n{workspace}")
     plugin = Path(cmd[cmd.index("--plugin-dir") + 1])
     assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "demo"
     assert (plugin / "skills").resolve() == skills.resolve()
@@ -161,7 +166,7 @@ def test_claude_commands(tmp_path):
     # A CLAUDE.md is read by Claude Code itself, so AGENTS.md isn't added.
     (folder / "CLAUDE.md").write_text("@AGENTS.md")
     cmd = claude.run(agent, "s1", "task", [])
-    assert cmd[cmd.index("--append-system-prompt") + 1] == "# MISSION.md\n\nmission"
+    assert cmd[cmd.index("--append-system-prompt") + 1] == f"# MISSION.md\n\nmission\n\n{workspace}"
 
     events = [{"type": "system", "subtype": "init"},
               {"type": "assistant", "message": {"content": [{"type": "text", "text": "draft"}]}},
@@ -280,3 +285,92 @@ def test_dry_run_and_passthrough(tmp_path, capsys):
 def test_errors_are_one_line(tmp_path, capsys):
     assert cli.main(["run", "ghost", "-p", "x"]) == 1
     assert capsys.readouterr().err.startswith("tlon: unknown agent 'ghost'")
+
+
+def test_workspace_prompt_tells_agents_to_keep_files_in_their_folder():
+    text = harnesses.WORKSPACE_PROMPT.read_text()
+    assert "inside it" in text and "outputs/" in text and "relative to your folder" in text
+
+
+def test_workspace_prompt_can_be_turned_off(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    toml = folder / "agent.toml"
+    toml.write_text("workspace_prompt = false\n" + toml.read_text())
+    before = sorted(p.name for p in folder.iterdir())
+    agent = manifest.load(folder)
+    assert not agent.workspace_prompt
+    for name in ("tau", "pi"):
+        cmd = harnesses.get(name).chat(agent, "s1", [])
+        assert str(harnesses.WORKSPACE_PROMPT) not in cmd
+        assert cmd.count("--append-system-prompt") == len(agent.context)
+    context = harnesses.get("claude").run(agent, "s1", "task", [])
+    assert context[context.index("--append-system-prompt") + 1] == "# MISSION.md\n\nmission"
+    # Nothing is written to the agent's folder, CLAUDE.md included.
+    assert sorted(p.name for p in folder.iterdir()) == before
+
+
+def test_workspace_prompt_must_be_a_bool(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    toml = folder / "agent.toml"
+    toml.write_text('workspace_prompt = "no"\n' + toml.read_text())
+    with pytest.raises(AgentError, match="workspace_prompt"):
+        manifest.load(folder)
+
+
+def test_workspace_prompt_reaches_every_command_and_writes_nothing(tmp_path, monkeypatch):
+    folder = make_agent(tmp_path / "a")
+    before = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    agent = manifest.load(folder)
+    prompt = str(harnesses.WORKSPACE_PROMPT)
+    for name in ("tau", "pi"):
+        harness = harnesses.get(name)
+        for cmd in (harness.chat(agent, "s1", []), harness.run(agent, "s1", "task", []),
+                    harness.resume(agent, "s1", "more", [])):
+            assert cmd[cmd.index(prompt) - 1] == "--append-system-prompt"
+    assert prompt in harnesses.get("tau").rpc(agent, "s1")
+    assert sorted(str(p.relative_to(folder)) for p in folder.rglob("*")) == before
+
+    # A file that isn't there is left out: Tau and pi would read the path as the prompt.
+    monkeypatch.setattr(harnesses, "WORKSPACE_PROMPT", tmp_path / "gone.md")
+    assert str(tmp_path / "gone.md") not in harnesses.get("tau").chat(agent, "s1", [])
+    assert "--append-system-prompt" not in harnesses.get("claude").chat(
+        manifest.load(make_agent(tmp_path / "b", 'name = "bare"\n')), "s1", [])
+
+
+def test_claude_agent_with_no_context_gets_only_the_workspace_prompt(tmp_path):
+    agent = manifest.load(make_agent(tmp_path / "a", 'name = "bare"\n'))
+    cmd = harnesses.get("claude").chat(agent, "s1", [])
+    assert cmd[cmd.index("--append-system-prompt") + 1] == (
+        harnesses.WORKSPACE_PROMPT.read_text().strip())
+
+
+def test_prepare_makes_an_ignored_outputs_folder_once(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    agent = manifest.load(folder)
+    harnesses.prepare(agent)
+    (folder / "outputs" / "plot.png").write_bytes(b"png")
+    ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q",
+                              "outputs/plot.png"])
+    assert ignored.returncode == 0
+    status = subprocess.run(["git", "-C", str(folder), "status", "--porcelain"],
+                            capture_output=True, text=True, check=True).stdout
+    assert "outputs" not in status
+
+    # An outputs/ that's there is left alone, its .gitignore deleted on purpose included.
+    (folder / "outputs" / ".gitignore").unlink()
+    harnesses.prepare(agent)
+    assert not (folder / "outputs" / ".gitignore").exists()
+
+
+def test_prepare_leaves_the_folder_alone_when_off_or_taken(tmp_path):
+    folder = make_agent(tmp_path / "a")
+    toml = folder / "agent.toml"
+    toml.write_text("workspace_prompt = false\n" + toml.read_text())
+    harnesses.prepare(manifest.load(folder))
+    assert not (folder / "outputs").exists()
+
+    other = make_agent(tmp_path / "b")
+    (other / "outputs").write_text("a file, not a folder")
+    harnesses.prepare(manifest.load(other))  # no error
+    assert (other / "outputs").read_text() == "a file, not a folder"
