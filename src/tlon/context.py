@@ -252,12 +252,20 @@ def _by(commit: dict) -> str:
     return "you" if YOU.search(commit["body"]) else "agent"
 
 
+PREFIX = re.compile(r"^(?:DREAM\([^)]*\)|[a-z0-9][a-z0-9-]*): ")
+
+
+def title(subject: str) -> str:
+    """A commit's subject without its `<agent>: ` or `DREAM(<agent>): ` prefix."""
+    return PREFIX.sub("", subject, count=1)
+
+
 def _commit(commit: dict, files: list[Change] | None = None) -> dict:
     """The Commit object: its line counts are those of `files` (by default the ones the log
     reported for its pathspecs)."""
     files = commit["files"] if files is None else files
     return {"sha": commit["sha"], "short": commit["short"], "date": commit["date"],
-            "subject": commit["subject"], "by": _by(commit),
+            "subject": commit["subject"], "title": title(commit["subject"]), "by": _by(commit),
             "added": sum(f.added for f in files), "removed": sum(f.removed for f in files)}
 
 
@@ -619,17 +627,35 @@ class Scope:
                     return place, commit, parent, changes
         raise NotFound(f"{sha!r} isn't a commit that changed {self.agent.name}'s files")
 
-    def commits(self, limit: int, by: str | None = None) -> list[dict]:
-        """The newest `limit` commits that touch the agent's files (made `by` someone), from
-        one `git log` that stops as soon as it has them."""
+    def _context_rel(self) -> Callable[[str], bool]:
+        """Whether a path of the agent's repository is one of its context files, or a file in
+        one of its skills' folders."""
+        inside = [e for e in self.entries.values() if e.link is None and e.repo == self.repo]
+        files = {e.rel() for e in inside if e.kind == "context"}
+        units = {e.rel(e.unit) for e in inside if e.kind == "skill"} - {"."}
+        return lambda p: p in files or any(p.startswith(u + "/") for u in units)
+
+    def commits(self, limit: int, by: str | None = None,
+                context_only: bool = False) -> list[dict]:
+        """The newest `limit` commits that touch the agent's files (made `by` someone; only
+        those that touch its context files and skills with `context_only`), from one
+        `git log` that stops as soon as it has them."""
         place = self.own()
         if place is None:
             return []
         # A grep only narrows the walk (it matches any line); `_by` decides.
         hint = {"dream": ["--basic-regexp", "--grep=^DREAM("],
                 "you": ["--basic-regexp", f"--grep=^{TRAILER}"]}.get(by or "", [])
+        is_context = self._context_rel() if context_only else None
+
+        def keep(c: dict) -> bool:
+            if by is not None and _by(c) != by:
+                return False
+            return is_context is None or any(is_context(f.path) or is_context(f.old)
+                                             for f in c["files"])
+
         found = _log(place.repo, *hint, specs=place.specs, limit=limit,
-                     keep=None if by is None else lambda c: _by(c) == by)
+                     keep=None if by is None and not context_only else keep)
         return [{**_commit(c), "files": [{"path": place.show(f.path), "added": f.added,
                                           "removed": f.removed} for f in c["files"]]}
                 for c in found]
@@ -786,11 +812,13 @@ def history(agent: Agent, path: str, limit: int) -> dict:
     return {"path": path, "commits": _history(entry, limit)}
 
 
-def commits(agent: Agent, limit: int, by: str | None = None) -> dict:
-    """GET /commits: commits that touch the agent's files, newest first."""
+def commits(agent: Agent, limit: int, by: str | None = None,
+            context_only: bool = False) -> dict:
+    """GET /commits: commits that touch the agent's files (or, with `context_only`, its
+    context files and skills), newest first."""
     if by not in (None, "dream", "you", "agent"):
         raise Invalid("`by` must be dream, you or agent")
-    return {"commits": Scope(agent).commits(limit, by)}
+    return {"commits": Scope(agent).commits(limit, by, context_only)}
 
 
 def commit(agent: Agent, sha: str) -> dict:

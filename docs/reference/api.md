@@ -45,7 +45,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md`: `path`, `file`, `text`, `hash`, `editable`, `shared`, `link` (see [Context files](#context-files)) |
 | `/api/v1/agents/<name>/context` | Its [context files and skills](#context-and-skills) with their last change, and its last dream |
 | `/api/v1/agents/<name>/history?path=MEMORY.md&limit=50` | The [commits that changed one file](#history-of-a-file), newest first |
-| `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
+| `/api/v1/agents/<name>/commits?limit=20&by=dream&context=0` | [Commits that touch its files](#commits) (or, with `context=1`, its context files and skills), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
@@ -702,7 +702,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `GET /api/v1/agents/<name>/files?path=` | The file's text, plus `hash`, `editable`, `shared` and `link` (below). |
 | `GET /api/v1/agents/<name>/context` | Every context file and skill, with its last change, and the last dream. |
 | `GET /api/v1/agents/<name>/history?path=&limit=50` | The commits that changed one file, newest first, across renames (`limit` 1–500). 404 for a path that isn't one of its context files or skills. |
-| `GET /api/v1/agents/<name>/commits?limit=20&by=dream` | Commits that touch the agent's files, newest first (`limit` 1–500; `by` is optional: `dream`, `you` or `agent`). |
+| `GET /api/v1/agents/<name>/commits?limit=20&by=dream&context=1` | Commits that touch the agent's files, newest first (`limit` 1–500; `by` is optional: `dream`, `you` or `agent`; `context=1` keeps only commits that touch its context files or skills). |
 | `GET /api/v1/agents/<name>/commits/<sha>` | One commit's changes to the agent's files, with diffs. |
 | `POST /api/v1/agents/<name>/files/diff?path=` `{"text": "…"}` | What saving `text` would change. Writes nothing. |
 | `POST /api/v1/agents/<name>/files/merge?path=` `{"base": "…", "text": "…"}` | Your edits merged onto the file as it is now. Writes nothing. |
@@ -732,8 +732,11 @@ Every commit is a Commit object. `by` says who made it:
 ```json
 {"sha": "dd7a4e803e1d…", "short": "dd7a4e8", "date": "2026-12-08T07:02:14+01:00",
  "subject": "DREAM(content-bot): Record sent harness copy and clarify Buffer review",
+ "title": "Record sent harness copy and clarify Buffer review",
  "by": "dream", "added": 5, "removed": 3}
 ```
+
+`title` is the subject without its `<name>: ` or `DREAM(<name>): ` prefix.
 
 `date` is the committer date as git has it (ISO 8601, with its own offset). `added` and `removed` are the lines changed in the files the response is about: the one file in a history, the agent's files in a list of commits. Binary files count 0. Merge commits are left out of histories and lists.
 
@@ -765,7 +768,7 @@ Context files come first: `AGENTS.md` (when the folder has one and `agent.toml` 
 
 ### Commits
 
-`GET /commits` returns `{"commits": [{Commit, "files": [{"path", "added", "removed"}]}]}`: commits that changed the agent's files, newest first, filtered by `by` if you pass it.
+`GET /commits` returns `{"commits": [{Commit, "files": [{"path", "added", "removed"}]}]}`: commits that changed the agent's files, newest first, filtered by `by` if you pass it. With `context=1` it keeps only the commits that changed one of its context files or a file in one of its skills' folders, for a "how its context changed" list (the commit's `files` still lists all of the agent's files it changed).
 
 A file's `path` is its context path (`MEMORY.md`, `skills/dreaming/SKILL.md`) when it is one; otherwise it's relative to the agent's folder (`drafts/x.md`), or relative to the repository for a shared file outside it.
 

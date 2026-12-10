@@ -474,7 +474,8 @@ def context_get(name: str, rest: list[str], query: dict):
                             _int(query, "limit", 50, 1, 500))
         case ["commits"]:
             return _context(context.commits, agent, _int(query, "limit", 20, 1, 500),
-                            query.get("by", [""])[0] or None)
+                            query.get("by", [""])[0] or None,
+                            bool(_int(query, "context", 0, 0, 1)))
         case ["commits", sha]:
             return _context(context.commit, agent, sha)
     raise NotFound("not found")

@@ -139,7 +139,8 @@ def test_overview(world):
     assert datetime.fromisoformat(last["date"]) == datetime(2026, 12, 3, 9, tzinfo=UTC)
     assert last == {
         "sha": world.c3, "short": world.c3[:7], "date": last["date"],
-        "subject": "alpha: record results", "by": "agent", "added": 1, "removed": 0}
+        "subject": "alpha: record results", "title": "record results", "by": "agent",
+        "added": 1, "removed": 0}
     ledger = files["skills/ledger/SKILL.md"]
     assert ledger["kind"] == "skill" and ledger["name"] == "ledger"
     assert ledger["description"] == "Search what was published"
@@ -193,6 +194,27 @@ def test_by_classification(world):
         context.commits(agent, 20, "robot")
 
 
+def test_context_only_commits_and_titles(world, call):
+    write(world.alpha / "drafts" / "post.md", "a draft\n")
+    work = commit(world.home, "alpha: draft a post", "2026-12-04T09:00:00+00:00")
+    write(world.alpha / ".agents" / "skills" / "writing" / "notes.md", "a skill note\n")
+    skill = commit(world.home, "alpha: skill note", "2026-12-05T09:00:00+00:00")
+    code, data = call("GET", "/agents/alpha/commits?context=1&limit=50")
+    assert code == 200
+    shas = [c["sha"] for c in data["commits"]]
+    assert work not in shas and skill in shas  # any file in a skill's folder counts
+    assert shas[:3] == [skill, world.c3, world.c2]
+    titles = {c["sha"]: c["title"] for c in data["commits"]}
+    assert titles[world.c2] == "tidy memory" and titles[world.c3] == "record results"
+    code, data = call("GET", "/agents/alpha/commits?limit=50")
+    assert work in [c["sha"] for c in data["commits"]]
+    code, data = call("GET", "/agents/alpha/commits?context=1&by=dream")
+    assert [c["sha"] for c in data["commits"]] == [world.c2]
+    assert call("GET", "/agents/alpha/commits?context=2")[0] == 400
+    assert context.title("DREAM(alpha): x: y") == "x: y"
+    assert context.title("Create tlon home") == "Create tlon home"
+
+
 def test_history_follows_renames_symlinks_and_linked_repos(world):
     agent = world.agent()
     memory = context.history(agent, "MEMORY.md", 50)
@@ -222,7 +244,8 @@ def test_commit_detail_only_has_the_agents_files(world):
     assert memory["diff"] == ["@@ -1,6 +1,6 @@", " # Memory", " - line 1", "-- line 2",
                               "+- line two", " - line 3", " - line 4", " - line 5"]
     assert [c["sha"] for c in memory["changed_since"]] == [world.c3]
-    assert set(memory["changed_since"][0]) == {"sha", "short", "date", "subject", "by"}
+    assert set(memory["changed_since"][0]) == {"sha", "short", "date", "subject", "title",
+                                                  "by"}
     assert files["USER.md"]["changed_since"] == []
 
     first = context.commit(world.agent(), world.c1)
@@ -304,7 +327,7 @@ def test_save_commits_only_that_file(world):
     assert data["hash"] == context._hash(text.encode())
     assert data["commit"] == {"sha": head(world.home), "short": data["commit"]["short"],
                               "date": data["commit"]["date"], "subject": "alpha: add a line",
-                              "by": "you", "added": 1, "removed": 0}
+                              "title": "add a line", "by": "you", "added": 1, "removed": 0}
     assert git(world.home, "show", "--name-only", "--format=", "HEAD") == \
         "agents/alpha/MEMORY.md"
     assert git(world.home, "log", "-1", "--format=%B").endswith("Edited-in: tlon-app")
