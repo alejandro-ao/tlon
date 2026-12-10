@@ -1012,3 +1012,22 @@ def test_a_broken_agent_toml_names_no_paths(world, api):
     code, data = api("GET", "/agents/demo/context")
     assert code == 400
     no_absolute_paths(data, world.tmp)
+
+
+def test_a_commit_in_the_turns_first_second_isnt_its_base(world, api):
+    """Git keeps whole seconds: a commit the turn made in the second it started is the turn's
+    own, not the last commit before it."""
+    memory = world.root / "MEMORY.md"
+    s = Session(world.root)
+    s.say(500.4, "remember tea")
+    s.edit(500.6, "MEMORY.md", ("- four\n", "- four\n- likes tea\n"))
+    s.reply(501, "Done.")
+    s.save(world.tmp / "tau", "sess-tea")
+    commit_all(world.home, "demo: remember tea", at(500.8))  # git keeps second 500
+    runs.start("run-tea", agent="demo", harness="tau", session_id="sess-tea", mode="chat")
+    runs.end("run-tea", 0)
+    code, data = api("GET", "/threads/sess-tea/files?path=MEMORY.md&turn=0")
+    assert code == 200 and data["exact"] is True and (data["added"], data["removed"]) == (1, 0)
+    code, data = undo(api, "MEMORY.md", 0, session="sess-tea")
+    assert code == 200 and "tea" not in memory.read_text()
+    assert git(world.home, "log", "-1", "--format=%s") == "demo: undo “remember tea” from chat"

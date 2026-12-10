@@ -25,6 +25,7 @@ file with CR line endings is never `exact`. See docs/reference/api.md for the JS
 import difflib
 import hashlib
 import json
+import math
 import os
 import posixpath
 import re
@@ -472,7 +473,8 @@ class GitView:
             self._ignored[(repo, r)] = r in ignored
 
     def rev(self, repo: Path, when: int) -> str | None:
-        """The last commit at or before `when` ("" if none; None if git can't say)."""
+        """The last commit at or before `when`, in whole seconds ("" if none; None if git
+        can't say)."""
         with self.lock:
             if (repo, when) not in self._rev:
                 out = context._out(repo, "rev-list", "-1", f"--before={when}", "HEAD")
@@ -534,7 +536,9 @@ def attach_git(file: File, root: Path, context_files, agent_name: str,
         found, when = where(), _when(file.starts.get(turn))
         if found is None or when is None:
             return UNKNOWN
-        rev = view.rev(found[0], int(when.timestamp()))
+        # Strictly before the turn's second: git keeps whole seconds, so a commit in the
+        # second the turn started may be the turn's own.
+        rev = view.rev(found[0], math.floor(when.timestamp()) - 1)
         if rev is None:
             return UNKNOWN
         return view.blob(found[0], rev, found[1]) if rev else None  # no commit: no file

@@ -265,7 +265,7 @@ tlon works the changes out from the session, which keeps every `write` and `edit
 - **Backwards** from the file on disk: each edit undone (its new text back to its old text, which must be found exactly once; else the diff the harness saved with the result, checked line by line). What a file held before a write can't be worked out backwards.
 - **Forwards** from an anchor: a write's content; the file's absence when the conversation created it; or git's copy of the file at the last commit before the turn that first touched it. Each edit is applied as Tau applies it.
 
-Git's copy at the last commit before a turn, and the agent's own commit of the file during the turn, are checked too. So:
+Git's copy at the last commit before a turn (strictly before the second it started: git keeps whole seconds, so a commit in that second may be the turn's own), and the agent's own commit of the file during the turn, are checked too. So:
 
 - **A write that made the file**: the harness said it created it, or git shows the file wasn't in the last commit before the turn. `created: true`, and its diff is all added lines. Tau's write says neither, and the agent never reads its context files before rewriting them, so a write over a file tlon can't place in git (no repository, or ignored) is never taken for a creation.
 - **A write over a file** shows what it replaced when tlon knows it: from earlier calls, or git's copy (`basis: "git"`). Else `rewritten: true`: there's no line diff, and `added` is the file's line count. Show the file instead.
