@@ -3,15 +3,19 @@
 The process gets `get_state` (for Tau's default model) and `get_available_models`, then its
 input ends and it exits. It never gets `set_model`, which would rewrite Tau's providers.json.
 
-Tau's RPC mode always creates a session (an empty transcript, its lock and an index entry)
-under `$TAU_HOME/sessions`, and has no flag to skip that. So the process runs with
-`TAU_HOME` pointing at a temporary folder whose entries are links to the real ones, except
-`sessions`, which is empty and deleted afterwards. A file Tau replaces in that folder (such
-as credentials.json after it refreshes an OAuth token, which providers rotate) is moved back
-into the real folder when the process has ended, unless that file changed meanwhile.
+It runs with `TAU_OFFLINE=1`: Tau then answers from its own caches and makes no network call,
+so it never refreshes a sign-in (providers rotate OAuth refresh tokens, and a rotated one must
+land nowhere but the real credentials.json).
 
-Answers are kept in memory per folder for five minutes; requests for the same folder while
-one is asking share its process.
+Tau's RPC mode always creates a session (an empty transcript, its lock and an index entry)
+under `$TAU_HOME/sessions`, and has no flag to skip that. So it runs with `TAU_HOME` set to a
+temporary folder (see `_scratch_home`) holding copies of the real one's files, deleted
+afterwards. tlon never writes to the real Tau folder.
+
+If the RPC fails (say Tau's default provider isn't signed in, or its offline cache lacks the
+default model), `tau providers` is asked instead: its static list of the providers it's signed
+in to, marked `partial`. Answers are kept in memory per folder for five minutes; one Tau is
+asked at a time, and requests for the same folder share its answer.
 """
 
 import json
@@ -22,7 +26,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +37,15 @@ TIMEOUT = 20.0  # seconds for Tau to start and answer
 EXIT_GRACE = 5.0  # seconds for it to exit once its input ends
 TTL = 300.0  # seconds an answer is reused
 STDERR_TAIL = 2000  # characters of Tau's error output kept for errors
+PREFIX = "tlon-tau-"  # temporary Tau folders
+STALE = 3600.0  # seconds after which a temporary Tau folder left by a killed tlon is removed
+# Folders Tau writes as it runs start empty in the temporary folder. `state` (extension
+# settings, such as a local llama.cpp provider) is copied; other folders hold what Tau reads
+# (extensions, prompts, themes) and are linked.
+FRESH = ("sessions", "logs", "cache")
+COPIED = ("state",)
+PARTIAL_NOTE = ("Tau's full list wasn't available, so these are the providers it's signed in "
+                "to, with their built-in models")
 
 
 class Failed(AgentError):
@@ -52,6 +64,7 @@ class _Ask:
 
 
 _LOCK = threading.Lock()
+_ONE = threading.Lock()  # one Tau asked at a time, for any folder
 _CACHE: dict[str, tuple[float, dict]] = {}
 _ASKING: dict[str, _Ask] = {}
 
@@ -63,7 +76,8 @@ def clear() -> None:
 
 
 def models(folder: Path, refresh: bool = False) -> dict:
-    """`{providers, default, cached}` for Tau run in `folder`. Raises Failed."""
+    """`{providers, default, cached}` (plus `partial` and `note` from the fallback) for Tau
+    run in `folder`. Raises Failed."""
     key = str(folder)
     with _LOCK:
         kept = _CACHE.get(key)
@@ -75,7 +89,8 @@ def models(folder: Path, refresh: bool = False) -> dict:
             ask = _ASKING[key] = _Ask()
     if mine:
         try:
-            ask.result = _ask(folder)
+            with _ONE:
+                ask.result = _ask(folder)
             with _LOCK:
                 _CACHE[key] = (time.monotonic(), ask.result)
         except Failed as exc:
@@ -111,32 +126,82 @@ def group(state: dict, available: list) -> dict:
     return {"providers": providers, "default": default}
 
 
+def providers_table(text: str) -> dict:
+    """`tau providers` output as `{providers, default}`: one tab-separated row per provider
+    (`*` for Tau's default, name, kind, default model, models, key variable, credential
+    status, ...), keeping those whose credential isn't `missing`. A provider's default model
+    comes first; models have no names there, so a name is the id. `default` is null when
+    Tau's default provider isn't signed in."""
+    providers, default = [], None
+    for line in text.splitlines():
+        fields = [f.strip() for f in line.split("\t")]
+        if len(fields) < 7 or not fields[1]:
+            continue
+        marker, name, _, first, listed, _, credential = fields[:7]
+        if credential == "missing":
+            continue
+        ids: list[str] = []
+        for model in [first, *listed.split(",")]:
+            if model and model not in ids:
+                ids.append(model)
+        mine = marker == "*"
+        if mine and first:
+            default = {"provider": name, "id": first}
+        providers.append({"name": name, "default": mine,
+                          "models": [{"id": i, "name": i} for i in ids]})
+    return {"providers": providers, "default": default}
+
+
 def _ask(folder: Path) -> dict:
-    cmd = harnesses.Tau().models_rpc(folder)
+    real = harnesses.tau_home()
+    _sweep()
     requests = [{"id": "tlon-state", "type": "get_state"},
                 {"id": "tlon-models", "type": "get_available_models"}]
-    real = harnesses.tau_home()
-    with _overlay(real) as tau_home:
-        replies, stderr = _run(cmd, folder, {**os.environ, "TAU_HOME": str(tau_home)},
-                               requests)
-    for spelling in (os.path.realpath(tau_home), str(tau_home)):
-        stderr = stderr.replace(spelling, str(real))
-    stderr = stderr[-STDERR_TAIL:]
+    with _scratch_home(real) as tau_home:
+        env = {**os.environ, "TAU_HOME": str(tau_home), "TAU_OFFLINE": "1"}
+        replies, stderr = _run(harnesses.Tau().models_rpc(folder), folder, env, requests)
+        error = _problem(requests, replies, _clean(stderr, tau_home, real))
+        if error is None:
+            state = replies["tlon-state"].get("data") or {}
+            available = (replies["tlon-models"].get("data") or {}).get("models") or []
+            return group(state if isinstance(state, dict) else {},
+                         available if isinstance(available, list) else [])
+        table = _table(folder, env)
+    if table is None or not table["providers"]:
+        raise error
+    return {**table, "partial": True, "note": PARTIAL_NOTE}
+
+
+def _problem(requests: list[dict], replies: dict | None, stderr: str) -> Failed | None:
     if replies is None:
-        raise Failed(f"tau didn't answer in {TIMEOUT:g}s", stderr)
+        return Failed(f"tau didn't answer in {TIMEOUT:g}s", stderr)
     if any(r["id"] not in replies for r in requests):
         detail = _tidy(stderr)
-        raise Failed("tau stopped before it answered" + (f": {detail}" if detail else ""),
-                     stderr)
+        return Failed("tau stopped before it answered" + (f": {detail}" if detail else ""),
+                      stderr)
     for request in requests:
         reply = replies[request["id"]]
         if not reply.get("success"):
             error = str(reply.get("error") or "failed")
-            raise Failed(f"tau couldn't answer `{request['type']}`: {error}", stderr)
-    state = replies["tlon-state"].get("data") or {}
-    available = (replies["tlon-models"].get("data") or {}).get("models") or []
-    return group(state if isinstance(state, dict) else {},
-                 available if isinstance(available, list) else [])
+            return Failed(f"tau couldn't answer `{request['type']}`: {error}", stderr)
+    return None
+
+
+def _clean(stderr: str, scratch: Path, real: Path) -> str:
+    """Tau's error output as if it had run in the real Tau folder, its end only."""
+    for spelling in (os.path.realpath(scratch), str(scratch)):
+        stderr = stderr.replace(spelling, str(real))
+    return stderr[-STDERR_TAIL:]
+
+
+def _table(folder: Path, env: dict) -> dict | None:
+    """`tau providers`, parsed; None if it fails."""
+    try:
+        result = subprocess.run(["tau", "providers"], cwd=folder, env=env, timeout=TIMEOUT,
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return providers_table(result.stdout) if result.returncode == 0 else None
 
 
 def _run(cmd: list[str], cwd: Path, env: dict, requests: list[dict]
@@ -201,57 +266,51 @@ def _run(cmd: list[str], cwd: Path, env: dict, requests: list[dict]
     return replies, stderr
 
 
-# A TAU_HOME without sessions
-
-
-def _stamp(path: Path) -> tuple | None:
-    try:
-        info = path.stat()
-    except OSError:
-        return None
-    return (info.st_ino, info.st_mtime_ns, info.st_size)
+# A TAU_HOME of our own
 
 
 @contextmanager
-def _overlay(real: Path) -> Iterator[Path]:
-    """A temporary TAU_HOME: links to the real one's entries, and its own empty `sessions`.
-    Afterwards, files Tau wrote there go back to the real folder (see the module notes)."""
-    with tempfile.TemporaryDirectory(prefix="tlon-tau-") as tmp:
+def _scratch_home(real: Path) -> Iterator[Path]:
+    """A temporary TAU_HOME, private to you (0700): copies of the real one's files and of
+    `state`, empty `sessions`, `logs` and `cache`, and links to its other folders (what Tau
+    reads: extensions, prompts, themes). Deleted afterwards; nothing goes back."""
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as tmp:
         home = Path(tmp) / "tau"
-        (home / "sessions").mkdir(parents=True)
-        before: dict[str, tuple | None] = {}
+        home.mkdir()
+        for name in FRESH:
+            (home / name).mkdir()
         if real.is_dir():
             for entry in real.iterdir():
-                if entry.name != "sessions":
-                    (home / entry.name).symlink_to(entry)
-                    before[entry.name] = _stamp(entry)
-        try:
-            yield home
-        finally:
-            if real.is_dir():
-                _keep_writes(home, real, before)
-        # The folder is removed with its links, never what they point to.
-
-
-def _keep_writes(home: Path, real: Path, before: dict[str, tuple | None]) -> None:
-    for entry in home.iterdir():
-        name = entry.name
-        if name == "sessions" or entry.is_symlink() or name.startswith(".") \
-                or name.endswith(".lock"):
-            continue
-        target = real / name
-        if _stamp(target) != before.get(name):
-            continue  # changed meanwhile (another Tau): that one stands
-        try:
-            if entry.is_dir():
-                if not target.exists():
-                    shutil.move(entry, target)
-            elif entry.is_file() and not target.is_dir():
-                tmp = real / f".{name}.tlon-{uuid.uuid4().hex}"
+                if entry.name in FRESH:
+                    continue
+                target = home / entry.name
                 try:
-                    shutil.copy2(entry, tmp)
-                    os.replace(tmp, target)
-                finally:
-                    tmp.unlink(missing_ok=True)
+                    if entry.is_file():  # following a link: the copy is a plain file
+                        shutil.copy2(entry, target)
+                    elif entry.is_dir() and entry.name in COPIED:
+                        shutil.copytree(entry, target, symlinks=True)
+                    elif entry.is_dir():
+                        target.symlink_to(entry)
+                except OSError:
+                    pass  # unreadable: Tau goes without it
+        yield home
+        # TemporaryDirectory removes links, never what they point to.
+
+
+def _sweep() -> None:
+    """Remove temporary Tau folders a killed tlon left (over an hour old): they hold copies
+    of Tau's credentials. Links in them are removed, never followed."""
+    root = Path(tempfile.gettempdir())
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        if not entry.name.startswith(PREFIX) or entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            if now - entry.lstat().st_mtime >= STALE:
+                shutil.rmtree(entry)
         except OSError:
             pass
