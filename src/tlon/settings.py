@@ -79,21 +79,37 @@ def _shown(folder: Path) -> str:
     return text
 
 
-def _inside(root: Path, path: str) -> bool:
-    lexical = os.path.normpath(path)
-    return lexical == str(root) or lexical.startswith(str(root).rstrip("/") + "/")
+def _under(root: str, path: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _file(root: Path, entry: str) -> str:
+    """A context entry as an absolute, normalized path (not following links)."""
+    file = Path(entry).expanduser()
+    return os.path.normpath(file if file.is_absolute() else root / file)
+
+
+def _linked(root: Path, lexical: str) -> bool:
+    """Some part of the path is a symlink: below the agent's folder when it's in it, else
+    the file itself."""
+    if not _under(str(root), lexical):
+        return os.path.islink(lexical)
+    part = root
+    for name in Path(os.path.relpath(lexical, root)).parts:
+        part = part / name
+        if part.is_symlink():
+            return True
+    return False
 
 
 def _context_file(root: Path, entry) -> dict:
+    """`link`: some part of the path is a symlink. `shared`: the real file is outside the
+    agent's real folder."""
     if not isinstance(entry, str):
         return {"path": str(entry), "link": False, "shared": False}
-    file = Path(entry).expanduser()
-    file = file if file.is_absolute() else root / file
-    link = file.is_symlink()
-    real = os.path.realpath(file)
-    real_root = os.path.realpath(root)
-    shared = link and not (real == real_root or real.startswith(real_root.rstrip("/") + "/"))
-    return {"path": entry, "link": link, "shared": shared}
+    lexical = _file(root, entry)
+    shared = not _under(os.path.realpath(root), os.path.realpath(lexical))
+    return {"path": entry, "link": _linked(root, lexical), "shared": shared}
 
 
 def _skills(root: Path, value) -> dict | None:
@@ -111,25 +127,33 @@ def _skills(root: Path, value) -> dict | None:
 def read(name: str, folder: Path) -> dict:
     """GET /agents/<name>/settings."""
     root = folder.expanduser().resolve()
-    data_bytes = (root / "agent.toml").read_bytes()
-    text = data_bytes.decode("utf-8", "replace")
-    _remember(text)
-    error = None
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        data, error = {}, f"agent.toml: {exc}"
+        data_bytes: bytes | None = (root / "agent.toml").read_bytes()
+    except OSError:
+        data_bytes = None
+    text = "" if data_bytes is None else data_bytes.decode("utf-8", "replace")
+    error = None
+    if data_bytes is None:
+        data, error = {}, f"no agent.toml in {root}"
+    else:
+        _remember(text)
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            data, error = {}, f"agent.toml: {exc}"
     if error is None:
         try:
             manifest.load(root)
         except AgentError as exc:
             error = str(exc)
+    if error is None and (root / "agent.toml").is_symlink():
+        error = "agent.toml is a symlink; edit the file it points to by hand"
     harness = data.get("harness", "tau")
     values = _values(data)
     context = values["context"] if isinstance(values["context"], list) else []
     prompt = harnesses.WORKSPACE_PROMPT
     result = {
-        "hash": _hash(data_bytes), "name": name,
+        "hash": None if data_bytes is None else _hash(data_bytes), "name": name,
         "harness": harness if isinstance(harness, str) else str(harness),
         "editable": error is None and harness == "tau",
         "description": values["description"] if isinstance(values["description"], str)
@@ -182,17 +206,60 @@ def _literal(value) -> str:
     return jobs.toml_string(value)
 
 
-def _replace(lines: list[str], first: int, end: int, line: str) -> None:
-    """Put `line` in place of the pair on lines first..end, keeping a comment at its end."""
-    old = lines[first]
-    if first == end:
-        for at in [i for i, ch in enumerate(old) if ch == "#"]:
-            try:
-                tomllib.loads(old[:at])
-            except tomllib.TOMLDecodeError:
+FIELD_OF_KEY = {"description": "description", "context": "context", "tau": "model",
+                "workspace_prompt": "workspace_prompt"}
+
+
+class Unsafe(AgentError):
+    """agent.toml is written in a way tlon can't edit without losing something."""
+
+    def __init__(self, field: str | None, message: str):
+        super().__init__(message)
+        self.field = field
+
+
+def _comments(text: str) -> list[int]:
+    """Where comments start in TOML text (outside strings)."""
+    found, i, quote = [], 0, None
+    while i < len(text):
+        if quote:
+            if quote[0] == '"' and text[i] == "\\":
+                i += 2
                 continue
-            line += old[len(old[:at].rstrip()):]
-            break
+            if text.startswith(quote, i):
+                i += len(quote)
+                quote = None
+                continue
+            i += 1
+            continue
+        for mark in ('"""', "'''", '"', "'"):
+            if text.startswith(mark, i):
+                quote = mark
+                i += len(mark)
+                break
+        else:
+            if text[i] == "#":
+                found.append(i)
+                end = text.find("\n", i)
+                i = len(text) if end < 0 else end
+            else:
+                i += 1
+    return found
+
+
+def _replace(lines: list[str], first: int, end: int, key: str, line: str) -> None:
+    """Put `line` in place of the pair on lines first..end, keeping a comment at its end
+    (on its last line). A comment inside a value that spans lines can't be kept: Unsafe."""
+    text = "\n".join(lines[first:end + 1])
+    last_start = len(text) - len(lines[end])
+    comments = _comments(text)
+    if any(at < last_start for at in comments):
+        raise Unsafe(FIELD_OF_KEY.get(key), f"`{key}` in agent.toml has comments inside it, "
+                     "which saving would drop; edit agent.toml by hand")
+    if comments:
+        at = comments[0] - last_start
+        tail = lines[end]
+        line += tail[len(tail[:at].rstrip()):]
     lines[first:end + 1] = [line]
 
 
@@ -202,7 +269,7 @@ def _set_top(lines: list[str], key: str, value, after: tuple[str, ...]) -> None:
     found, last, _ = _region(lines, -1)
     line = f"{key} = {_literal(value)}"
     if key in found:
-        _replace(lines, *found[key], line)
+        _replace(lines, *found[key], key, line)
         return
     anchor = next((found[k][1] for k in after if k in found), last)
     lines.insert(anchor + 1, line)
@@ -222,9 +289,12 @@ def _models_header(lines: list[str]) -> int | None:
 def _set_model(lines: list[str], model: str | None) -> None:
     header = _models_header(lines)
     if header is None:
+        top, last, nxt = _region(lines, -1)
+        if any(k == "models" or k.startswith("models.") for k in top):
+            raise Unsafe("model", "agent.toml sets `models` on one line; edit agent.toml by "
+                                  "hand")
         if model is None:
             return
-        _, last, nxt = _region(lines, -1)
         if nxt < len(lines):  # before the first table, and the comments just above it
             at = nxt
             while at > 0 and lines[at - 1].strip().startswith("#"):
@@ -240,7 +310,7 @@ def _set_model(lines: list[str], model: str | None) -> None:
     if model is not None:
         line = f"tau = {_literal(model)}"
         if "tau" in found:
-            _replace(lines, *found["tau"], line)
+            _replace(lines, *found["tau"], "tau", line)
         else:
             lines.insert(last + 1, line)
         return
@@ -265,7 +335,7 @@ def _set_model(lines: list[str], model: str | None) -> None:
 def rewrite(text: str, changes: dict) -> str:
     """agent.toml with these fields changed, all else as written. Checked by parsing the
     result: if anything else would change, it raises rather than write a surprise."""
-    lines = text.split("\n")
+    lines, eol = jobs.split_lines(text)
     if "description" in changes:
         _set_top(lines, "description", changes["description"], ("name",))
     if "context" in changes:
@@ -277,7 +347,7 @@ def rewrite(text: str, changes: dict) -> str:
             _set_top(lines, "workspace_prompt", False, ())
     if "model" in changes:
         _set_model(lines, changes["model"])
-    new = "\n".join(lines)
+    new = eol.join(lines)
     expected = copy.deepcopy(tomllib.loads(text))
     for key in ("description", "context"):
         if key in changes:
@@ -312,8 +382,9 @@ def _bad(message: str) -> Invalid:
     return Invalid(message, reason="bad_args")
 
 
-def _invalid(field: str | None, message: str) -> Invalid:
-    return Invalid(message, reason="invalid", field=field)
+def _invalid(field: str | None, message: str, path: str | None = None) -> Invalid:
+    """400 `invalid`; `path` names the context entry it's about, as agent.toml lists it."""
+    return Invalid(message, reason="invalid", field=field, **({"path": path} if path else {}))
 
 
 def _body(body: dict) -> tuple[str, dict, bool, bool]:
@@ -356,20 +427,23 @@ def _check(root: Path, sent: dict, current: dict) -> None:
     if "context" in sent:
         listed = current["context"] if isinstance(current["context"], list) else []
         seen = set()
+        real_root = os.path.realpath(root)
         for entry in sent["context"]:
             if not entry.strip() or "\x00" in entry:
-                raise _invalid("context", "a context file can't be an empty path")
-            file = Path(entry).expanduser()
-            file = file if file.is_absolute() else root / file
-            lexical = os.path.normpath(file)
+                raise _invalid("context", "a context file can't be an empty path", entry or None)
+            lexical = _file(root, entry)
             if lexical in seen:
-                raise _invalid("context", f"{entry} is listed twice")
+                raise _invalid("context", f"{entry} is listed twice", entry)
             seen.add(lexical)
-            if not _inside(root, lexical) and entry not in listed:
+            # In the folder for real, or a link in it (the shared USER.md), or already listed.
+            inside = _under(real_root, os.path.realpath(lexical))
+            link = os.path.islink(lexical) \
+                and _under(real_root, os.path.realpath(os.path.dirname(lexical)))
+            if not (inside or link or entry in listed):
                 raise _invalid("context", f"{entry} is outside the agent's folder; link it "
-                                          "into the folder instead")
-            if not os.path.isfile(file):
-                raise _invalid("context", f"{entry} doesn't exist")
+                                          "into the folder instead", entry)
+            if not os.path.isfile(lexical):
+                raise _invalid("context", f"{entry} doesn't exist", entry)
 
 
 def _field_of(message: str, changed: list[str]) -> str | None:
@@ -380,6 +454,13 @@ def _field_of(message: str, changed: list[str]) -> str | None:
         if any(mark in message for mark in marks):
             return field if field in changed else None
     return None
+
+
+def _blob_mode(repo: Path, rel: str) -> str | None:
+    """The file's mode in HEAD (120000 for a symlink), if it's there."""
+    head = _out(repo, "rev-parse", "--verify", "-q", "HEAD")
+    found = _blob(repo, head.strip(), rel) if head else None
+    return found[1] if found else None
 
 
 def _base_values(root: Path, base: str) -> dict | None:
@@ -426,13 +507,16 @@ def _theirs(root: Path, current: bytes) -> dict | None:
 
 def save(name: str, folder: Path, body: dict) -> dict:
     """PUT /agents/<name>/settings: a dry run (`{toml, diff, changes}`) or a save
-    (`{hash, sha, short, changes, pushed, push_error}`)."""
+    (`{hash, sha, short, committed, changes, pushed, push_error}`)."""
     root = folder.expanduser().resolve()
     file = root / "agent.toml"
     base, sent, dry_run, push = _body(body)
     deadline = Deadline()
     with WRITING, jobs._locked("edit"):
-        data_bytes = file.read_bytes()
+        try:
+            data_bytes = file.read_bytes()
+        except FileNotFoundError:
+            raise _invalid(None, f"there's no agent.toml in {root}") from None
         now = _hash(data_bytes)
         try:
             text = data_bytes.decode("utf-8")
@@ -454,9 +538,17 @@ def save(name: str, folder: Path, body: dict) -> dict:
                            overlap=overlap)
         changes = {k: v for k, v in sent.items() if v != current[k]}
         changed = [k for k in FIELDS if k in changes]
+        repo = _toplevel(root)
+        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) \
+            else None
+        if file.is_symlink() or (rel and (_blob_mode(repo, rel) == "120000")):
+            raise Conflict("agent.toml is a symlink; edit the file it points to by hand",
+                           reason="symlink", files=["agent.toml"])
         _check(root, changes, current)
         try:
             new = rewrite(text, changes) if changes else text
+        except Unsafe as exc:
+            raise _invalid(exc.field, str(exc)) from None
         except AgentError as exc:
             raise _invalid(changed[0] if changed else None, str(exc)) from None
         try:
@@ -466,18 +558,15 @@ def save(name: str, folder: Path, body: dict) -> dict:
         if dry_run:
             diff = "".join(difflib.unified_diff(text.splitlines(True), new.splitlines(True),
                                                 "a/agent.toml", "b/agent.toml"))
-            _remember(new)
             return {"toml": new, "diff": diff, "changes": changed}
         data = new.encode("utf-8")
-        done = {"hash": _remember(new), "sha": None, "short": None, "changes": changed,
-                "pushed": False, "push_error": None}
+        done = {"hash": _remember(new), "sha": None, "short": None, "committed": False,
+                "changes": changed, "pushed": False, "push_error": None}
         if not changed:
             return done
-        repo = _toplevel(root)
-        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) \
-            else None
-        if rel is None or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0:
-            _write(file, data)  # not in git: nothing to commit
+        if rel is None or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0 \
+                or _run(repo, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+            _write(file, data)  # not in git (or git doesn't track it): nothing to commit
             return done
         head = _ready(repo)
         if _dirty(repo, rel):
@@ -499,4 +588,5 @@ def save(name: str, folder: Path, body: dict) -> dict:
         _land(repo, head, commit, writes, deadline, still)
         short = (_out(repo, "rev-parse", "--short", commit) or commit[:7]).strip()
     pushed, error = _push(repo) if push else (False, None)
-    return {**done, "sha": commit, "short": short, "pushed": pushed, "push_error": error}
+    return {**done, "sha": commit, "short": short, "committed": True, "pushed": pushed,
+            "push_error": error}

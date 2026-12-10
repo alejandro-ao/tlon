@@ -236,11 +236,19 @@ def _value_end(lines: list[str], start: int) -> int:
     raise AgentError("agent.toml doesn't parse")
 
 
+def split_lines(text: str) -> tuple[list[str], str]:
+    """A file's lines without their endings, and the ending to join them with: `\r\n` when
+    most lines have it (a file mixing both gets that one throughout)."""
+    newlines = text.count("\n")
+    eol = "\r\n" if newlines and text.count("\r\n") * 2 > newlines else "\n"
+    return [line.removesuffix("\r") for line in text.split("\n")], eol
+
+
 def rewrite(text: str, job: str, changes: dict) -> str:
     """agent.toml with these keys of `[jobs.<job>]` replaced (or added), all else as is.
     Checked by parsing the result: if anything other than those keys would change, it
     raises rather than write a surprise."""
-    lines = text.split("\n")
+    lines, eol = split_lines(text)
     start = next((i for i, line in enumerate(lines) if _header(line) == f"jobs.{job}"), None)
     if start is None:
         raise AgentError(f"agent.toml has no [jobs.{job}] table to edit; edit it by hand")
@@ -277,7 +285,7 @@ def rewrite(text: str, job: str, changes: dict) -> str:
             added = []
     if added:
         out += added
-    new = "\n".join(out)
+    new = eol.join(out)
     before, after = tomllib.loads(text), tomllib.loads(new)
     expected = copy.deepcopy(before)
     expected.setdefault("jobs", {}).setdefault(job, {}).update(changes)
