@@ -1,0 +1,502 @@
+"""An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
+
+Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`, `context`
+and `workspace_prompt`. A save rewrites just those lines (comments, jobs and order stay as
+written, as `jobs.rewrite` does for a job), checks that the result loads, and commits only
+agent.toml the way context-file saves are committed (`context.save`). Nothing else is written:
+never a context file, never CLAUDE.md. See docs/reference/api.md for the JSON.
+"""
+
+import copy
+import difflib
+import os
+import threading
+import tomllib
+from collections import OrderedDict
+from pathlib import Path
+
+from tlon import AgentError, harnesses, jobs, manifest, paths
+from tlon.context import (
+    TRAILER,
+    WRITING,
+    Conflict,
+    Deadline,
+    Invalid,
+    _behind_symlink,
+    _blob,
+    _by,
+    _commit_tree,
+    _dirty,
+    _hash,
+    _land,
+    _log,
+    _out,
+    _push,
+    _push_flag,
+    _ready,
+    _run,
+    _toplevel,
+    _uncommitted,
+    _write,
+)
+
+FIELDS = ("description", "model", "context", "workspace_prompt")  # in `changes` order
+BODY = {"base", "dry_run", "push", *FIELDS}
+SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
+
+_SEEN: OrderedDict[str, str] = OrderedDict()
+_SEEN_LOCK = threading.Lock()
+
+
+def _remember(text: str) -> str:
+    """Keep a text this API showed (or wrote), by its hash; returns the hash."""
+    digest = _hash(text.encode("utf-8"))
+    with _SEEN_LOCK:
+        _SEEN[digest] = text
+        _SEEN.move_to_end(digest)
+        while len(_SEEN) > SEEN_LIMIT:
+            _SEEN.popitem(last=False)
+    return digest
+
+
+# Reading
+
+
+def _values(data: dict) -> dict:
+    """The editable fields as agent.toml (parsed) says, with their defaults."""
+    models = data.get("models")
+    return {"description": data.get("description", ""),
+            "model": models.get("tau") if isinstance(models, dict) else None,
+            "context": data.get("context", []),
+            "workspace_prompt": data.get("workspace_prompt", True)}
+
+
+def _shown(folder: Path) -> str:
+    home = str(Path.home())
+    text = str(folder)
+    if text == home or text.startswith(home.rstrip("/") + "/"):
+        return "~" + text[len(home.rstrip("/")):]
+    return text
+
+
+def _inside(root: Path, path: str) -> bool:
+    lexical = os.path.normpath(path)
+    return lexical == str(root) or lexical.startswith(str(root).rstrip("/") + "/")
+
+
+def _context_file(root: Path, entry) -> dict:
+    if not isinstance(entry, str):
+        return {"path": str(entry), "link": False, "shared": False}
+    file = Path(entry).expanduser()
+    file = file if file.is_absolute() else root / file
+    link = file.is_symlink()
+    real = os.path.realpath(file)
+    real_root = os.path.realpath(root)
+    shared = link and not (real == real_root or real.startswith(real_root.rstrip("/") + "/"))
+    return {"path": entry, "link": link, "shared": shared}
+
+
+def _skills(root: Path, value) -> dict | None:
+    if not isinstance(value, str):
+        return None
+    folder = Path(value).expanduser()
+    folder = folder if folder.is_absolute() else root / folder
+    try:
+        count = sum(1 for f in folder.iterdir() if (f / "SKILL.md").is_file())
+    except OSError:
+        count = 0
+    return {"path": value, "count": count}
+
+
+def read(name: str, folder: Path) -> dict:
+    """GET /agents/<name>/settings."""
+    root = folder.expanduser().resolve()
+    data_bytes = (root / "agent.toml").read_bytes()
+    text = data_bytes.decode("utf-8", "replace")
+    _remember(text)
+    error = None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        data, error = {}, f"agent.toml: {exc}"
+    if error is None:
+        try:
+            manifest.load(root)
+        except AgentError as exc:
+            error = str(exc)
+    harness = data.get("harness", "tau")
+    values = _values(data)
+    context = values["context"] if isinstance(values["context"], list) else []
+    prompt = harnesses.WORKSPACE_PROMPT
+    result = {
+        "hash": _hash(data_bytes), "name": name,
+        "harness": harness if isinstance(harness, str) else str(harness),
+        "editable": error is None and harness == "tau",
+        "description": values["description"] if isinstance(values["description"], str)
+        else "",
+        "model": values["model"] if isinstance(values["model"], str) else None,
+        "context": context,
+        "context_files": [_context_file(root, c) for c in context],
+        "skills": _skills(root, data.get("skills")),
+        "workspace_prompt": values["workspace_prompt"] is not False,
+        "workspace_prompt_text": prompt.read_text(encoding="utf-8") if prompt.is_file()
+        else None,
+        "folder": _shown(root), "in_home": paths.in_home(root),
+        "git": _toplevel(root) is not None, "toml": text,
+    }
+    if error is not None:
+        result["error"] = error
+    return result
+
+
+# Rewriting agent.toml
+
+
+def _region(lines: list[str], start: int) -> tuple[dict[str, tuple[int, int]], int, int]:
+    """The key/value pairs of the table whose header is `lines[start]` (or of the top level,
+    for start -1): `{key: (first line, last line)}`, the last pair's last line (or the
+    header) and the line the next table starts at."""
+    found: dict[str, tuple[int, int]] = {}
+    last = start
+    i = start + 1
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if stripped.startswith("["):
+            break
+        end = jobs._value_end(lines, i)
+        key = stripped.split("=", 1)[0].strip().strip("\"'")
+        found[key] = (i, end)
+        last = end
+        i = end + 1
+    return found, last, i
+
+
+def _literal(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(jobs.toml_string(v) for v in value) + "]"
+    return jobs.toml_string(value)
+
+
+def _replace(lines: list[str], first: int, end: int, line: str) -> None:
+    """Put `line` in place of the pair on lines first..end, keeping a comment at its end."""
+    old = lines[first]
+    if first == end:
+        for at in [i for i, ch in enumerate(old) if ch == "#"]:
+            try:
+                tomllib.loads(old[:at])
+            except tomllib.TOMLDecodeError:
+                continue
+            line += old[len(old[:at].rstrip()):]
+            break
+    lines[first:end + 1] = [line]
+
+
+def _set_top(lines: list[str], key: str, value, after: tuple[str, ...]) -> None:
+    """Set a top-level key; a new one goes after the first of `after` that's there, else
+    after the last top-level pair."""
+    found, last, _ = _region(lines, -1)
+    line = f"{key} = {_literal(value)}"
+    if key in found:
+        _replace(lines, *found[key], line)
+        return
+    anchor = next((found[k][1] for k in after if k in found), last)
+    lines.insert(anchor + 1, line)
+
+
+def _drop_top(lines: list[str], key: str) -> None:
+    found, _, _ = _region(lines, -1)
+    if key in found:
+        first, end = found[key]
+        del lines[first:end + 1]
+
+
+def _models_header(lines: list[str]) -> int | None:
+    return next((i for i, line in enumerate(lines) if jobs._header(line) == "models"), None)
+
+
+def _set_model(lines: list[str], model: str | None) -> None:
+    header = _models_header(lines)
+    if header is None:
+        if model is None:
+            return
+        _, last, nxt = _region(lines, -1)
+        if nxt < len(lines):  # before the first table, and the comments just above it
+            at = nxt
+            while at > 0 and lines[at - 1].strip().startswith("#"):
+                at -= 1
+            block = ["[models]", f"tau = {_literal(model)}", ""]
+            if at > 0 and lines[at - 1].strip():
+                block.insert(0, "")
+            lines[at:at] = block
+        else:
+            lines[last + 1:last + 1] = ["", "[models]", f"tau = {_literal(model)}"]
+        return
+    found, last, nxt = _region(lines, header)
+    if model is not None:
+        line = f"tau = {_literal(model)}"
+        if "tau" in found:
+            _replace(lines, *found["tau"], line)
+        else:
+            lines.insert(last + 1, line)
+        return
+    if "tau" not in found:
+        return
+    first, end = found["tau"]
+    del lines[first:end + 1]
+    found, _, nxt = _region(lines, header)
+    end = nxt  # comments just above the next table belong to it
+    while end > header + 1 and lines[end - 1].strip().startswith("#"):
+        end -= 1
+    if found or any(lines[i].strip() for i in range(header + 1, end)):
+        return  # other models, or comments: keep the table
+    del lines[header:end]  # the header and the blank lines after it
+    if 0 < header < len(lines) and not lines[header - 1].strip() and not lines[header].strip():
+        del lines[header]  # one blank line between what was around it
+    elif header == len(lines) and header > 0 and not lines[header - 1].strip():
+        del lines[header - 1]
+        lines.append("")
+
+
+def rewrite(text: str, changes: dict) -> str:
+    """agent.toml with these fields changed, all else as written. Checked by parsing the
+    result: if anything else would change, it raises rather than write a surprise."""
+    lines = text.split("\n")
+    if "description" in changes:
+        _set_top(lines, "description", changes["description"], ("name",))
+    if "context" in changes:
+        _set_top(lines, "context", changes["context"], ("harness", "description", "name"))
+    if "workspace_prompt" in changes:
+        if changes["workspace_prompt"]:
+            _drop_top(lines, "workspace_prompt")
+        else:
+            _set_top(lines, "workspace_prompt", False, ())
+    if "model" in changes:
+        _set_model(lines, changes["model"])
+    new = "\n".join(lines)
+    expected = copy.deepcopy(tomllib.loads(text))
+    for key in ("description", "context"):
+        if key in changes:
+            expected[key] = changes[key]
+    if "workspace_prompt" in changes:
+        if changes["workspace_prompt"]:
+            expected.pop("workspace_prompt", None)
+        else:
+            expected["workspace_prompt"] = False
+    if "model" in changes:
+        models = expected.setdefault("models", {})
+        if changes["model"] is None:
+            models.pop("tau", None)
+        else:
+            models["tau"] = changes["model"]
+    try:
+        after = tomllib.loads(new)
+    except tomllib.TOMLDecodeError:
+        after = None
+    for data in (expected, after or {}):
+        if data.get("models") == {}:
+            del data["models"]
+    if after != expected:
+        raise AgentError("couldn't edit agent.toml safely; edit it by hand")
+    return new
+
+
+# Saving
+
+
+def _bad(message: str) -> Invalid:
+    return Invalid(message, reason="bad_args")
+
+
+def _invalid(field: str | None, message: str) -> Invalid:
+    return Invalid(message, reason="invalid", field=field)
+
+
+def _body(body: dict) -> tuple[str, dict, bool, bool]:
+    """`base`, the fields sent (type-checked), `dry_run` and `push`."""
+    unknown = sorted(set(body) - BODY)
+    if unknown:
+        raise _bad(f"unknown field `{unknown[0]}`; send base, description, model, context, "
+                   "workspace_prompt, dry_run or push")
+    base = body.get("base")
+    if not isinstance(base, str) or not base:
+        raise _bad("`base` must be the `hash` the settings were read with")
+    dry_run = body.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        raise _bad("`dry_run` must be true or false")
+    try:
+        push = _push_flag(body)
+    except Invalid as exc:
+        raise _bad(str(exc)) from None
+    sent = {k: body[k] for k in FIELDS if k in body}
+    if "description" in sent and not isinstance(sent["description"], str):
+        raise _bad("`description` must be a string")
+    if "model" in sent and sent["model"] is not None and not isinstance(sent["model"], str):
+        raise _bad("`model` must be a string, or null for Tau's default")
+    if "context" in sent and (not isinstance(sent["context"], list)
+                              or not all(isinstance(c, str) for c in sent["context"])):
+        raise _bad("`context` must be a list of paths")
+    if "workspace_prompt" in sent and not isinstance(sent["workspace_prompt"], bool):
+        raise _bad("`workspace_prompt` must be true or false")
+    return base, sent, dry_run, push
+
+
+def _check(root: Path, sent: dict, current: dict) -> None:
+    """The checks agent.toml's loading doesn't make, or makes with a less useful message."""
+    model = sent.get("model")
+    if "model" in sent and model is not None:
+        if not model.strip():
+            raise _invalid("model", "the model can't be empty; pick one, or Tau's default")
+        if model != model.strip() or any(c.isspace() for c in model):
+            raise _invalid("model", "a model is `provider/id`, without spaces")
+    if "context" in sent:
+        listed = current["context"] if isinstance(current["context"], list) else []
+        seen = set()
+        for entry in sent["context"]:
+            if not entry.strip() or "\x00" in entry:
+                raise _invalid("context", "a context file can't be an empty path")
+            file = Path(entry).expanduser()
+            file = file if file.is_absolute() else root / file
+            lexical = os.path.normpath(file)
+            if lexical in seen:
+                raise _invalid("context", f"{entry} is listed twice")
+            seen.add(lexical)
+            if not _inside(root, lexical) and entry not in listed:
+                raise _invalid("context", f"{entry} is outside the agent's folder; link it "
+                                          "into the folder instead")
+            if not os.path.isfile(file):
+                raise _invalid("context", f"{entry} doesn't exist")
+
+
+def _field_of(message: str, changed: list[str]) -> str | None:
+    """Which field a loading error is about, if one of those that changed."""
+    for field, marks in (("context", ("`context`", "context files")),
+                         ("model", ("`models`",)), ("description", ("`description`",)),
+                         ("workspace_prompt", ("`workspace_prompt`",))):
+        if any(mark in message for mark in marks):
+            return field if field in changed else None
+    return None
+
+
+def _base_values(root: Path, base: str) -> dict | None:
+    """The fields as they were in the agent.toml with this hash: from the texts this API
+    showed, else from git's recent versions of the file. None if it's not known."""
+    with _SEEN_LOCK:
+        text = _SEEN.get(base)
+    if text is None:
+        repo = _toplevel(root)
+        if repo is not None:
+            rel = (root / "agent.toml").relative_to(repo).as_posix()
+            shas = (_out(repo, "log", "-n", "50", "--format=%H", "--", rel) or "").split()
+            for sha in shas:
+                blob = _blob(repo, sha, rel)
+                if blob and _hash(blob[0]) == base:
+                    text = blob[0].decode("utf-8", "replace")
+                    break
+    if text is None:
+        return None
+    try:
+        return _values(tomllib.loads(text))
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def _theirs(root: Path, current: bytes) -> dict | None:
+    """The commit that made agent.toml what it is now; None if that change isn't committed
+    (or there's no git)."""
+    repo = _toplevel(root)
+    if repo is None:
+        return None
+    rel = (root / "agent.toml").relative_to(repo).as_posix()
+    head = _out(repo, "rev-parse", "--verify", "-q", "HEAD")
+    blob = _blob(repo, head.strip(), rel) if head else None
+    if blob is None or blob[0] != current:
+        return None
+    found = _log(repo, "-n1", specs=[rel], stats=False)
+    if not found:
+        return None
+    commit = found[0]
+    return {"short": commit["short"], "subject": commit["subject"], "by": _by(commit),
+            "when": commit["date"]}
+
+
+def save(name: str, folder: Path, body: dict) -> dict:
+    """PUT /agents/<name>/settings: a dry run (`{toml, diff, changes}`) or a save
+    (`{hash, sha, short, changes, pushed, push_error}`)."""
+    root = folder.expanduser().resolve()
+    file = root / "agent.toml"
+    base, sent, dry_run, push = _body(body)
+    deadline = Deadline()
+    with WRITING, jobs._locked("edit"):
+        data_bytes = file.read_bytes()
+        now = _hash(data_bytes)
+        try:
+            text = data_bytes.decode("utf-8")
+            data = tomllib.loads(text)
+        except UnicodeDecodeError:
+            raise _invalid(None, "agent.toml isn't UTF-8 text; fix it by hand") from None
+        except tomllib.TOMLDecodeError as exc:
+            raise _invalid(None, f"agent.toml doesn't parse ({exc}); fix it by hand") from None
+        _remember(text)
+        if data.get("harness", "tau") != "tau":
+            raise Invalid(f"{name} runs on {data.get('harness')}; settings here are for Tau "
+                          "agents. Edit agent.toml", reason="not_tau")
+        current = _values(data)
+        if now != base:
+            was = _base_values(root, base)
+            overlap = was is None or any(was[k] != current[k] for k in sent)
+            raise Conflict(f"{name}'s agent.toml changed since you opened it",
+                           reason="changed", hash=now, theirs=_theirs(root, data_bytes),
+                           overlap=overlap)
+        changes = {k: v for k, v in sent.items() if v != current[k]}
+        changed = [k for k in FIELDS if k in changes]
+        _check(root, changes, current)
+        try:
+            new = rewrite(text, changes) if changes else text
+        except AgentError as exc:
+            raise _invalid(changed[0] if changed else None, str(exc)) from None
+        try:
+            manifest.load(root, text=new)
+        except AgentError as exc:
+            raise _invalid(_field_of(str(exc), changed), str(exc)) from None
+        if dry_run:
+            diff = "".join(difflib.unified_diff(text.splitlines(True), new.splitlines(True),
+                                                "a/agent.toml", "b/agent.toml"))
+            _remember(new)
+            return {"toml": new, "diff": diff, "changes": changed}
+        data = new.encode("utf-8")
+        done = {"hash": _remember(new), "sha": None, "short": None, "changes": changed,
+                "pushed": False, "push_error": None}
+        if not changed:
+            return done
+        repo = _toplevel(root)
+        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) \
+            else None
+        if rel is None or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0:
+            _write(file, data)  # not in git: nothing to commit
+            return done
+        head = _ready(repo)
+        if _dirty(repo, rel):
+            raise _uncommitted("agent.toml")
+        if _behind_symlink(repo, rel):
+            raise Conflict("agent.toml is behind a symlink; can't save it here",
+                           reason="symlink", files=["agent.toml"])
+        mode = (_blob(repo, head, rel) or (b"", "100644"))[1]
+        writes = {rel: (data, mode)}
+        message = f"{name}: settings: {', '.join(changed)}"
+        commit = _commit_tree(repo, head, writes, [message, TRAILER])
+        if commit is None:
+            return done
+
+        def still() -> None:
+            if file.read_bytes() != data_bytes or _dirty(repo, rel):
+                raise _uncommitted("agent.toml")
+
+        _land(repo, head, commit, writes, deadline, still)
+        short = (_out(repo, "rev-parse", "--short", commit) or commit[:7]).strip()
+    pushed, error = _push(repo) if push else (False, None)
+    return {**done, "sha": commit, "short": short, "pushed": pushed, "push_error": error}
