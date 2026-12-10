@@ -33,7 +33,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -45,7 +45,7 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md`: `path`, `file`, `text`, `hash`, `editable`, `shared`, `link` (see [Context files](#context-files)) |
 | `/api/v1/agents/<name>/context` | Its [context files and skills](#context-and-skills) with their last change, and its last dream |
 | `/api/v1/agents/<name>/history?path=MEMORY.md&limit=50` | The [commits that changed one file](#history-of-a-file), newest first |
-| `/api/v1/agents/<name>/commits?limit=20&by=dream` | [Commits that touch its files](#commits), newest first |
+| `/api/v1/agents/<name>/commits?limit=20&by=dream&context=0` | [Commits that touch its files](#commits) (or, with `context=1`, its context files and skills), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
@@ -53,6 +53,8 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
+| `/api/v1/threads/<session_id>/files?path=&turn=&scope=turn` | [One file's change](#one-files-change) in a turn, or (`scope=chat`) in the whole conversation |
+| `/api/v1/threads/<session_id>/turns/<n>/learned` | [What a turn changed in its context](#what-a-turn-learned): context files and skills, and the commit it made |
 | `/api/v1/search?q=…&group=message&limit=20&offset=0` | [Search](#search) every conversation tlon started |
 
 ### Agent status
@@ -140,7 +142,8 @@ A turn is one message you sent and everything the agent did about it:
   "error": null,
   "usage": {"model": "gpt-5.5", "tokens": 6200, "cost_usd": 0.07},
   "summary": {"tool_calls": 2, "failed": 0, "steers": 1, "stopped": false, "elapsed_s": 102, "thinking_s": 12},
-  "files": [{"path": "MISSION.md", "change": "edited"}]
+  "files": [{"path": "MISSION.md", "display": "MISSION.md", "change": "edited",
+             "context": true, "added": 2, "removed": 1, "rewritten": false}]
 }
 ```
 
@@ -151,7 +154,7 @@ A turn is one message you sent and everything the agent did about it:
 | `reply` | The agent's final answer: the last note of a finished turn, when no tool call came after it. `tokens` and `cost_usd` are the whole turn's. `null` while it runs, and for stopped or failed turns. |
 | `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. A message the agent didn't work on, followed by another one, is `done` with empty `work`: a slash command such as `/compact`, or a shell command's output you added to the context. |
 | `summary` | For the folded line: `tool_calls`, `failed`, `steers`, `stopped`, `elapsed_s` (from your message to the turn's last step) and `thinking_s` (all its thinking). |
-| `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`. |
+| `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), one entry per file however the agent spelled its path. `path` is relative to the agent's folder (a context file or skill file reached through a link, like the shared `USER.md`, by the name the agent knows it by), else `~/…` (or just the file's name outside your home folder); never an absolute path. `display` is the short name to show (`USER.md`). `change` is `new` or `edited`; `context` is `true` for one of the agent's [context files](#context-files) or a file in one of its skills; `added` and `removed` are the turn's net change to the file in lines (`null` for images and binary files), a quick count (the [file route](#one-files-change) is the checked one); `rewritten` is `true` when a write replaced content tlon can't know, so `added` is the file's line count. See [Files a conversation changed](#files-a-conversation-changed). |
 
 A tool call:
 
@@ -252,6 +255,119 @@ Where each harness keeps sessions:
 | Claude Code | `~/.claude/projects/<folder>/<session_id>.jsonl` (`$CLAUDE_CONFIG_DIR` if set) |
 
 Only sessions that a tlon run recorded are served. A Tau chat started with `tlon chat` gets its session id when it ends, so it doesn't have a thread while it's open; a chat started from an app has one from the start. If the harness deleted the file, `file` is `null` and `turns` and `steps` are empty.
+
+### Files a conversation changed
+
+A turn's `files` list what the agent wrote or edited. These routes show each change as a diff, say what the agent learned (its context files and skills), and undo one of those changes.
+
+tlon works the changes out from the session, which keeps every `write` and `edit` call, from two directions:
+
+- **Backwards** from the file on disk: each edit undone (its new text back to its old text, which must be found exactly once; else the diff the harness saved with the result, checked line by line). What a file held before a write can't be worked out backwards.
+- **Forwards** from an anchor: a write's content; the file's absence when the conversation created it; or git's copy of the file at the last commit before the turn that first touched it. Each edit is applied as Tau applies it.
+
+Git's copy at the last commit before a turn (strictly before the second it started: git keeps whole seconds, so a commit in that second may be the turn's own), and the agent's own commit of the file during the turn, are checked too. So:
+
+- **A write that made the file**: the harness said it created it, or git shows the file wasn't in the last commit before the turn. `created: true`, and its diff is all added lines. Tau's write says neither, and the agent never reads its context files before rewriting them, so a write over a file tlon can't place in git (no repository, or ignored) is never taken for a creation.
+- **A write over a file** shows what it replaced when tlon knows it: from earlier calls, or git's copy (`basis: "git"`). Else `rewritten: true`: there's no line diff, and `added` is the file's line count. Show the file instead.
+- **`exact: true`** only when the change's start is confirmed: the file's absence before it was created, or two of these agree: backwards from the file now, forwards from an anchor, git's copy before the turn, or (for a turn of edits) the edits applied to git's copy giving what the agent committed in the turn. Its end is then the turn's calls applied to that start; for the whole chat it must also be the file now. Anything else is `exact: false`: the diff is the best tlon has (`basis`), or the agent's own edits as the harness saved them, joined (`basis: "saved"`).
+- **Line endings.** Tau reads a file with universal newlines and writes it back with `\n`, so any Tau edit turns `\r\n` into `\n`. Worked out backwards, the file before an edit has `\n` (tlon can't know it had `\r\n`); from git it has what git has. Either way a turn that edited a file with `\r` in it is never `exact`. A file with `\r` in it now was changed outside the chat since.
+- **What's left.** Two directions can agree by chance (an outside change that the agent's edits, applied forwards, happen to fit), and git's copy is only as recent as the last commit: a change you didn't commit before the turn, then undone, isn't seen.
+
+Files are read up to 1 MB. Images (by extension) and binary files have no diff. A file reached through a link out of the agent's folder, or a hard link, isn't read (403 `outside`), except the context files and skill files themselves, which are read at their real path. A skill is a folder in the skills folder with a `SKILL.md`; a file is in it when its real path is in the skill folder's real path, so a link inside a skill to another agent's file isn't a skill file.
+
+#### One file's change
+
+`GET /api/v1/threads/<session_id>/files?path=drafts/post/x.json&turn=3&scope=turn`
+
+`path` is the file as a turn's `files` names it (relative to the agent's folder, `~/…`, or an absolute path inside it). `scope=turn` (the default) is the change turn `turn` made: from the file before the turn's first call to it, to after its last. `scope=chat` is the whole conversation's: from before its first call to the file now (`turn` is then optional). `turn` is a whole number.
+
+```json
+{"path": "drafts/post/x.json", "display": "drafts/post/x.json", "scope": "turn", "turn": 3,
+ "context": false, "kind": "text", "created": false, "rewritten": false, "exact": true,
+ "basis": "states", "edits": 1, "added": 1, "removed": 1,
+ "diff": ["@@ -1,4 +1,4 @@", " {", "   \"text\": \"hello\",", "-  \"at\": \"9am\"",
+          "+  \"at\": \"10am\"", " }"],
+ "diff_truncated": false,
+ "after_text": "{\n  \"text\": \"hello\",\n  \"at\": \"10am\"\n}\n",
+ "token": "3f1c…"}
+```
+
+| Field | Means |
+| --- | --- |
+| `path`, `display` | As in a turn's [`files`](#turns): never an absolute path |
+| `context` | One of the agent's context files, or a file in one of its skills |
+| `kind` | `text`, `image` or `binary` (images and binary files have no diff) |
+| `created` | The scope made the file (it didn't exist before) |
+| `rewritten` | A write replaced content tlon can't know: no line diff |
+| `exact` | Both ends of the change are confirmed (see above). `false`: the diff is tlon's best guess |
+| `basis` | Where the diff comes from: `states` (the file's states), `git` (git's copy of what a write replaced, unconfirmed), `saved` (the agent's own edits as the harness saved them), `none` (`rewritten`) |
+| `edits` | The write and edit calls to the file in the scope |
+| `added`, `removed` | Lines, from the diff (`rewritten`: the file's lines, and 0) |
+| `diff`, `diff_truncated` | Unified diff lines from the first `@@` (no `---`/`+++`), at most 4,000 |
+| `after_text` | The file's text after the scope (the file now, for `scope=chat`), or `null` for images, binary files, files over 1 MB, or when it isn't known |
+| `token` | What an [undo](#undo-what-a-chat-changed) of this change must send back: a hash of the whole before and after (not the cut `diff`), the path and the turn |
+
+#### What a turn learned
+
+`GET /api/v1/threads/<session_id>/turns/<n>/learned` is the turn's changes to the agent's context files and skills (turn `n`'s `files` with `context: true`), each as above with `scope=turn`, and the commits the agent made of them:
+
+```json
+{"turn": 6, "summary": "record that quote posts need the quote attached",
+ "files": [{"path": "MEMORY.md", "display": "MEMORY.md", "context": true, "skill": null,
+            "kind": "text", "tracked": true, "created": false, "rewritten": false,
+            "exact": true, "basis": "states", "edits": 1, "added": 1, "removed": 0,
+            "diff": ["@@ -12,6 +12,7 @@", "…"], "diff_truncated": false, "token": "9b0e…"}],
+ "commits": [{"sha": "e24adf2…", "short": "e24adf2",
+              "subject": "content-bot: record that quote posts need the quote attached"}]}
+```
+
+`skill` is the skill's folder name for a file in a skill. `tracked` is `true` when the file is in a git repository and git doesn't ignore it: an undo of an untracked file isn't committed, so it has no redo (confirm first). `commits` are the agent's own commits (subject `<name>: …`; not a dream's, not another agent's) that changed any of these files and were authored from the turn's start (in whole seconds, as git keeps them) to two minutes after its end, oldest first; `summary` is the first one's subject without the `<name>: ` prefix, or `null` when there's none. A turn that changed no context has `files: []`, `commits: []` and `summary: null`.
+
+#### Undo what a chat changed
+
+`POST /api/v1/threads/<session_id>/files/undo` with `{"path": "MEMORY.md", "turn": 6, "token": "9b0e…"}` (and `"push": true` to push after) takes turn 6's change out of one context file or skill file, in a new commit. `token` is the one [`/files`](#one-files-change) or [`/learned`](#what-a-turn-learned) gave for that change: if the change now reads differently (the turn went on, or the file was rewritten since), it's a 409 `changed`, so the undo is always of what you showed. When the `diff` was cut (`diff_truncated`), the undo is still of the whole change the token covers.
+
+- If the file is still as the turn left it, tlon writes it back as it was before the turn.
+- Otherwise (later turns, or later commits, changed it), it takes out only the turn's change, keeping the rest, with a 3-way merge (`git merge-file`). If they changed the same lines, it's a 409 `conflict` and nothing is written.
+
+Only an `exact` change can be undone, never while its turn is running, and never twice: the undo commit carries an `Undo-of: <session_id>/<turn>/<path>` trailer, and while that commit stands (no later commit reverted it) another undo of the same change is a 409 `already_undone`, even if the file now reads differently. An undo never deletes a context file or a skill's `SKILL.md` (409 `would_delete`), and never writes outside the agent's folder except to the real file of a context file or skill.
+
+The commit is made like a [save](#save-a-file)'s (it waits for `index.lock`, never deletes it, and never touches other work in the repository), changes only that file, and is `by: "you"`: `<name>: undo “<summary>” from chat`, where `<summary>` is the turn's [summary](#what-a-turn-learned) for that file, or the file's path when it made no commit.
+
+```json
+{"sha": "4f0c2a1…", "short": "4f0c2a1", "path": "MEMORY.md", "pushed": false, "push_error": null}
+```
+
+To redo it, [undo the undo](#undo-a-change): `POST /agents/<name>/commits/<sha>/revert` (its commit gets a `Reverts: <sha>` trailer; a `git revert` counts too). A file that isn't in git (or that git ignores) is written back without a commit and has no redo:
+
+```json
+{"sha": null, "short": null, "path": ".agents/skills/posting/notes.md", "pushed": false,
+ "push_error": null,
+ "note": "….md isn't in a git repository (or git ignores it), so tlon put it back without a commit; there's no redo"}
+```
+
+#### Errors
+
+Errors from these routes have a `reason`, and never an absolute path:
+
+| Status | `reason` | When |
+| --- | --- | --- |
+| 400 | `bad_args` | No `path`, or one with a NUL byte; `turn` missing, not a whole number, or not a turn of the conversation; `scope` not `turn` or `chat`; undo without `token`; `push` not a boolean; undoing a file that isn't text |
+| 400 | `linked` | Undo: the file is in another repository (a linked skill); undo it there |
+| 403 | `outside` | `path` is outside the agent's folder (context files such as the shared `USER.md` are allowed), or reached through a link out of it |
+| 403 | `not_context` | Undo: the file isn't one of the agent's context files or skills |
+| 404 | `unknown_session` | No tlon run recorded that session |
+| 404 | `unknown_agent` | The conversation's agent isn't registered anymore (or its `agent.toml` doesn't load, for undo) |
+| 404 | `missing` | The conversation (or that turn) never wrote or edited the file, or it doesn't exist anymore |
+| 409 | `running` | Undo: the turn is still running |
+| 409 | `changed` | Undo: the change isn't the one the `token` is for anymore; show it again |
+| 409 | `already_undone` | Undo: an earlier undo of this change stands (redo it first), or the file is already as it was before |
+| 409 | `would_delete` | Undo: it would delete a context file or a skill's `SKILL.md` |
+| 409 | `conflict` | Undo: later changes touched the same lines |
+| 409 | `changed_outside` | Undo: the change isn't `exact` (it changed outside the chat in a way tlon can't see past, or its line endings changed) |
+| 409 | `rewritten` | Undo: tlon can't be sure what the file held before the turn rewrote it |
+| 409 | `uncommitted`, `symlink`, `repo_busy`, `repo_moved` | Undo: as for [saving](#save-a-file) |
+| 503 | `busy` | Undo: another git process held `index.lock` for 10 seconds |
 
 ## Search
 
@@ -429,7 +545,7 @@ Two windows opening the same conversation at once get the same chat: the second 
 | `busy` | `busy: true` when the agent starts working, `false` when it's done and waiting for you |
 | `partial` | The message being written, so far; `steps` as in a thread. Each one replaces the last. |
 | `step` | A finished message (yours, the agent's, or a tool result); `steps` as in a thread |
-| `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at` |
+| `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at`; a write or edit also has `context` (`true` when it changes one of the agent's context files or skills, as in a turn's `files`) |
 | `tool_output` | A call's streamed output: `call_id`, `output`. Tau sends it only once the call has finished (just before `tool_end`), and its built-in tools send none, so show a running call's elapsed time rather than wait for output. |
 | `tool_end` | A tool call finished: `call` with everything from its start plus `status`, `output`, `exit_code`, `duration_s` and `ended_at` |
 | `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up`. Each is the message as the agent gets it: one sent with [attachments](#attachments) still ends with tlon's `Attached files:` block of `- attachments/…` lines, which saved messages have split out into `attachments` |
@@ -702,7 +818,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `GET /api/v1/agents/<name>/files?path=` | The file's text, plus `hash`, `editable`, `shared` and `link` (below). |
 | `GET /api/v1/agents/<name>/context` | Every context file and skill, with its last change, and the last dream. |
 | `GET /api/v1/agents/<name>/history?path=&limit=50` | The commits that changed one file, newest first, across renames (`limit` 1–500). 404 for a path that isn't one of its context files or skills. |
-| `GET /api/v1/agents/<name>/commits?limit=20&by=dream` | Commits that touch the agent's files, newest first (`limit` 1–500; `by` is optional: `dream`, `you` or `agent`). |
+| `GET /api/v1/agents/<name>/commits?limit=20&by=dream&context=1` | Commits that touch the agent's files, newest first (`limit` 1–500; `by` is optional: `dream`, `you` or `agent`; `context=1` keeps only commits that touch its context files or skills). |
 | `GET /api/v1/agents/<name>/commits/<sha>` | One commit's changes to the agent's files, with diffs. |
 | `POST /api/v1/agents/<name>/files/diff?path=` `{"text": "…"}` | What saving `text` would change. Writes nothing. |
 | `POST /api/v1/agents/<name>/files/merge?path=` `{"base": "…", "text": "…"}` | Your edits merged onto the file as it is now. Writes nothing. |
@@ -732,8 +848,11 @@ Every commit is a Commit object. `by` says who made it:
 ```json
 {"sha": "dd7a4e803e1d…", "short": "dd7a4e8", "date": "2026-12-08T07:02:14+01:00",
  "subject": "DREAM(content-bot): Record sent harness copy and clarify Buffer review",
+ "title": "Record sent harness copy and clarify Buffer review",
  "by": "dream", "added": 5, "removed": 3}
 ```
+
+`title` is the subject without this agent's own `<name>: ` or `DREAM(<name>): ` prefix (another agent's prefix stays).
 
 `date` is the committer date as git has it (ISO 8601, with its own offset). `added` and `removed` are the lines changed in the files the response is about: the one file in a history, the agent's files in a list of commits. Binary files count 0. Merge commits are left out of histories and lists.
 
@@ -765,7 +884,7 @@ Context files come first: `AGENTS.md` (when the folder has one and `agent.toml` 
 
 ### Commits
 
-`GET /commits` returns `{"commits": [{Commit, "files": [{"path", "added", "removed"}]}]}`: commits that changed the agent's files, newest first, filtered by `by` if you pass it.
+`GET /commits` returns `{"commits": [{Commit, "files": [{"path", "added", "removed"}]}]}`: commits that changed the agent's files, newest first, filtered by `by` if you pass it. With `context=1` it keeps only the commits that changed one of its context files or a file in one of its skills (a skill is a folder with a `SKILL.md`; git gets those paths, so this stays fast), for a "how its context changed" list (the commit's `files` still lists all of the agent's files it changed).
 
 A file's `path` is its context path (`MEMORY.md`, `skills/dreaming/SKILL.md`) when it is one; otherwise it's relative to the agent's folder (`drafts/x.md`), or relative to the repository for a shared file outside it.
 

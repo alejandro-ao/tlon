@@ -91,8 +91,10 @@ def _env(extra: dict | None = None) -> dict:
 
 
 def _start(cwd: Path, args: tuple, env: dict | None, stdin) -> subprocess.Popen:
-    """git in its own process group (so a timeout can kill it and anything it started)."""
-    return subprocess.Popen(["git", "--literal-pathspecs", *args], cwd=cwd, env=_env(env),
+    """git in its own process group (so a timeout can kill it and anything it started).
+    Paths are literal (check-ignore refuses that flag: it matches each path as given)."""
+    literal = [] if args[:1] == ("check-ignore",) else ["--literal-pathspecs"]
+    return subprocess.Popen(["git", *literal, *args], cwd=cwd, env=_env(env),
                             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True)
 
@@ -252,17 +254,27 @@ def _by(commit: dict) -> str:
     return "you" if YOU.search(commit["body"]) else "agent"
 
 
-def _commit(commit: dict, files: list[Change] | None = None) -> dict:
+def title(subject: str, name: str) -> str:
+    """A commit's subject without the agent's own `<name>: ` or `DREAM(<name>): ` prefix
+    (another agent's prefix stays)."""
+    for prefix in (f"{name}: ", f"DREAM({name}): "):
+        if subject.startswith(prefix):
+            return subject[len(prefix):]
+    return subject
+
+
+def _commit(commit: dict, files: list[Change] | None = None, name: str = "") -> dict:
     """The Commit object: its line counts are those of `files` (by default the ones the log
-    reported for its pathspecs)."""
+    reported for its pathspecs); `title` drops agent `name`'s prefix."""
     files = commit["files"] if files is None else files
     return {"sha": commit["sha"], "short": commit["short"], "date": commit["date"],
-            "subject": commit["subject"], "by": _by(commit),
+            "subject": commit["subject"], "title": title(commit["subject"], name),
+            "by": _by(commit),
             "added": sum(f.added for f in files), "removed": sum(f.removed for f in files)}
 
 
-def _brief(commit: dict) -> dict:
-    return {k: v for k, v in _commit(commit, []).items() if k not in ("added", "removed")}
+def _brief(commit: dict, name: str = "") -> dict:
+    return {k: v for k, v in _commit(commit, [], name).items() if k not in ("added", "removed")}
 
 
 def _hash(data: bytes) -> str:
@@ -514,6 +526,119 @@ class Entry:
         return (path or self.real).relative_to(self.repo).as_posix()
 
 
+def tilde(path: str) -> str:
+    """An absolute path as an answer may show it: `~/…` under the home folder, else its
+    name."""
+    home = str(Path.home())
+    if path == home or path.startswith(home.rstrip("/") + "/"):
+        return "~" + path[len(home.rstrip("/")):]
+    return os.path.basename(path)
+
+
+def _realpath(path: str) -> str | None:
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):  # a NUL byte, a link loop
+        return None
+
+
+class ContextFiles:
+    """Which files are the agent's context, by the path a tool call names (relative to its
+    folder, or absolute), by the same rule as `Scope`: its context files (`agent.loaded`,
+    following their links, like the shared USER.md) and the files in its skills, a skill being
+    a folder of its skills folder with a SKILL.md. A file is in a skill when its real path is in
+    the skill folder's real path, so a link inside a skill that leads elsewhere isn't. Cheap
+    (no git), for every thread read and live chat event."""
+
+    def __init__(self, agent: Agent):
+        self.root = agent.path
+        self.real_root = _realpath(str(agent.path)) or str(agent.path)
+        self.loaded: dict[str, str] = {}  # real path -> the path agent.toml gives (absolute)
+        self.lexical: set[str] = set()
+        for file in agent.loaded:
+            lexical = os.path.normpath(file)
+            self.lexical.add(lexical)
+            self.loaded[_realpath(lexical) or lexical] = lexical
+        self.units: dict[str, tuple[str, str]] = {}  # name -> (folder as listed, real folder)
+        try:
+            folders = sorted(agent.skills.iterdir()) if agent.skills else []
+        except OSError:  # not a folder, or unreadable
+            folders = []
+        for folder in folders:
+            if (folder / "SKILL.md").is_file():
+                real = _realpath(str(folder))
+                if real:
+                    self.units[folder.name] = (os.path.normpath(folder), real)
+
+    def _abs(self, path: str) -> str | None:
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return None
+        if path == "~" or path.startswith("~/"):
+            path = str(Path.home()) + path[1:]
+        return os.path.normpath(path if os.path.isabs(path) else self.root / path)
+
+    def loaded_file(self, path: str) -> str | None:
+        """The context file `path` names (as agent.toml gives it), if it names one."""
+        lexical = self._abs(path)
+        if lexical is None:
+            return None
+        if lexical in self.lexical:
+            return lexical
+        return self.loaded.get(_realpath(lexical) or "")
+
+    def skill(self, path: str) -> str | None:
+        """The name of the skill whose folder `path` really is in, if it is in one."""
+        lexical = self._abs(path)
+        real = _realpath(lexical) if lexical else None
+        if real is None:
+            return None
+        for name, (_, unit) in self.units.items():
+            if real != unit and real.startswith(unit.rstrip("/") + "/"):
+                return name
+        return None
+
+    def __contains__(self, path: str) -> bool:
+        return self.loaded_file(path) is not None or self.skill(path) is not None
+
+    def real(self, path: str) -> str | None:
+        """The real file a context path leads to (None if it isn't one)."""
+        if path not in self:
+            return None
+        return _realpath(self._abs(path))
+
+    def protected(self, path: str) -> bool:
+        """A file whose loss leaves the agent broken: a context file or a skill's SKILL.md."""
+        if self.loaded_file(path):
+            return True
+        name = self.skill(path)
+        return bool(name) and self.real(path) == os.path.join(self.units[name][1], "SKILL.md")
+
+    def key(self, path: str) -> str | None:
+        """One name per file: relative to the agent's folder when it's in it (`./a` and the
+        absolute path are `a`), a context file as agent.toml lists it, a skill file through
+        the skills folder; else its absolute path."""
+        lexical = self._abs(path)
+        if lexical is None:
+            return None
+        for base in {os.path.normpath(self.root), self.real_root}:
+            if lexical == base or lexical.startswith(base.rstrip("/") + "/"):
+                return os.path.relpath(lexical, base).replace(os.sep, "/")
+        listed = self.loaded_file(lexical)
+        if listed:
+            return self._rel(listed)
+        name = self.skill(lexical)
+        if name:
+            folder, unit = self.units[name]
+            return self._rel(os.path.join(folder, os.path.relpath(_realpath(lexical), unit)))
+        return lexical
+
+    def _rel(self, path: str) -> str:
+        root = os.path.normpath(self.root)
+        if path.startswith(root.rstrip("/") + "/"):
+            return os.path.relpath(path, root).replace(os.sep, "/")
+        return path
+
+
 @dataclass
 class Place:
     """A repository commits can come from, and which of its files are the agent's."""
@@ -619,19 +744,32 @@ class Scope:
                     return place, commit, parent, changes
         raise NotFound(f"{sha!r} isn't a commit that changed {self.agent.name}'s files")
 
-    def commits(self, limit: int, by: str | None = None) -> list[dict]:
-        """The newest `limit` commits that touch the agent's files (made `by` someone), from
-        one `git log` that stops as soon as it has them."""
+    def _context_specs(self) -> list[str]:
+        """Pathspecs of the agent's context files and skill folders in its own repository."""
+        inside = [e for e in self.entries.values() if e.link is None and e.repo == self.repo]
+        files = {e.rel() for e in inside if e.kind == "context"}
+        units = {e.rel(e.unit) for e in inside if e.kind == "skill"} - {"."}
+        return sorted(files | units)
+
+    def commits(self, limit: int, by: str | None = None,
+                context_only: bool = False) -> list[dict]:
+        """The newest `limit` commits that touch the agent's files (made `by` someone; with
+        `context_only`, only its context files and skills, by pathspec), from one `git log`
+        that stops as soon as it has them."""
         place = self.own()
         if place is None:
+            return []
+        specs = self._context_specs() if context_only else place.specs
+        if not specs:
             return []
         # A grep only narrows the walk (it matches any line); `_by` decides.
         hint = {"dream": ["--basic-regexp", "--grep=^DREAM("],
                 "you": ["--basic-regexp", f"--grep=^{TRAILER}"]}.get(by or "", [])
-        found = _log(place.repo, *hint, specs=place.specs, limit=limit,
+        found = _log(place.repo, *hint, specs=specs, limit=limit,
                      keep=None if by is None else lambda c: _by(c) == by)
-        return [{**_commit(c), "files": [{"path": place.show(f.path), "added": f.added,
-                                          "removed": f.removed} for f in c["files"]]}
+        return [{**_commit(c, name=self.agent.name),
+                 "files": [{"path": place.show(f.path), "added": f.added, "removed": f.removed}
+                           for f in c["files"]]}
                 for c in found]
 
 
@@ -668,19 +806,20 @@ def _patch(repo: Path, sha: str, parent: str | None, change: Change) -> list[str
     return _diff_lines(text.splitlines())
 
 
-def _history(entry: Entry, limit: int) -> list[dict]:
+def _history(entry: Entry, limit: int, name: str = "") -> list[dict]:
     if entry.repo is None:
         return []
-    return [_commit(c) for c in _log(entry.repo, f"-n{limit}", "--follow", specs=[entry.rel()])]
+    return [_commit(c, name=name)
+            for c in _log(entry.repo, f"-n{limit}", "--follow", specs=[entry.rel()])]
 
 
-def _last(entry: Entry) -> dict | None:
-    found = _history(entry, 1)
+def _last(entry: Entry, name: str = "") -> dict | None:
+    found = _history(entry, 1, name)
     return found[0] if found else None
 
 
-def _since(repo: Path, sha: str, path: str) -> list[dict]:
-    return [_brief(c) for c in _log(repo, f"{sha}..HEAD", specs=[path], stats=False)]
+def _since(repo: Path, sha: str, path: str, name: str = "") -> list[dict]:
+    return [_brief(c, name) for c in _log(repo, f"{sha}..HEAD", specs=[path], stats=False)]
 
 
 def _parse(stamp: str) -> datetime | None:
@@ -774,7 +913,8 @@ def overview(agent: Agent) -> dict:
                       "description": _description(entry, text), "bytes": stat.st_size,
                       "modified": _iso(stat.st_mtime), "editable": entry.editable,
                       "shared": entry.shared, "link": entry.link,
-                      "repo": str(entry.repo) if entry.repo else None, "last": _last(entry)})
+                      "repo": str(entry.repo) if entry.repo else None,
+                      "last": _last(entry, agent.name)})
     dream = scope.commits(1, "dream")
     return {"files": files, "last_dream": dream[0] if dream else None,
             "git": scope.repo is not None}
@@ -783,14 +923,16 @@ def overview(agent: Agent) -> dict:
 def history(agent: Agent, path: str, limit: int) -> dict:
     """GET /history: the commits that changed one file, newest first, across renames."""
     entry = Scope(agent).entry(path)
-    return {"path": path, "commits": _history(entry, limit)}
+    return {"path": path, "commits": _history(entry, limit, agent.name)}
 
 
-def commits(agent: Agent, limit: int, by: str | None = None) -> dict:
-    """GET /commits: commits that touch the agent's files, newest first."""
+def commits(agent: Agent, limit: int, by: str | None = None,
+            context_only: bool = False) -> dict:
+    """GET /commits: commits that touch the agent's files (or, with `context_only`, its
+    context files and skills), newest first."""
     if by not in (None, "dream", "you", "agent"):
         raise Invalid("`by` must be dream, you or agent")
-    return {"commits": Scope(agent).commits(limit, by)}
+    return {"commits": Scope(agent).commits(limit, by, context_only)}
 
 
 def commit(agent: Agent, sha: str) -> dict:
@@ -804,8 +946,9 @@ def commit(agent: Agent, sha: str) -> dict:
         files.append({"path": shown, "context": shown in scope.entries, "change": change.status,
                       "added": change.added, "removed": change.removed, "binary": change.binary,
                       "diff": diff[:DIFF_LINES], "diff_truncated": len(diff) > DIFF_LINES,
-                      "changed_since": _since(place.repo, found["sha"], change.path)})
-    return {**_commit(found, changes), "body": found["body"].strip(),
+                      "changed_since": _since(place.repo, found["sha"], change.path,
+                                                        agent.name)})
+    return {**_commit(found, changes, agent.name), "body": found["body"].strip(),
             "run_id": _run_id(agent.name, found), "parent": parent, "files": files}
 
 
@@ -900,7 +1043,7 @@ def save(agent: Agent, path: str, body: dict) -> dict:
         now = _hash(current)
         if now != base:
             raise Conflict(f"{path} changed since you opened it", reason="changed", hash=now,
-                           changed_by=_last(entry))
+                           changed_by=_last(entry, agent.name))
         done = {"path": path, "hash": _hash(data), "commit": None, "pushed": False,
                 "push_error": None}
         if data == current:
@@ -928,8 +1071,141 @@ def save(agent: Agent, path: str, body: dict) -> dict:
         _land(repo, head, new, writes, deadline, still)
         made = _log(repo, "-n1", new, specs=[rel], merges=True)
     pushed, error = _push(repo) if push else (False, None)
-    return {**done, "commit": _commit(made[0]) if made else None, "pushed": pushed,
+    return {**done, "commit": _commit(made[0], name=agent.name) if made else None,
+            "pushed": pushed,
             "push_error": error}
+
+
+def undo_change(agent: Agent, file: Path, path: str, before: str | None, after: str,
+                message: str, undo_of: str, push: bool = False) -> dict:
+    """POST /threads/<id>/files/undo: put back one context file as it was before a chat's
+    change (`before` → `after`), keeping later changes (a 3-way merge), and commit only it,
+    the way saves are committed, with an `Undo-of: <undo_of>` trailer. `file` is the real
+    file (no link); `before` None means the change created it: undoing it deletes it. `path`
+    is the file as errors may name it. 409 `already_undone` while an earlier undo of the same
+    change (`undo_of`) stands (not reverted)."""
+    deadline = Deadline()
+    with WRITING:
+        repo = _toplevel(file.parent)
+        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) else None
+        tracked = repo is not None and rel is not None \
+            and _run(repo, "check-ignore", "-q", "--", rel).returncode != 0
+        if tracked and _undo_stands(repo, rel, undo_of):
+            raise Conflict(f"that change to {path} is already undone", reason="already_undone",
+                           files=[path])
+        try:
+            current = file.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError:
+            raise Failed(f"couldn't read {path}") from None
+        target = _undone(current, before, after, path)
+        if target == current:
+            raise Conflict(f"{path} is already as it was before that change",
+                           reason="already_undone", files=[path])
+        done = {"sha": None, "short": None, "path": path, "pushed": False, "push_error": None}
+        if not tracked:
+            _put_plain(file, target, path)
+            return {**done, "note": f"{path} isn't in a git repository (or git ignores it), so "
+                                    "tlon put it back without a commit; there's no redo"}
+        if repo != _toplevel(agent.path):
+            raise Invalid(f"{path} is in another repository; undo it there", reason="linked")
+        head = _ready(repo)
+        if _dirty(repo, rel):
+            raise _uncommitted(path)
+        if _behind_symlink(repo, rel):
+            raise Conflict(f"{path} is now behind a symlink; can't undo it here",
+                           reason="symlink", files=[path])
+        mode = (_blob(repo, head, rel) or (b"", "100644"))[1]
+        writes = {rel: None if target is None else (target, mode)}
+        new = _commit_tree(repo, head, writes, [message, f"Undo-of: {undo_of}\n{TRAILER}"])
+        if new is None:
+            raise Conflict(f"{path} is already as it was before that change",
+                           reason="already_undone", files=[path])
+
+        def still() -> None:
+            try:
+                now = file.read_bytes()
+            except FileNotFoundError:
+                now = None
+            if now != current or _dirty(repo, rel):
+                raise _uncommitted(path)
+
+        _land(repo, head, new, writes, deadline, still)
+        made = _log(repo, "-n1", new, specs=[rel], merges=True, stats=False)
+    pushed, error = _push(repo) if push else (False, None)
+    commit = made[0] if made else {"sha": new, "short": new[:7]}
+    return {**done, "sha": commit["sha"], "short": commit["short"], "pushed": pushed,
+            "push_error": error}
+
+
+def tracked(file: Path) -> bool:
+    """The file is in a git repository, and git doesn't ignore it."""
+    repo = _toplevel(file.parent)
+    if repo is None or not file.is_relative_to(repo):
+        return False
+    rel = file.relative_to(repo).as_posix()
+    return _run(repo, "check-ignore", "-q", "--", rel).returncode != 0
+
+
+def undone(file: Path, undo_of: str) -> bool:
+    """An undo of `undo_of` (`<session>/<turn>/<path>`) stands in the file's repository."""
+    repo = _toplevel(file.parent) if file.parent.is_dir() else None
+    if repo is None or not file.is_relative_to(repo):
+        return False
+    return _undo_stands(repo, file.relative_to(repo).as_posix(), undo_of)
+
+
+def _trailer_lines(commit: dict) -> list[str]:
+    return [line.strip() for line in commit["body"].splitlines()]
+
+
+def _undo_stands(repo: Path, rel: str, undo_of: str) -> bool:
+    """An undo commit for `undo_of` that no later commit reverted (a redo: tlon's, with a
+    `Reverts:` trailer, or `git revert`'s)."""
+    line = f"Undo-of: {undo_of}"
+    for commit in _log(repo, "-F", f"--grep={line}", specs=[rel], stats=False):
+        if line not in _trailer_lines(commit):
+            continue
+        marks = {f"Reverts: {commit['sha']}", f"This reverts commit {commit['sha']}."}
+        if not any(marks & set(_trailer_lines(c))
+                   for c in _log(repo, "-F", f"--grep={commit['sha']}", specs=[rel],
+                                 stats=False)):
+            return True
+    return False
+
+
+def _undone(current: bytes | None, before: str | None, after: str, path: str) -> bytes | None:
+    """The file with a change from `before` to `after` taken out of `current`: `before` if
+    nothing changed since, else a 3-way merge; Conflict if later changes overlap it."""
+    after_data = after.encode("utf-8")
+    before_data = None if before is None else before.encode("utf-8")
+    if current == after_data:
+        return before_data
+    if current is None or before_data is None:
+        raise Conflict(f"{path} changed since; undo it from Context and skills",
+                       reason="conflict", files=[path])
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        for name, data in (("current", current), ("after", after_data),
+                           ("before", before_data)):
+            (folder / name).write_bytes(data)
+        result = _run(folder, "merge-file", "-p", "current", "after", "before")
+    if result.returncode != 0:
+        raise Conflict(f"{path} changed since in the same lines; undo it from Context and "
+                       "skills", reason="conflict", files=[path])
+    return result.stdout
+
+
+def _put_plain(file: Path, data: bytes | None, path: str) -> None:
+    """Write (or remove) a file outside git; never through a link."""
+    if file.is_symlink() or os.path.realpath(file) != str(file):
+        raise Conflict(f"{path} is behind a link; can't undo it here", reason="symlink",
+                       files=[path])
+    if data is None:
+        file.unlink(missing_ok=True)
+    else:
+        _write(file, data)
 
 
 def _binary(data: bytes) -> bool:
@@ -1005,7 +1281,8 @@ def revert(agent: Agent, sha: str, body: dict) -> dict:
     subject = f"{agent.name}: undo “{found['subject']}” ({short})"
     if paths is not None and len(paths) == 1:
         subject += f" in {paths[0]}"
-    paragraphs = [subject, *([reason.strip()] if reason.strip() else []), TRAILER]
+    paragraphs = [subject, *([reason.strip()] if reason.strip() else []),
+                  f"Reverts: {found['sha']}\n{TRAILER}"]
     deadline = Deadline()
     with WRITING:
         head = _ready(repo)
@@ -1045,5 +1322,6 @@ def revert(agent: Agent, sha: str, body: dict) -> dict:
         _land(repo, head, new, writes, deadline, still)
         made = _log(repo, "-n1", new, specs=files, merges=True)
     pushed, error = _push(repo) if push else (False, None)
-    return {"commit": _commit(made[0]) if made else None, "reverted": found["sha"],
+    return {"commit": _commit(made[0], name=agent.name) if made else None,
+            "reverted": found["sha"],
             "files": names, "pushed": pushed, "push_error": error}

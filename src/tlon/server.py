@@ -33,6 +33,7 @@ from tlon import (
     AgentError,
     __version__,
     attachments,
+    changes,
     context,
     exports,
     folders,
@@ -256,6 +257,17 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
     if around_turn is not None:
         from_turn, to_turn = max(0, around_turn - AROUND), around_turn + AROUND + 1
     end = len(turns) if to_turn is None else max(from_turn, min(to_turn, len(turns)))
+    sent = turns[from_turn:end]
+    if any(t["files"] for t in sent):
+        agent = _agent_or_none(group[0].get("agent"))
+        context_files = context.ContextFiles(agent) if agent else None
+        files = {}
+        if root is not None:
+            keys = {changes.key_of(f["path"], root, context_files)
+                    for t in sent for f in t["files"]}
+            files = changes.files_of(turns, messages, root, context_files, _signature_of(file),
+                                     only=keys - {None}, agent_name=agent.name if agent else "")
+        changes.annotate(sent, files, root, context_files)
     custom = titles.custom()
     return {
         "session_id": session_id,
@@ -272,8 +284,133 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
         "turn_total": len(turns),
         "from_turn": from_turn,
         "to_turn": end,
-        "turns": turns[from_turn:end],
+        "turns": sent,
     }
+
+
+def _agent_or_none(name: str | None) -> Agent | None:
+    """The agent of a conversation, if it's still registered and its agent.toml loads."""
+    try:
+        return registry.get(name or "")
+    except AgentError:
+        return None
+
+
+ABSOLUTE = re.compile(r"(?<![\w.~])/[^\s'\"]+")
+
+
+def _signature_of(file: Path | None) -> tuple | None:
+    """A session file as a cache key: its path, mtime and size."""
+    try:
+        info = file.stat() if file else None
+    except OSError:
+        return None
+    return (str(file), info.st_mtime_ns, info.st_size) if info else None
+
+
+def scrub(message: str, *roots) -> str:
+    """A message without absolute paths: known folders (even with spaces in them) become
+    short names, `~` for the home folder; whatever is left, `…`."""
+    known = {}
+    for root, name in [*roots, (Path.home(), "~"), (paths.home(), "~/.tlon")]:
+        if root:
+            for spelling in {str(root), os.path.realpath(root)}:
+                known.setdefault(spelling.rstrip("/"), name)
+    for spelling in sorted(known, key=len, reverse=True):
+        if len(spelling) > 1:
+            message = message.replace(spelling, known[spelling])
+    return ABSOLUTE.sub("…", message)
+
+
+def _changes_of(session_id: str):
+    """A conversation's changed files, ready to reconstruct: its agent (or None), folder,
+    context files, turns (as the thread route groups them, `running` included) and a
+    function that loads the files (only those it's given keys of)."""
+    try:
+        group, file, messages = _session(session_id)
+    except NotFound as exc:
+        raise HTTPError(404, str(exc).strip("'\""), reason="unknown_session") from None
+    root = _root(group[0].get("agent"))
+    if root is None:
+        raise HTTPError(404, f"{group[0].get('agent')!r} isn't a registered agent anymore",
+                        reason="unknown_agent")
+    agent = _agent_or_none(group[0].get("agent"))
+    context_files = context.ContextFiles(agent) if agent else None
+    now = _now()
+    live = any(status.run_summary(r, now)["status"] == "running" for r in group)
+    turns = threads.turns(messages, root, live, [r["started_at"] for r in group])
+
+    def load(paths: list) -> dict:
+        keys = {changes.key_of(p, root, context_files) for p in paths} - {None}
+        return changes.files_of(turns, messages, root, context_files, _signature_of(file),
+                                only=keys, agent_name=agent.name if agent else "")
+
+    return agent, root, context_files, turns, load
+
+
+def _changes(root: Path, work, *args):
+    """Run a `changes` answer; its refusals (and git's) as errors with a `reason` and no
+    absolute path."""
+    try:
+        return work(*args)
+    except changes.Refused as exc:
+        raise HTTPError(exc.code, scrub(str(exc), (root, ".")), reason=exc.reason) from None
+    except context.Refused as exc:
+        reason = {context.Busy: "busy", context.Invalid: "bad_args",
+                  context.NotFound: "missing"}.get(type(exc), "failed")
+        extra = {"reason": reason, **exc.extra}
+        if "files" in extra:
+            extra["files"] = [changes.public(f) if os.path.isabs(f) else f
+                              for f in extra["files"]]
+        raise HTTPError(exc.code, scrub(str(exc), (root, "the agent's folder")),
+                        **extra) from None
+
+
+def _turn_of(turns: list[dict], raw) -> dict:
+    """A `turn` argument: an int, or a string of digits (from a query)."""
+    if isinstance(raw, bool) or not (isinstance(raw, int) or (
+            isinstance(raw, str) and re.fullmatch(r"\d{1,9}", raw))):
+        n = -1
+    else:
+        n = int(raw)
+    if not 0 <= n < len(turns):
+        raise HTTPError(400, f"`turn` must be a turn of this conversation (0 to "
+                             f"{len(turns) - 1})", reason="bad_args")
+    return turns[n]
+
+
+def thread_file(session_id: str, query: dict) -> dict:
+    """GET /threads/<id>/files?path=&turn=&scope=turn|chat"""
+    scope = query.get("scope", ["turn"])[0]
+    if scope not in ("turn", "chat"):
+        raise HTTPError(400, "`scope` must be turn or chat", reason="bad_args")
+    agent, root, context_files, turns, load = _changes_of(session_id)
+    turn = None
+    if scope == "turn" or "turn" in query:
+        turn = _turn_of(turns, query.get("turn", [None])[0])["index"]
+    path = _path(query)
+    return _changes(root, changes.file_change, load([path]), root, context_files, path, scope,
+                    turn)
+
+
+def thread_learned(session_id: str, n: str) -> dict:
+    """GET /threads/<id>/turns/<n>/learned"""
+    agent, root, context_files, turns, load = _changes_of(session_id)
+    turn = _turn_of(turns, n)
+    files = load([f["path"] for f in turn["files"]])
+    return _changes(root, changes.learned, agent.name if agent else "", files, root,
+                    context_files, turn)
+
+
+def thread_undo(session_id: str, body: dict) -> dict:
+    """POST /threads/<id>/files/undo {path, turn, token, push}"""
+    agent, root, context_files, turns, load = _changes_of(session_id)
+    if agent is None:
+        raise HTTPError(404, "the conversation's agent.toml doesn't load", reason="unknown_agent")
+    turn = _turn_of(turns, body.get("turn"))
+    files = load([body.get("path")])
+    return _changes(root, changes.undo, agent, session_id, files, root, context_files, turn,
+                    body)
 
 
 def rename_thread(session_id: str, body: dict) -> dict:
@@ -474,7 +611,8 @@ def context_get(name: str, rest: list[str], query: dict):
                             _int(query, "limit", 50, 1, 500))
         case ["commits"]:
             return _context(context.commits, agent, _int(query, "limit", 20, 1, 500),
-                            query.get("by", [""])[0] or None)
+                            query.get("by", [""])[0] or None,
+                            bool(_int(query, "context", 0, 0, 1)))
         case ["commits", sha]:
             return _context(context.commit, agent, sha)
     raise NotFound("not found")
@@ -517,7 +655,7 @@ def _agent(name: str) -> Agent:
     try:
         return registry.get(name)
     except AgentError as exc:  # its agent.toml has a problem
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(scrub(str(exc), (agent_folder(name), name))) from None
 
 
 def _job_of(name: str, job: str) -> Agent:
@@ -699,6 +837,8 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             return retry_run(chats, ref)
         case ["runs", ref, "resume"]:
             return resume_run(chats, ref, body)
+        case ["threads", session_id, "files", "undo"]:
+            return thread_undo(session_id, body)
         case ["chats", chat_id, "messages"]:
             text = body.get("text", "")
             files = body.get("attachments") or []
@@ -866,6 +1006,10 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return search_route(query)
         case ["threads", session_id, "calls", call_id]:
             return thread_call(session_id, call_id)
+        case ["threads", session_id, "files"]:
+            return thread_file(session_id, query)
+        case ["threads", session_id, "turns", n, "learned"]:
+            return thread_learned(session_id, n)
         case ["chats"] if chats:
             return [c.info() for c in chats.all()]
         case ["chats", chat_id] if chats:
