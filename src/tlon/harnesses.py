@@ -307,6 +307,15 @@ def last_assistant_text(output: str) -> str:
     return text
 
 
+WORKSPACE_PROMPT = Path(__file__).parent / "prompts" / "workspace.md"
+
+
+def workspace_prompt(agent: Agent) -> Path | None:
+    """tlon's instruction on where the agent puts the files it makes, unless its
+    `agent.toml` turns it off. Passed like a context file; never written to the agent's folder."""
+    return WORKSPACE_PROMPT if agent.workspace_prompt else None
+
+
 def tau_home() -> Path:
     """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
     value = os.environ.get("TAU_HOME")
@@ -333,8 +342,9 @@ class Tau:
         if model:
             provider, _, name = model.partition("/")
             cmd += ["--provider", provider, "--model", name] if name else ["--model", provider]
-        for file in agent.context:
-            cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, workspace_prompt(agent)):
+            if file:
+                cmd += ["--append-system-prompt", str(file)]
         return cmd
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]:
@@ -412,8 +422,9 @@ class Pi:
         model = agent.models.get(self.name)
         if model:
             cmd += ["--model", model]
-        for file in agent.context:
-            cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, workspace_prompt(agent)):
+            if file:
+                cmd += ["--append-system-prompt", str(file)]
         if agent.skills and agent.skills.is_dir():
             cmd += ["--skill", str(agent.skills)]
         return cmd
@@ -478,8 +489,11 @@ class Claude:
         agents_md = agent.path / "AGENTS.md"
         if agents_md.is_file() and not (agent.path / "CLAUDE.md").exists():
             files.insert(0, agents_md)
-        return "\n\n".join(f"# {f.name}\n\n{f.read_text(encoding='utf-8').strip()}"
-                           for f in files)
+        parts = [f"# {f.name}\n\n{f.read_text(encoding='utf-8').strip()}" for f in files]
+        workspace = workspace_prompt(agent)
+        if workspace:
+            parts.append(workspace.read_text(encoding="utf-8").strip())
+        return "\n\n".join(parts)
 
     def _plugin(self, agent: Agent) -> Path | None:
         """A plugin folder whose `skills` links to the agent's skills, rebuilt as needed."""

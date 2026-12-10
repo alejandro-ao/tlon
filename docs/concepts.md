@@ -85,6 +85,7 @@ Each harness loads an agent a little differently:
 | --- | --- | --- | --- |
 | `AGENTS.md` | Reads it itself | Reads it itself | Added to the system prompt, unless there's a `CLAUDE.md` |
 | Context files | `--append-system-prompt <file>` | `--append-system-prompt <file>` | Their text, in `--append-system-prompt` |
+| Where files go ([`workspace_prompt`](reference/agent-toml.md)) | One more `--append-system-prompt <file>`, tlon's own `prompts/workspace.md` | Same | Its text, after the context files |
 | Skills | Found in the folder (trusted folders) | `--skill <folder>` | A plugin named after the agent (`<agent>:<skill>`), built in `~/.tlon/.cache/` |
 | Permissions | None | None | `--permission-mode bypassPermissions`: full permissions, nothing asks for approval |
 | Session id | Picked by tlon for headless runs; found afterwards for chats | Picked by tlon | Picked by tlon |

@@ -9,7 +9,7 @@ from typing import Any
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs"}
+KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs", "workspace_prompt"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 
 
@@ -23,6 +23,9 @@ class Agent:
     skills: Path | None = None
     models: dict[str, str] = field(default_factory=dict)
     jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # tlon's own instruction on where to put files (prompts/workspace.md), added after the
+    # context files unless `workspace_prompt = false`.
+    workspace_prompt: bool = True
 
     @property
     def loaded(self) -> tuple[Path, ...]:
@@ -117,4 +120,9 @@ def load(directory: str | Path) -> Agent:
         if isinstance(retries, bool) or not isinstance(retries, int) or not 0 <= retries <= 5:
             raise AgentError(f"{where}: `retries` must be a whole number from 0 to 5")
 
-    return Agent(name, root, description, harness, paths, skills, models, jobs)
+    workspace_prompt = data.get("workspace_prompt", True)
+    if not isinstance(workspace_prompt, bool):
+        raise AgentError(f"{file}: `workspace_prompt` must be true or false")
+
+    return Agent(name, root, description, harness, paths, skills, models, jobs,
+                 workspace_prompt=workspace_prompt)
