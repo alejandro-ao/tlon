@@ -583,10 +583,22 @@ def agent_file(name: str, relative: str) -> dict:
     return _context(context.read, agent, relative)
 
 
+REMOTE = re.compile(r"\b[\w+.-]+://\S+|\b[\w.-]+@[\w.-]+:[^\s'\"]+")
+
+
+def scrub_push(result, *roots):
+    """A save's answer with its `push_error` (git's own words) free of paths and remote
+    addresses (which may hold a token)."""
+    if isinstance(result, dict) and result.get("push_error"):
+        error = REMOTE.sub("the remote", result["push_error"])
+        result = {**result, "push_error": scrub(error, *roots)}
+    return result
+
+
 def _context(work, *args):
     """Run a `context` function, its refusals as this module's errors."""
     try:
-        return work(*args)
+        return scrub_push(work(*args))
     except context.NotFound as exc:
         raise NotFound(str(exc)) from None
     except context.Invalid as exc:
@@ -666,7 +678,7 @@ def _settings(name: str, work, *args):
     `reason` and no absolute path."""
     root = _registered(name)
     try:
-        return work(name, root, *args)
+        return scrub_push(work(name, root, *args), (root, name), (root.resolve(), name))
     except context.Refused as exc:
         reason = {context.Busy: "busy", context.Failed: "failed"}.get(type(exc), "bad_args")
         extra = {"reason": reason, **exc.extra}
