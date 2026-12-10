@@ -223,6 +223,14 @@ def test_context_read_unknowns():
         == [{"path": "AGENTS.md", "changed": None}]
 
 
+def test_context_changed_empty_now(monkeypatch):
+    # An empty snapshot is a real one (every file went away), not "take a new one".
+    seen = fingerprints.Seen((1, 2, 3, 4), "a")
+    monkeypatch.setattr(fingerprints, "snapshot", lambda agent: {"AGENTS.md": seen})
+    assert fingerprints.changed(None, {"AGENTS.md": seen}, {}) == ["AGENTS.md"]
+    assert fingerprints.changed(None, {"AGENTS.md": seen}) == []
+
+
 def test_reload(tmp_path, monkeypatch, api):
     chat, argv = open_chat(tmp_path, monkeypatch, api)
     cid = chat["chat_id"]

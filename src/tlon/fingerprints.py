@@ -124,7 +124,8 @@ def changed(agent: Agent, before: dict[str, Seen] | None,
     else as they are now); None if that's unknown."""
     if before is None:
         return None
-    return [e["path"] for e in compare(before, now or snapshot(agent)) if e["changed"]]
+    now = now if now is not None else snapshot(agent)
+    return [e["path"] for e in compare(before, now) if e["changed"]]
 
 
 def read(before: dict[str, Seen] | None, now: dict[str, Seen] | None) -> list[dict] | None:
