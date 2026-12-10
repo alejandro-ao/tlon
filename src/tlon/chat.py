@@ -106,13 +106,42 @@ class Timeout(AgentError):
 
 def _tidy(text: str) -> str:
     """A harness's error output as one line for people: its last line that isn't part of a
-    traceback, with paths in your home folder shortened to `~`."""
-    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    traceback, with paths in your home folder shortened to `~`. A message in a box drawn
+    with box characters (Typer's errors) is that line, unboxed."""
+    lines = _unboxed([line.rstrip() for line in text.splitlines() if line.strip()])
     lines = [line for line in lines if not line[0].isspace()
              and not line.startswith(("Traceback (most recent call last)", "During handling",
                                       "The above exception"))]
     last = lines[-1].strip() if lines else ""
     return _home_short(last)[:300]
+
+
+BOX = "╭╮╰╯─│┌┐└┘├┤━┃"
+
+
+def _unboxed(lines: list[str]) -> list[str]:
+    """Lines with each box (`╭─ Error ─╮`, `│ text │`, `╰─╯`) replaced by its text joined
+    into one line."""
+    out: list[str] = []
+    inside: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped[:1] in ("│", "┃"):
+            inside.append(stripped.strip("│┃ "))
+            continue
+        if inside and stripped and all(c in BOX or c.isspace() for c in stripped):
+            out.append(" ".join(t for t in inside if t))  # the bottom edge: the box ends
+            inside = []
+            continue
+        if inside:
+            out.append(" ".join(t for t in inside if t))
+            inside = []
+        if stripped[:1] in ("╭", "┌") or (stripped and all(c in BOX for c in stripped)):
+            continue  # a top edge (it may hold a title, such as `Error`)
+        out.append(line)
+    if inside:
+        out.append(" ".join(t for t in inside if t))
+    return out
 
 
 def _home_short(text: str) -> str:

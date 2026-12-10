@@ -33,7 +33,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -50,6 +50,8 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
+| `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt |
+| `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
@@ -794,6 +796,114 @@ tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-
 
 `changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.
 
+## Agent settings
+
+The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `description`, `[models] tau`, `context` and `workspace_prompt`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
+
+### Read the settings
+
+`GET /api/v1/agents/<name>/settings`:
+
+```json
+{"hash": "<sha256 of agent.toml's bytes>", "name": "content-bot", "harness": "tau", "editable": true,
+ "description": "Resurfaces and creates posts on X and LinkedIn", "model": "openai-codex/gpt-6.2-sol",
+ "context": ["MISSION.md", "USER.md", "MEMORY.md"],
+ "context_files": [{"path": "MISSION.md", "link": false, "shared": false},
+                   {"path": "USER.md", "link": true, "shared": true},
+                   {"path": "MEMORY.md", "link": false, "shared": false}],
+ "skills": {"path": ".agents/skills", "count": 6},
+ "workspace_prompt": true, "workspace_prompt_text": "<tlon's note on where files go>",
+ "folder": "~/.tlon/agents/content-bot", "in_home": true, "git": true, "toml": "<agent.toml>"}
+```
+
+- `model` is `[models] tau`, or `null` when Tau picks its own default.
+- `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
+- `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
+- `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
+- `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
+- `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
+
+404 with `reason: "unknown_agent"` for an agent that isn't registered.
+
+### Save the settings
+
+`PUT /api/v1/agents/<name>/settings` with `base` (the `hash` you read) and only the fields that changed:
+
+```json
+{"base": "<hash>", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
+ "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
+ "dry_run": false, "push": false}
+```
+
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it.
+
+Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
+
+Before writing, tlon checks that the new `agent.toml` loads, the same way every run loads it. It doesn't check the model against [Tau's list](#taus-models): that's for the app to warn about.
+
+With `"dry_run": true` nothing is written:
+
+```json
+{"toml": "<the new agent.toml>", "diff": "--- a/agent.toml\n+++ b/agent.toml\n@@ -5,7 +5,7 @@\n…", "changes": ["model"]}
+```
+
+`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `context`, `workspace_prompt`; a field sent with its current value isn't one.
+
+Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
+
+```json
+{"hash": "<new hash>", "sha": "<full sha>", "short": "5e1f2a0", "committed": true, "changes": ["model"],
+ "pushed": false, "push_error": null}
+```
+
+`committed` is false, and `sha` and `short` are `null`, when nothing changed, and when there's nothing to commit to: the folder isn't in git, or git doesn't track `agent.toml` (ignored, or never added). Then the file is written, not committed. With `push`, a branch that tracks no remote isn't pushed and that's no error (`pushed: false`, `push_error: null`). `push_error` has paths and remote addresses taken out.
+
+| Answer | When |
+| --- | --- |
+| 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
+| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `context` or `workspace_prompt`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
+| 400 `not_tau` | The agent doesn't run on Tau. |
+| 404 `unknown_agent` | No agent by that name is registered. |
+| 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
+| 409 `symlink` | `agent.toml` is a symlink (on disk, or in git's last commit): edit the file it points to by hand. |
+| 409 | `uncommitted` (`agent.toml` has changes git hasn't committed), `repo_busy` or `repo_moved`, as for [saving a file](#save-a-file). |
+| 503 `busy` | The repository's locks are held, as for saving a file. |
+
+A `changed` answer:
+
+```json
+{"error": "content-bot's agent.toml changed since you opened it", "reason": "changed", "hash": "<current hash>",
+ "theirs": {"short": "a1b2c3d", "subject": "content-bot: settle on Kimi", "by": "agent", "when": "…"},
+ "overlap": false}
+```
+
+`theirs` is the commit that made the file what it is now (`by` as in [commits](#who-changed-it)), or `null` if that change isn't committed. `overlap` is true when a field you sent changed between `base` and now. tlon knows `base`'s text if this server showed it (from a read, dry run or save) or from the file's last 50 versions in git; if it can't tell, `overlap` is true. To save on top of theirs, send the same fields again with the new `hash`.
+
+### Tau's models
+
+`GET /api/v1/tau/models?agent=<name>` asks Tau which models it can use: the providers it's signed in to.
+
+```json
+{"providers": [{"name": "openai-codex", "default": true,
+                "models": [{"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol"}, {"id": "gpt-6.1", "name": "gpt-6.1"}]},
+               {"name": "huggingface", "default": false, "models": [{"id": "moonshotai/Kimi-K2.5", "name": "Kimi K2.5"}]}],
+ "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"}, "cached": false}
+```
+
+Providers and models are in Tau's order. `default` is the model Tau uses when an agent names none (`null` if Tau didn't say), and its provider has `"default": true`.
+
+tlon starts `tau --cwd <folder> --mode rpc` in the agent's folder (without `agent`, in the tlon home), sends `get_state` and `get_available_models`, and lets it exit. It never sends `set_model`, which would change Tau's saved default. It runs Tau with `TAU_OFFLINE=1`, so Tau answers from its own caches and makes no network call: it never refreshes a sign-in. Tau's RPC mode always makes a session (an empty transcript, a lock and an index entry), so tlon also sets `TAU_HOME` to a temporary folder only you can read: copies of your Tau folder's files and its `state`, empty `sessions`, `logs` and `cache`, and links to its other folders (extensions, prompts, themes). That folder is deleted afterwards, and nothing in it goes back: tlon never writes your Tau folder. Temporary folders a killed tlon left behind are deleted after an hour.
+
+If Tau can't answer that way (for example its default provider isn't signed in, or its offline cache lacks the default model), tlon asks `tau providers` instead and answers from its table: the providers whose credentials aren't `missing`, each with its default model first and the models Tau knows built in (their names are their ids). That answer adds `"partial": true` and a `note` to show; `default` is `null` there when Tau's default provider isn't signed in. Only when both fail is it a 502.
+
+Answers are kept in memory for 5 minutes per folder (`cached: true`); `refresh=1` asks Tau again. Tau is asked for one folder at a time, and requests for the same folder while it's being asked share that answer.
+
+| Answer | When |
+| --- | --- |
+| 502 `tau_failed` | Tau didn't start, stopped, or didn't answer within 20 seconds: `{"error": "tau stopped before it answered: …", "reason": "tau_failed", "stderr": "<the end of Tau's error output>"}`, with paths shortened or hidden. |
+| 404 `unknown_agent` | No agent by that name is registered. |
+| 400 `not_tau` | The agent doesn't run on Tau. |
+
 ## Context files
 
 An agent's context files (`MISSION.md`, `MEMORY.md`, `USER.md`, …) and its skills' `SKILL.md` are in git, so apps can show who changed them and when, what a dream changed, edit them, and undo a change. Everything here comes from git: in the tlon home that's the one repository all home agents share.
@@ -961,7 +1071,7 @@ The commit is built without touching the repository's index (in a temporary one,
 | 503 | Another git process (often an agent committing) held the repository's locks for 10 seconds in all. Nothing changed; try again. tlon never deletes a lock. |
 | 200, `commit: null` | `text` is what the file already holds (nothing is written), or the file isn't in a git repository (it's written, not committed). |
 
-With `"push": true` tlon runs `git push` after committing (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
+With `"push": true` tlon runs `git push` after committing, if the branch tracks a remote (else it's skipped, with no error) (other saves and undos don't wait for it), without pulling first and without asking for a password or SSH host key (`BatchMode`, unless you set your own `GIT_SSH_COMMAND` or `core.sshCommand`). If it fails or takes over 60 seconds, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message; the commit is safe.
 
 Every 409 from saving or undoing has a `reason`:
 

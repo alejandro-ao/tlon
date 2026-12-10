@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,7 +45,9 @@ from tlon import (
     registry,
     runs,
     search,
+    settings,
     status,
+    taumodels,
     threads,
     titles,
 )
@@ -580,10 +583,22 @@ def agent_file(name: str, relative: str) -> dict:
     return _context(context.read, agent, relative)
 
 
+REMOTE = re.compile(r"\b[\w+.-]+://\S+|\b[\w.-]+@[\w.-]+:[^\s'\"]+")
+
+
+def scrub_push(result, *roots):
+    """A save's answer with its `push_error` (git's own words) free of paths and remote
+    addresses (which may hold a token)."""
+    if isinstance(result, dict) and result.get("push_error"):
+        error = REMOTE.sub("the remote", result["push_error"])
+        result = {**result, "push_error": scrub(error, *roots)}
+    return result
+
+
 def _context(work, *args):
     """Run a `context` function, its refusals as this module's errors."""
     try:
-        return work(*args)
+        return scrub_push(work(*args))
     except context.NotFound as exc:
         raise NotFound(str(exc)) from None
     except context.Invalid as exc:
@@ -645,6 +660,62 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
                 for r in runs.history()):
             raise NotFound(f"{name} has no recorded session {session_id!r}")
     return chats.open(name, session_id).info()
+
+
+# Agent settings and Tau's models
+
+
+def _registered(name: str) -> Path:
+    """A registered agent's folder (its agent.toml may not load); 404 `unknown_agent`."""
+    folder = registry.load().get(name)
+    if folder is None:
+        raise HTTPError(404, f"unknown agent {name!r}", reason="unknown_agent")
+    return Path(folder).expanduser()
+
+
+def _settings(name: str, work, *args):
+    """Run a `settings` function on the agent's folder; its refusals as errors with a
+    `reason` and no absolute path."""
+    root = _registered(name)
+    try:
+        return scrub_push(work(name, root, *args), (root, name), (root.resolve(), name))
+    except context.Refused as exc:
+        reason = {context.Busy: "busy", context.Failed: "failed"}.get(type(exc), "bad_args")
+        extra = {"reason": reason, **exc.extra}
+        raise HTTPError(exc.code, scrub(str(exc), (root, name), (root.resolve(), name)),
+                        **extra) from None
+
+
+def agent_settings(name: str) -> dict:
+    result = _settings(name, settings.read)
+    if "error" in result:
+        root = _registered(name)
+        result["error"] = scrub(result["error"], (root, name), (root.resolve(), name))
+    return result
+
+
+def tau_models(query: dict) -> dict:
+    """GET /tau/models: what Tau offers, run in the agent's folder (else the tlon home)."""
+    name = query.get("agent", [""])[0]
+    refresh = bool(_int(query, "refresh", 0, 0, 1))
+    if name:
+        folder = _registered(name)
+        try:
+            harness = tomllib.loads((folder / "agent.toml").read_text(encoding="utf-8")) \
+                .get("harness", "tau")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            harness = "tau"  # can't tell: Tau's models don't depend on agent.toml
+        if harness != "tau":
+            raise HTTPError(400, f"{name} runs on {harness}; only Tau agents have Tau's "
+                                 "models", reason="not_tau")
+    else:
+        folder = paths.home() if paths.home().is_dir() else Path.home()
+    try:
+        return taumodels.models(folder.resolve(), refresh)
+    except taumodels.Failed as exc:
+        roots = [(folder, name), (folder.resolve(), name)] if name else []
+        raise HTTPError(502, scrub(str(exc), *roots), reason="tau_failed",
+                        stderr=scrub(exc.stderr, *roots)) from None
 
 
 # Actions: runs, pausing and editing jobs
@@ -933,6 +1004,8 @@ def put(parts: list[str], body: dict, query: dict):
     match parts:
         case ["agents", name, "files"]:
             return _context(context.save, _agent(name), _path(query), body)
+        case ["agents", name, "settings"]:
+            return _settings(name, settings.save, body)
     raise NotFound("not found")
 
 
@@ -989,6 +1062,10 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return agent_threads(name)
         case ["agents", name, "files"]:
             return agent_file(name, _path(query))
+        case ["agents", name, "settings"]:
+            return agent_settings(name)
+        case ["tau", "models"]:
+            return tau_models(query)
         case ["agents", name, "dir"]:
             return agent_dir(name, _path(query), _int(query, "offset", 0, 0, 10**9))
         case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):

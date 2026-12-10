@@ -19,6 +19,8 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
+For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt` and `[models] tau`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | The name used in every command. Lowercase letters, digits and hyphens; must start with a letter or digit. |

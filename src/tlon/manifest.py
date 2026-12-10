@@ -56,15 +56,17 @@ def _resolve(root: Path, value: str) -> Path:
     return path if path.is_absolute() else root / path
 
 
-def load(directory: str | Path) -> Agent:
+def load(directory: str | Path, text: str | None = None) -> Agent:
+    """The agent in this folder. With `text`, as if that were its agent.toml (to check an
+    edit before writing it)."""
     from tlon.harnesses import NAMES
 
     root = Path(directory).expanduser().resolve()
     file = root / "agent.toml"
-    if not file.is_file():
+    if text is None and not file.is_file():
         raise AgentError(f"no agent.toml in {root}")
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        data = tomllib.loads(file.read_text(encoding="utf-8") if text is None else text)
     except tomllib.TOMLDecodeError as exc:
         raise AgentError(f"{file}: {exc}") from None
 

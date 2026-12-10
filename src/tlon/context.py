@@ -482,7 +482,11 @@ def _land(repo: Path, head: str, new: str, writes: dict[str, tuple[bytes, str] |
 
 def _push(repo: Path) -> tuple[bool, str | None]:
     """`git push`, without pulling first, never asking for a password or host key; the error
-    is the end of git's message."""
+    is the end of git's message. A branch that tracks no remote isn't pushed, and that's no
+    error (as `home.push` does): `(False, None)`."""
+    if _run(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+            ).returncode != 0:
+        return False, None
     env = {}
     if not os.environ.get("GIT_SSH_COMMAND") and not os.environ.get("GIT_SSH") \
             and not _out(repo, "config", "--get", "core.sshCommand"):
