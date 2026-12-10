@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tlon import AgentError, exports, fingerprints, harnesses, registry, runs
+from tlon import AgentError, context, exports, fingerprints, harnesses, registry, runs
 
 START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
@@ -144,6 +144,7 @@ class Chat:
         self._stderr = ""
         self._write = threading.Lock()
         self._calls: dict[str, tuple[dict, float]] = {}  # running tool calls by call id
+        self._context_files: tuple[object, context.ContextFiles] | None = None  # per agent
         # Requests share the process; a command that needs the agent idle (compact, export,
         # reload, ...) holds it alone: `_holder` names it, `_users` counts requests in flight.
         self._gate = threading.Condition()
@@ -590,6 +591,8 @@ class Chat:
         """Tool calls: a call's end carries what its start said (arguments, title) and how
         long it ran; the start carries when it began."""
         call = event.get("call")
+        if call and call.get("path") and call.get("kind") in ("write", "edit"):
+            call["context"] = call["path"] in self._context_of()
         if event["type"] == "tool_start" and call:
             call["started_at"] = _now()
             self._calls[call.get("call_id") or ""] = (call, time.monotonic())
@@ -600,6 +603,12 @@ class Chat:
                 call.setdefault("duration_s", round(time.monotonic() - started[1], 3))
             call["ended_at"] = _now()
         return event
+
+    def _context_of(self) -> context.ContextFiles:
+        """Which files are the agent's context (built once per agent.toml it runs with)."""
+        if self._context_files is None or self._context_files[0] is not self.agent:
+            self._context_files = (self.agent, context.ContextFiles(self.agent))
+        return self._context_files[1]
 
     def _read_stderr(self, proc: subprocess.Popen, gen: int) -> None:
         for line in proc.stderr:

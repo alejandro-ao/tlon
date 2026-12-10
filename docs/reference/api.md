@@ -140,7 +140,8 @@ A turn is one message you sent and everything the agent did about it:
   "error": null,
   "usage": {"model": "gpt-5.5", "tokens": 6200, "cost_usd": 0.07},
   "summary": {"tool_calls": 2, "failed": 0, "steers": 1, "stopped": false, "elapsed_s": 102, "thinking_s": 12},
-  "files": [{"path": "MISSION.md", "change": "edited"}]
+  "files": [{"path": "MISSION.md", "change": "edited", "context": true, "added": 2,
+             "removed": 1, "rewritten": false}]
 }
 ```
 
@@ -151,7 +152,7 @@ A turn is one message you sent and everything the agent did about it:
 | `reply` | The agent's final answer: the last note of a finished turn, when no tool call came after it. `tokens` and `cost_usd` are the whole turn's. `null` while it runs, and for stopped or failed turns. |
 | `status` | `done`, `running` (the last turn of a live conversation), `stopped` (you stopped it, or its run ended mid-turn) or `error` (the model call failed; `error` says why). A failed call that the harness retried in the same turn (Tau does after compacting an overflowing context, or on another route) doesn't fail the turn. A message the agent didn't work on, followed by another one, is `done` with empty `work`: a slash command such as `/compact`, or a shell command's output you added to the context. |
 | `summary` | For the folded line: `tool_calls`, `failed`, `steers`, `stopped`, `elapsed_s` (from your message to the turn's last step) and `thinking_s` (all its thinking). |
-| `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`. |
+| `files` | Files it wrote or edited in the turn with a write or edit tool (not through the shell), relative to the agent's folder when inside it: `change` is `new` or `edited`; `context` is `true` for one of the agent's [context files](#context-files) or a file in one of its skills' folders; `added` and `removed` are the turn's net change to the file in lines (`null` for images and binary files); `rewritten` is `true` when a write replaced content tlon can't know, so `added` is the file's line count. tlon works them out from the session's write and edit calls, undone backwards from the file on disk. |
 
 A tool call:
 
@@ -429,7 +430,7 @@ Two windows opening the same conversation at once get the same chat: the second 
 | `busy` | `busy: true` when the agent starts working, `false` when it's done and waiting for you |
 | `partial` | The message being written, so far; `steps` as in a thread. Each one replaces the last. |
 | `step` | A finished message (yours, the agent's, or a tool result); `steps` as in a thread |
-| `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at` |
+| `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at`; a write or edit also has `context` (`true` when it changes one of the agent's context files or skills, as in a turn's `files`) |
 | `tool_output` | A call's streamed output: `call_id`, `output`. Tau sends it only once the call has finished (just before `tool_end`), and its built-in tools send none, so show a running call's elapsed time rather than wait for output. |
 | `tool_end` | A tool call finished: `call` with everything from its start plus `status`, `output`, `exit_code`, `duration_s` and `ended_at` |
 | `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up`. Each is the message as the agent gets it: one sent with [attachments](#attachments) still ends with tlon's `Attached files:` block of `- attachments/…` lines, which saved messages have split out into `attachments` |

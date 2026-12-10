@@ -522,6 +522,45 @@ class Entry:
         return (path or self.real).relative_to(self.repo).as_posix()
 
 
+class ContextFiles:
+    """Which files are the agent's context, by the path a tool call names (relative to its
+    folder, or absolute): the files `Scope` lists, and any file in one of its skills' folders.
+    Cheap (no git), for every thread read and live chat event."""
+
+    def __init__(self, agent: Agent):
+        self.root = agent.path
+        self.files: set[str] = set()
+        for file in agent.loaded:
+            self.files.add(os.path.normpath(file))
+            self.files.add(str(file.resolve()))
+        self.skills = [os.path.normpath(agent.skills)] if agent.skills else []
+        if agent.skills and agent.skills.is_dir():
+            self.skills.append(str(agent.skills.resolve()))
+
+    def _abs(self, path: str) -> str:
+        return os.path.normpath(path if os.path.isabs(path) else self.root / path)
+
+    def skill(self, path: str) -> str | None:
+        """The name of the skill whose folder `path` is in, if it is in one."""
+        if not path:
+            return None
+        lexical = self._abs(path)
+        for candidate in (lexical, os.path.realpath(lexical)):
+            for base in self.skills:
+                rest = os.path.relpath(candidate, base)
+                parts = rest.split(os.sep)
+                if not rest.startswith("..") and len(parts) >= 2:
+                    return parts[0]
+        return None
+
+    def __contains__(self, path: str) -> bool:
+        if not path:
+            return False
+        lexical = self._abs(path)
+        return (lexical in self.files or os.path.realpath(lexical) in self.files
+                or self.skill(path) is not None)
+
+
 @dataclass
 class Place:
     """A repository commits can come from, and which of its files are the agent's."""

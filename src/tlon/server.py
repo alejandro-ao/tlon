@@ -33,6 +33,7 @@ from tlon import (
     AgentError,
     __version__,
     attachments,
+    changes,
     context,
     exports,
     folders,
@@ -256,6 +257,13 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
     if around_turn is not None:
         from_turn, to_turn = max(0, around_turn - AROUND), around_turn + AROUND + 1
     end = len(turns) if to_turn is None else max(from_turn, min(to_turn, len(turns)))
+    sent = turns[from_turn:end]
+    if any(t["files"] for t in sent):
+        agent = _agent_or_none(group[0].get("agent"))
+        context_files = context.ContextFiles(agent) if agent else None
+        files = changes.files_of(turns, messages, root,
+                                 changes.readable(root, context_files) if root else None)
+        changes.annotate(sent, files, context_files)
     custom = titles.custom()
     return {
         "session_id": session_id,
@@ -272,8 +280,16 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
         "turn_total": len(turns),
         "from_turn": from_turn,
         "to_turn": end,
-        "turns": turns[from_turn:end],
+        "turns": sent,
     }
+
+
+def _agent_or_none(name: str | None) -> Agent | None:
+    """The agent of a conversation, if it's still registered and its agent.toml loads."""
+    try:
+        return registry.get(name or "")
+    except AgentError:
+        return None
 
 
 def rename_thread(session_id: str, body: dict) -> dict:
