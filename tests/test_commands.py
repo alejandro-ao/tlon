@@ -4,13 +4,14 @@ import json
 import os
 import threading
 import time
+from datetime import datetime
 
 from tests import test_chat
 from tests.test_chat import fake_rpc_tau
 from tests.test_cli import make_agent
 from tests.test_server import message, tau_session
 from tlon import chat as chat_module
-from tlon import exports, registry, runs
+from tlon import exports, fingerprints, registry, runs
 
 api = test_chat.api  # the fixture: a client for a `tlon serve` with chats
 
@@ -208,6 +209,20 @@ def test_file_names():
     assert name("\u202eexe.html", "s") == "exe.html"  # no invisible direction marks
 
 
+def test_context_read_unknowns():
+    seen = fingerprints.Seen((1, 2, 3, 4), "a")
+    skill = fingerprints.Seen((1, 3, 3, 4), "b", "post")
+    assert fingerprints.read(None, {"AGENTS.md": seen}) is None  # unknown at start
+    # Unknown now (couldn't list them): each is unknown, in order.
+    assert fingerprints.read({"AGENTS.md": seen, "skills/post": skill}, None) == [
+        {"path": "AGENTS.md", "changed": None},
+        {"path": "skills/post", "changed": None, "skill": "post"}]
+    # A file it couldn't read is unknown; one added since isn't in what it read.
+    unread = fingerprints.Seen(None, None)
+    assert fingerprints.read({"AGENTS.md": unread}, {"AGENTS.md": seen, "NEW.md": seen}) \
+        == [{"path": "AGENTS.md", "changed": None}]
+
+
 def test_reload(tmp_path, monkeypatch, api):
     chat, argv = open_chat(tmp_path, monkeypatch, api)
     cid = chat["chat_id"]
@@ -220,7 +235,12 @@ def test_reload(tmp_path, monkeypatch, api):
         'context = ["MISSION.md"]', 'context = ["MISSION.md"]\nskills = "skills"'))
     # The process started before AGENTS.md existed. (The skills come with agent.toml's
     # change, which the chat reads at its next start.)
-    assert api("GET", f"/api/v1/chats/{cid}")[1]["context_changed"] == ["AGENTS.md"]
+    info = api("GET", f"/api/v1/chats/{cid}")[1]
+    assert info["context_changed"] == ["AGENTS.md"]
+    # It read MISSION.md at start; AGENTS.md came later, so it isn't in what it read.
+    assert info["context_read"] == [{"path": "MISSION.md", "changed": False}]
+    started = datetime.fromisoformat(info["started_at"])
+    assert started.tzinfo is not None
     seen = say(api, cid, "hi")
     assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
         [0] == 200
@@ -242,6 +262,10 @@ def test_reload(tmp_path, monkeypatch, api):
     info = api("GET", f"/api/v1/chats/{cid}")[1]
     assert info["chat_id"] == cid and not info["closed"]
     assert info["model"]["id"] == "qwen-test" and info["context_changed"] == []
+    assert info["context_read"] == [
+        {"path": "AGENTS.md", "changed": False}, {"path": "MISSION.md", "changed": False},
+        {"path": "skills/post", "changed": False, "skill": "post"}]
+    assert datetime.fromisoformat(info["started_at"]) >= started  # the new process's
     later = say(api, cid, "again", after=seen[-1]["seq"])
     assert later[0]["seq"] == seen[-1]["seq"] + 1
     assert [e["type"] for e in later] == ["busy", "step", "partial", "step", "busy"]
@@ -258,6 +282,11 @@ def test_reload(tmp_path, monkeypatch, api):
     (agent / "skills" / "post" / "SKILL.md").write_text("post, better")
     assert api("GET", f"/api/v1/chats/{cid}")[1]["context_changed"] == ["skills/post"]
     (agent / "AGENTS.md").unlink()
+    # In the order it read them; one gone since is marked removed, in its place.
+    assert api("GET", f"/api/v1/chats/{cid}")[1]["context_read"] == [
+        {"path": "AGENTS.md", "changed": True, "removed": True},
+        {"path": "MISSION.md", "changed": False},
+        {"path": "skills/post", "changed": True, "skill": "post"}]
     data = command(api, cid, "reload")[1]
     assert data["context_files"] == [
         {"path": "MISSION.md", "changed": False},

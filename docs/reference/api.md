@@ -529,10 +529,16 @@ A chat:
  "name": "Qwen3 Coder"}, "thinking": "medium", "busy": false, "running": null,
  "closed": false, "last_seq": 7,
  "commands": ["session", "compact", "thinking", "export", "reload"],
- "context_changed": ["AGENTS.md"]}
+ "started_at": "2026-12-10T10:02:11.402+00:00",
+ "context_changed": ["AGENTS.md"],
+ "context_read": [{"path": "AGENTS.md", "changed": true},
+                  {"path": "MISSION.md", "changed": false},
+                  {"path": "skills/post", "skill": "post", "changed": false}]}
 ```
 
 `model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none), and `running` the one running now (`"compact"`, `"export"`, `"thinking"`, `"reload"`), else `null`. `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again; `null` if tlon couldn't tell (it couldn't read them when the process started).
+
+`started_at` is when the chat's current process started (ISO 8601, UTC): when the chat opened, or its last [reload](#reload) (or restart after a stopped `/compact`). `context_read` is what that process read when it started, in the order the harness reads it: its context files, then each skill. Each item is shaped as in [`reload`](#reload): `{"path", "skill"?, "changed", "removed"?}`, where `changed` says whether it changed since (`null` if tlon can't tell) and `removed: true` marks one that's gone since. Files added since aren't in it (they show in `context_changed`). `context_read` is `null` if tlon couldn't tell what it read.
 
 Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 

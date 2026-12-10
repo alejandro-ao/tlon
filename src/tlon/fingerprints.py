@@ -118,9 +118,22 @@ def compare(before: dict[str, Seen] | None, after: dict[str, Seen] | None) -> li
     return out
 
 
-def changed(agent: Agent, before: dict[str, Seen] | None) -> list[str] | None:
-    """Paths of the entries that changed, appeared or went away since `before`; None if
-    that's unknown."""
+def changed(agent: Agent, before: dict[str, Seen] | None,
+            now: dict[str, Seen] | None = None) -> list[str] | None:
+    """Paths of the entries that changed, appeared or went away since `before` (to `now`,
+    else as they are now); None if that's unknown."""
     if before is None:
         return None
-    return [e["path"] for e in compare(before, snapshot(agent)) if e["changed"]]
+    return [e["path"] for e in compare(before, now or snapshot(agent)) if e["changed"]]
+
+
+def read(before: dict[str, Seen] | None, now: dict[str, Seen] | None) -> list[dict] | None:
+    """What a process read when it started (`before`), in the order it read it, each marked
+    as `compare` marks it against `now` (`changed: null` if `now` is unknown); None if
+    `before` is unknown."""
+    if before is None:
+        return None
+    marked = {e["path"]: e for e in compare(before, now)}
+    return [marked.get(name) or {"path": name, "changed": None,
+                                 **({"skill": seen.skill} if seen.skill else {})}
+            for name, seen in before.items()]
