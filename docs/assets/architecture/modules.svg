@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420" width="800" height="420" role="img" aria-labelledby="title desc">
+  <title id="title">How the code is organised</title>
+  <desc id="desc">Three layers of modules in src/tlon. On top, the entry points: cli and create for the command line, server and its file routes for the API. In the middle, five areas: chats, runs and threads, jobs and schedules, context and git, agents and settings. At the bottom, the helpers paths, prompts and templates. Imports point down; features also use each other.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 14px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .layer { font-size: 11.5px; font-weight: 600; fill: #64748b; letter-spacing: 0.06em; }
+    .ar { stroke: #94a3b8; stroke-width: 1.6; fill: none; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="418" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- layer labels -->
+  <text x="30" y="40" class="layer">ENTRY POINTS</text>
+  <text x="30" y="160" class="layer">FEATURES</text>
+  <text x="30" y="330" class="layer">HELPERS</text>
+
+  <!-- entry points -->
+  <rect x="30" y="50" width="360" height="84" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="46" y="74" class="h">Command line</text>
+  <text x="46" y="96" class="m">cli  create  __init__</text>
+  <text x="46" y="118" class="s">tlon new, chat, run, schedule…</text>
+
+  <rect x="410" y="50" width="360" height="84" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="426" y="74" class="h">Server and API</text>
+  <text x="426" y="96" class="m">server  attachments  folders  images  exports</text>
+  <text x="426" y="118" class="s">tlon serve: HTTP routes, SSE, file routes</text>
+
+  <!-- features -->
+  <g>
+    <rect x="30" y="170" width="140" height="132" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="44" y="194" class="h">Chats</text>
+    <text x="44" y="218" class="m">chat</text>
+    <text x="44" y="236" class="m">fingerprints</text>
+    <text x="44" y="254" class="m">taumodels</text>
+    <text x="44" y="290" class="s">app chats over RPC</text>
+  </g>
+  <g>
+    <rect x="182" y="170" width="140" height="132" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="196" y="194" class="h">Runs, threads</text>
+    <text x="196" y="218" class="m">runs  status</text>
+    <text x="196" y="236" class="m">threads</text>
+    <text x="196" y="254" class="m">changes  titles</text>
+    <text x="196" y="272" class="m">search</text>
+    <text x="196" y="290" class="s">history, views</text>
+  </g>
+  <g>
+    <rect x="334" y="170" width="132" height="132" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+    <text x="348" y="194" class="h">Jobs</text>
+    <text x="348" y="218" class="m">jobs</text>
+    <text x="348" y="236" class="m">schedule</text>
+    <text x="348" y="254" class="m">launchd</text>
+    <text x="348" y="290" class="s">times, pausing</text>
+  </g>
+  <g>
+    <rect x="478" y="170" width="140" height="132" rx="12" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+    <text x="492" y="194" class="h">Context, git</text>
+    <text x="492" y="218" class="m">context</text>
+    <text x="492" y="236" class="m">home</text>
+    <text x="492" y="290" class="s">reads, commits</text>
+  </g>
+  <g>
+    <rect x="630" y="170" width="140" height="132" rx="12" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+    <text x="644" y="194" class="h">Agents</text>
+    <text x="644" y="218" class="m">manifest</text>
+    <text x="644" y="236" class="m">registry</text>
+    <text x="644" y="254" class="m">harnesses</text>
+    <text x="644" y="272" class="m">settings</text>
+    <text x="644" y="290" class="s">agent.toml, adapters</text>
+  </g>
+
+  <!-- helpers -->
+  <rect x="30" y="340" width="740" height="56" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="46" y="364" class="m">paths</text>
+  <text x="96" y="364" class="s">every location, from TLON_HOME</text>
+  <text x="330" y="364" class="m">prompts/workspace.md</text>
+  <text x="330" y="384" class="s">the workspace prompt</text>
+  <text x="560" y="364" class="m">templates/</text>
+  <text x="560" y="384" class="s">files for tlon new</text>
+
+  <!-- arrows -->
+  <path class="ar" d="M210,134 V166" marker-end="url(#a)"/>
+  <path class="ar" d="M590,134 V166" marker-end="url(#a)"/>
+  <path class="ar" d="M400,302 V336" marker-end="url(#a)"/>
+  <text x="408" y="324" class="s">imports point down; features also use each other</text>
+</svg>

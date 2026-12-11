@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" width="800" height="380" role="img" aria-labelledby="title desc">
+  <title id="title">The tlon home</title>
+  <desc id="desc">~/.tlon is one git repository holding config.toml, the shared USER.md and skills, and the agents folder. Run history, logs and caches sit next to them but git ignores them. An agent kept elsewhere is its own repository, listed in config.toml.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .ar { stroke: #64748b; stroke-width: 1.6; fill: none; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="378" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- the home -->
+  <rect x="30" y="28" width="500" height="324" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="50" y="54" class="h">~/.tlon</text>
+  <text x="116" y="54" class="s">the tlon home: one git repository</text>
+
+  <rect x="50" y="68" width="220" height="44" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="64" y="88" class="m">USER.md, shared/skills/</text>
+  <text x="64" y="104" class="s">shared by every agent</text>
+  <rect x="290" y="68" width="220" height="44" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="304" y="88" class="m">config.toml</text>
+  <text x="304" y="104" class="s">defaults; agents kept elsewhere</text>
+
+  <rect x="50" y="124" width="460" height="104" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="64" y="146" class="m">agents/</text>
+  <text x="128" y="146" class="s">found automatically, no registering</text>
+  <rect x="64" y="158" width="210" height="54" rx="8" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="80" y="180" class="m">content-bot/</text>
+  <text x="80" y="198" class="s">commits "content-bot: …"</text>
+  <rect x="286" y="158" width="210" height="54" rx="8" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="302" y="180" class="m">reading-buddy/</text>
+  <text x="302" y="198" class="s">commits "reading-buddy: …"</text>
+
+  <!-- not in git -->
+  <rect x="50" y="242" width="460" height="94" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
+  <text x="64" y="264" class="h" style="font-size:13px">Next to it, ignored by git</text>
+  <text x="64" y="288" class="m">runs.jsonl   logs/   paused.json</text>
+  <text x="64" y="308" class="m">titles.json  .cache/</text>
+  <text x="64" y="327" class="s">run history, logs and caches: machine-local</text>
+
+  <!-- external agent -->
+  <rect x="590" y="124" width="180" height="104" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="606" y="148" class="m">~/repos/my-agent/</text>
+  <text x="606" y="170" class="s">an agent kept elsewhere,</text>
+  <text x="606" y="186" class="s">in its own git repository</text>
+  <text x="606" y="208" class="s">tlon add registers it</text>
+
+  <path class="ar" d="M510,90 C600,90 680,92 680,120" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="560" y="76" class="s">listed under [agents]</text>
+</svg>
