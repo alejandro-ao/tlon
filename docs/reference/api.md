@@ -793,14 +793,24 @@ Jobs installed by a tlon from before pausing existed run without `--scheduled`, 
 {"schedule": "weekdays 08:30", "prompt": "Dream: follow the dreaming skill.", "retries": 2}
 ```
 
-tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the file was committed with no changes of its own, the edit is committed (and pushed, if the branch tracks a remote) as `<agent>: edit <job> job (<fields>)`. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+Add `"push": true` to push the commit after (see below).
+
+tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+
+If `agent.toml` was committed with no changes of its own, the edit is committed as `<agent>: edit <job> job (<fields>)`, the way [saving a file](#save-a-file) commits: only `agent.toml`, in a temporary index (other agents' staged work stays as it is), with the `Edited-in: tlon-app` line (so [commits](#commits) show it `by: "you"`). If the file has changes of its own, isn't in git or git doesn't track it, the edit is written but not committed (`committed: false`). With `"push": true` the commit is pushed as a save's is: only if the branch tracks a remote, without pulling first or asking for a password; a failure is `pushed: false` with `push_error` (paths and remote addresses taken out), and the commit stays. Without it, nothing is pushed.
 
 ```json
 {"job": {"name": "dream", "schedule": "weekdays 08:30", "…": "…"},
- "changed": true, "committed": true, "reinstalled": true}
+ "changed": true, "committed": true, "reinstalled": true, "pushed": false, "push_error": null}
 ```
 
 `changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.
+
+| Answer | When |
+| --- | --- |
+| 400 | A bad field, as above; `push` not a boolean (`reason: "bad_args"`). Nothing changes. |
+| 409 | `repo_busy` or `repo_moved` (with `reason`), as for [saving a file](#save-a-file); or `uncommitted` when the agent started writing `agent.toml` while tlon committed. Nothing is written. |
+| 503 `busy` | Another git process held the repository's `index.lock` for 10 seconds. Nothing is written; try again. |
 
 ## Agent settings
 
@@ -958,7 +968,7 @@ Every commit is a Commit object. `by` says who made it:
 | `by` | When |
 | --- | --- |
 | `dream` | The subject starts with `DREAM(`, as the dreaming skill writes them. |
-| `you` | The message has the line `Edited-in: tlon-app`: tlon adds it to every commit it makes for an app (saves and undos). |
+| `you` | The message has the line `Edited-in: tlon-app`: tlon adds it to every commit it makes for an app (saves, undos, settings and job edits). |
 | `agent` | Anything else. |
 
 ```json

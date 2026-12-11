@@ -12,7 +12,7 @@ import time
 import pytest
 
 from tests.test_cli import fake_tau
-from tests.test_jobs import agent, git
+from tests.test_jobs import agent, committed_agent, git
 from tlon import cli, context, jobs, launchd, registry, runs, server
 
 TOKEN = "secret-token"
@@ -473,14 +473,14 @@ def test_agent_errors_name_no_paths(tmp_path, call):
 
 
 def test_git_refusals_name_no_paths(tmp_path, call):
-    demo = agent(tmp_path)
-    git(demo.path, "init", "-q")
-    git(demo.path, "add", "-A")
-    git(demo.path, "commit", "-q", "-m", "init")
+    demo = committed_agent(tmp_path)
     (demo.path / ".git" / "rebase-merge").mkdir()
     base = context._hash((demo.path / "MISSION.md").read_bytes())
     code, data = call("PUT", "/agents/demo/files?path=MISSION.md",
                       {"text": "new\n", "message": "m", "base": base})
+    assert code == 409 and data["reason"] == "repo_busy"
+    assert "in progress in demo" in no_paths(data, tmp_path)
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
     assert code == 409 and data["reason"] == "repo_busy"
     assert "in progress in demo" in no_paths(data, tmp_path)
     sha = git(demo.path, "rev-parse", "HEAD").stdout.strip()
@@ -495,4 +495,34 @@ def test_message_attachments_outside_name_no_paths(tmp_path):
     with pytest.raises(server.BadRequest) as caught:
         server._message_files(demo.path, ["out/secret.txt"])
     assert "./out/secret.txt isn't in" in no_paths({"error": str(caught.value)}, tmp_path)
+
+
+# Job edits commit like the app's other edits
+
+
+def test_edit_job_route_commits_as_yours_and_pushes_when_asked(tmp_path, call):
+    demo = committed_agent(tmp_path)
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(demo.path, "remote", "add", "origin", str(remote))
+    git(demo.path, "push", "-q", "-u", "origin", "HEAD")
+
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
+    assert code == 200 and data["committed"] and data["pushed"] is False
+    assert git(demo.path, "log", "-1", "--format=%s%n%b").stdout.split("\n")[:2] == [
+        "demo: edit dream job (retries)", "Edited-in: tlon-app"]
+    code, commits = call("GET", "/agents/demo/commits")
+    assert commits["commits"][0]["by"] == "you"
+    assert git(remote, "rev-parse", "HEAD").stdout != git(demo.path, "rev-parse", "HEAD").stdout
+
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 3, "push": True})
+    assert code == 200 and data["pushed"] is True and data["push_error"] is None
+    assert git(remote, "rev-parse", "HEAD").stdout == git(demo.path, "rev-parse", "HEAD").stdout
+
+    git(demo.path, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 4, "push": True})
+    assert code == 200 and data["committed"] and data["pushed"] is False
+    assert data["push_error"] and str(tmp_path) not in data["push_error"]
+    assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": "yes"})[0] == 400
+    assert registry.get("demo").jobs["dream"]["retries"] == 4
 

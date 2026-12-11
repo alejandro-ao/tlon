@@ -897,12 +897,22 @@ def pause(name: str, job: str | None, flag: bool) -> dict:
 
 
 def edit_job(name: str, job: str, body: dict) -> dict:
+    """PATCH /agents/<name>/jobs/<job>: `schedule`, `prompt`, `retries`, and `push`."""
     agent = _job_of(name, job)
+    fields = {k: v for k, v in body.items() if k != "push"}
     try:
-        result = jobs.edit(agent, job, body)
+        push = context._push_flag(body)
+        result = jobs.edit(agent, job, fields, push)
+    except context.Invalid as exc:
+        raise HTTPError(400, str(exc), reason="bad_args") from None
     except AgentError as exc:  # a bad field, or the edit wouldn't load: no paths
         raise BadRequest(_scrubbed(exc, name)) from None
-    return {"job": status.job_summary(registry.get(name), job), **result}
+    except context.Refused as exc:  # git can't take the commit now: as settings saves say it
+        reason = {context.Busy: "busy", context.Failed: "failed"}.get(type(exc), "bad_args")
+        raise HTTPError(exc.code, _scrubbed(exc, name), **{"reason": reason, **exc.extra}) \
+            from None
+    roots = _folder_of(name)
+    return {"job": status.job_summary(registry.get(name), job), **scrub_push(result, *roots)}
 
 
 def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
