@@ -19,9 +19,6 @@ DAY = 86400
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """HOME (where harnesses keep sessions) in the temp dir, and an agent `demo`."""
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("TAU_HOME", raising=False)
     monkeypatch.setattr(search, "SYNC_FRESH", 0)  # these tests change files between searches
     registry.add(make_agent(tmp_path / "a"))
     return tmp_path / "user"

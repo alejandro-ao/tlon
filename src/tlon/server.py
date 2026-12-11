@@ -59,9 +59,15 @@ RUNS_LIMIT = 100
 AROUND = 2  # turns before and after the one `around_turn` asks for
 MAX_BODY = 1024 * 1024
 START_TIMEOUT = 15  # seconds for a started run to record itself
-# Held from an action's busy check until its run has recorded its start, so two requests at
-# once (a double click, Retry in a notification and on the page) can't both start one.
+# Starting runs (run now, retry, resume) and opening chats on a saved session. `_STARTS` is
+# held only to check that a target is free, claim it and (for a run) spawn the process, so two
+# requests at once (a double click, Retry in a notification and on the page) can't both start
+# one; never while a run records its start or a chat's harness starts, so unrelated starts
+# don't wait on each other. A run's claims last until it has recorded its start (from then on
+# runs.jsonl says it's running); a chat's, until it's open (then `Chats` has it).
 _STARTS = threading.Lock()
+_CLAIMS: dict[tuple[str, ...], str] = {}  # ("job", agent, job), ("session", id), ("retry", id)
+_OPENING: dict[str, int] = {}  # session id: chats being opened on it
 
 
 class NotFound(LookupError):
@@ -300,6 +306,7 @@ def _agent_or_none(name: str | None) -> Agent | None:
 
 
 ABSOLUTE = re.compile(r"(?<![\w.~])/[^\s'\"]+")
+PATH_END = r"""[/\s'"`:,;)\]]|$"""  # what may follow a whole path in a message
 
 
 def _signature_of(file: Path | None) -> tuple | None:
@@ -311,9 +318,12 @@ def _signature_of(file: Path | None) -> tuple | None:
     return (str(file), info.st_mtime_ns, info.st_size) if info else None
 
 
-def scrub(message: str, *roots) -> str:
+def scrub(message: str, *roots, others: bool = True) -> str:
     """A message without absolute paths: known folders (even with spaces in them) become
-    short names, `~` for the home folder; whatever is left, `…`."""
+    short names, `~` for the home folder; whatever is left, `…` (unless `others` is False:
+    then only the known folders are replaced, for messages that may hold `/command`s or
+    URLs). A known folder is replaced only as a whole path: `/Users/al` in `/Users/alice`
+    stays."""
     known = {}
     for root, name in [*roots, (Path.home(), "~"), (paths.home(), "~/.tlon")]:
         if root:
@@ -321,8 +331,23 @@ def scrub(message: str, *roots) -> str:
                 known.setdefault(spelling.rstrip("/"), name)
     for spelling in sorted(known, key=len, reverse=True):
         if len(spelling) > 1:
-            message = message.replace(spelling, known[spelling])
-    return ABSOLUTE.sub("…", message)
+            whole = re.compile(rf"(?<![\w.~/]){re.escape(spelling)}(?={PATH_END})")
+            message = whole.sub(lambda _, name=known[spelling]: name, message)
+    return ABSOLUTE.sub("…", message) if others else message
+
+
+def _folder_of(name: str | None) -> list[tuple[Path, str]]:
+    """The registered agent's folder, named by the agent, for `scrub`; none if unknown."""
+    try:
+        folder = registry.load().get(name or "") if name else None
+    except AgentError:  # config.toml doesn't parse
+        folder = None
+    return [(Path(folder).expanduser(), name)] if folder else []
+
+
+def _scrubbed(exc: Exception, name: str | None) -> str:
+    """An error's message without absolute paths; the agent's folder is its name."""
+    return scrub(str(exc), *_folder_of(name))
 
 
 def _changes_of(session_id: str):
@@ -578,8 +603,8 @@ def agent_file(name: str, relative: str) -> dict:
     """Only files the agent loads: its context files and its skills' SKILL.md."""
     try:
         agent = registry.get(name)
-    except AgentError as exc:
-        raise NotFound(str(exc)) from None
+    except AgentError as exc:  # unknown, or its agent.toml has a problem: no paths
+        raise NotFound(_scrubbed(exc, name)) from None
     return _context(context.read, agent, relative)
 
 
@@ -595,20 +620,22 @@ def scrub_push(result, *roots):
     return result
 
 
-def _context(work, *args):
-    """Run a `context` function, its refusals as this module's errors."""
+def _context(work, agent: Agent, *args):
+    """Run a `context` function on an agent, its refusals as this module's errors, without
+    absolute paths (they name the repository: the agent's folder or the tlon home)."""
+    roots = [(agent.path, agent.name)]
     try:
-        return scrub_push(work(*args))
+        return scrub_push(work(agent, *args), *roots)
     except context.NotFound as exc:
-        raise NotFound(str(exc)) from None
+        raise NotFound(scrub(str(exc), *roots)) from None
     except context.Invalid as exc:
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(scrub(str(exc), *roots)) from None
     except context.Conflict as exc:
-        raise Conflict(str(exc), **exc.extra) from None
+        raise Conflict(scrub(str(exc), *roots), **exc.extra) from None
     except context.Busy as exc:
-        raise Unavailable(str(exc), **exc.extra) from None
+        raise Unavailable(scrub(str(exc), *roots), **exc.extra) from None
     except context.Refused as exc:
-        raise HTTPError(exc.code, str(exc), **exc.extra) from None
+        raise HTTPError(exc.code, scrub(str(exc), *roots), **exc.extra) from None
 
 
 def _path(query: dict) -> str:
@@ -645,11 +672,13 @@ def _int(query: dict, key: str, default: int, low: int, high: int) -> int:
 
 
 def open_chat(chats: Chats, name: str, body: dict) -> dict:
-    """Start a chat with an agent, or continue one of its conversations (`session_id`)."""
+    """Start a chat with an agent, or continue one of its conversations (`session_id`). A
+    conversation a headless run is working in can't be opened (409 `running`): two harness
+    processes would write one session file."""
     try:
         agent = registry.get(name)
     except AgentError as exc:
-        raise NotFound(str(exc)) from None
+        raise NotFound(_scrubbed(exc, name)) from None
     if harnesses.get(agent.harness).rpc(agent, None) is None:
         raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
                          "only Tau agents for now")
@@ -659,7 +688,36 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
                 r.get("session_id") == session_id and r.get("agent") == name
                 for r in runs.history()):
             raise NotFound(f"{name} has no recorded session {session_id!r}")
-    return chats.open(name, session_id).info()
+        with _STARTS:
+            # Joining a chat this server has open (or is opening) on it: `Chats` shares it.
+            if not (any(c.session_id == session_id for c in chats.all())
+                    or _OPENING.get(session_id)):
+                _no_run_in(session_id)
+            _OPENING[session_id] = _OPENING.get(session_id, 0) + 1
+    try:
+        return chats.open(name, session_id).info()
+    except AgentError as exc:  # the harness's own words may hold `/command`s: folders only
+        raise AgentError(scrub(str(exc), *_folder_of(name), others=False)) from None
+    finally:
+        if session_id is not None:
+            with _STARTS:
+                _OPENING[session_id] -= 1
+                if not _OPENING[session_id]:
+                    del _OPENING[session_id]
+
+
+def _no_run_in(session_id: str) -> None:
+    """409 `running` if a run is working in the session: one this server is starting, or a
+    recorded one still running (started here, by the CLI or by launchd). This server's own
+    chats don't count: `Chats` gives one chat per session."""
+    run_id = _CLAIMS.get(("session", session_id))
+    if run_id is None:
+        busy = _running(lambda r: r.get("session_id") == session_id
+                        and not (r.get("mode") == "chat" and r.get("pid") == os.getpid()))
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"run {run_id[:8]} is working in this conversation; open it "
+                             "again once that run ends", reason="running", run_id=run_id)
 
 
 # Agent settings and Tau's models
@@ -758,18 +816,41 @@ def _text(body: dict, key: str) -> str:
 
 
 def start_run(agent: str, args: list[str], stdin: str | None = None,
-              timeout: float = START_TIMEOUT) -> dict:
+              timeout: float = START_TIMEOUT, check=None,
+              claims: list[tuple[str, ...]] | None = None) -> dict:
     """Start `tlon <args>` in the background with a new run id, and return the run once it
     has recorded its start. It runs in its own session, so it outlives this server; its
-    stderr goes to `logs/<agent>/<run_id>.err.log`."""
+    stderr goes to `logs/<agent>/<run_id>.err.log`.
+
+    `check` (raising if the run's target is busy) and the spawn happen holding `_STARTS`,
+    and `claims` mark its targets busy until the run has recorded its start; the wait for
+    that is outside the lock."""
     run_id = runs.new_id()
     err = paths.logs_dir() / agent / f"{run_id}.err.log"
     err.parent.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-P", "-m", "tlon.cli", *args, "--run-id", run_id]
-    with err.open("w", encoding="utf-8") as stderr:
-        proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True, text=True)
+    claims = claims or []
+    with _STARTS:
+        if check:
+            check()
+        with err.open("w", encoding="utf-8") as stderr:
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True, text=True)
+        for key in claims:
+            _CLAIMS[key] = run_id
+    try:
+        return _started(agent, proc, run_id, err, stdin, timeout)
+    finally:
+        with _STARTS:
+            for key in claims:
+                if _CLAIMS.get(key) == run_id:
+                    del _CLAIMS[key]
+
+
+def _started(agent: str, proc: subprocess.Popen, run_id: str, err: Path, stdin: str | None,
+             timeout: float) -> dict:
+    """Send the run its prompt and wait for it to record its start (see `start_run`)."""
     if stdin is not None:
         try:
             proc.stdin.write(stdin)
@@ -789,29 +870,34 @@ def start_run(agent: str, args: list[str], stdin: str | None = None,
             lines = [line for line in err.read_text(encoding="utf-8").splitlines()
                      if line.strip()]
             reason = lines[-1].removeprefix("tlon: ") if lines else f"exit {proc.returncode}"
-            raise AgentError(f"the run didn't start: {reason}")
+            # The CLI's own words may hold `/login`-style commands or URLs: folders only.
+            raise AgentError(scrub(f"the run didn't start: {reason}", *_folder_of(agent),
+                                   others=False))
         if time.monotonic() > deadline:
             # Stop it (and its harness: same process group), so it can't start late, unseen.
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
             except OSError:  # it just ended
                 pass
-            raise AgentError(f"the run didn't start within {timeout:g}s, so it was stopped; "
-                             f"see {err}")
+            raise AgentError(scrub(f"the run didn't start within {timeout:g}s, so it was "
+                                   f"stopped; see {err}"))
         time.sleep(0.05)
 
 
 def run_job(name: str, job: str) -> dict:
     _job_of(name, job)
-    with _STARTS:
-        _job_free(name, job)
-        return start_run(name, ["run", name, "--job", job])
+    return start_run(name, ["run", name, "--job", job], check=lambda: _job_free(name, job),
+                     claims=[("job", name, job)])
 
 
 def _job_free(name: str, job: str) -> None:
-    busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
-    if busy:
-        raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
+    """409 if the job has a run: one this server is starting, or one still running."""
+    run_id = _CLAIMS.get(("job", name, job))
+    if run_id is None:
+        busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"{job} is already running (run {run_id[:8]})")
 
 
 def run_prompt(name: str, body: dict) -> dict:
@@ -829,25 +915,39 @@ def retry_run(chats: Chats, ref: str) -> dict:
     try:
         first, job = cli.retry_plan(run)
     except AgentError as exc:
-        raise BadRequest(str(exc)) from None
-    with _STARTS:
-        again = _running(lambda r: r.get("retry_of") == run["run_id"])
+        raise BadRequest(_scrubbed(exc, run.get("agent"))) from None
+    claims = [("retry", run["run_id"])]
+    if job:
+        claims.append(("job", first["agent"], job))
+    elif first.get("mode") == "resume":
+        claims.append(("session", first.get("session_id")))
+
+    def check() -> None:
+        again = _CLAIMS.get(("retry", run["run_id"]))
+        if again is None:
+            found = _running(lambda r: r.get("retry_of") == run["run_id"])
+            again = found["run_id"] if found else None
         if again:
             raise HTTPError(409, f"run {run['run_id'][:8]} is already being retried "
-                                 f"(run {again['run_id'][:8]})")
+                                 f"(run {again[:8]})")
         if job:
             _job_free(first["agent"], job)
         elif first.get("mode") == "resume":
             _session_free(chats, first.get("session_id"))
-        return start_run(run["agent"], ["retry", run["run_id"]])
+
+    return start_run(run["agent"], ["retry", run["run_id"]], check=check, claims=claims)
 
 
 def _session_free(chats: Chats, session_id: str | None) -> None:
-    if any(c.session_id == session_id for c in chats.all()):
+    """409 if a chat has the session open (or is opening it), or a run is working in it."""
+    if any(c.session_id == session_id for c in chats.all()) or _OPENING.get(session_id or ""):
         raise HTTPError(409, "the conversation is open in a chat; send the message there")
-    busy = _running(lambda r: r.get("session_id") == session_id)
-    if busy:
-        raise HTTPError(409, f"the conversation is busy with run {busy['run_id'][:8]}")
+    run_id = _CLAIMS.get(("session", session_id or ""))
+    if run_id is None:
+        busy = _running(lambda r: r.get("session_id") == session_id)
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"the conversation is busy with run {run_id[:8]}")
 
 
 def resume_run(chats: Chats, ref: str, body: dict) -> dict:
@@ -856,9 +956,9 @@ def resume_run(chats: Chats, ref: str, body: dict) -> dict:
     _agent(run.get("agent", ""))
     if not run.get("session_id"):
         raise BadRequest(f"run {run['run_id'][:8]} has no recorded session to resume")
-    with _STARTS:
-        _session_free(chats, run["session_id"])
-        return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message)
+    return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message,
+                     check=lambda: _session_free(chats, run["session_id"]),
+                     claims=[("session", run["session_id"])])
 
 
 def pause(name: str, job: str | None, flag: bool) -> dict:
@@ -877,11 +977,25 @@ def pause(name: str, job: str | None, flag: bool) -> dict:
 
 
 def edit_job(name: str, job: str, body: dict) -> dict:
+    """PATCH /agents/<name>/jobs/<job>: `schedule`, `prompt`, `retries`, and `push` (true
+    unless false: apps from before it existed expect job edits to be pushed)."""
     agent = _job_of(name, job)
+    fields = {k: v for k, v in body.items() if k != "push"}
     try:
-        result = jobs.edit(agent, job, body)
-    except AgentError as exc:
-        raise BadRequest(str(exc)) from None
+        push = context._push_flag({"push": body.get("push", True)})
+        result = jobs.edit(agent, job, fields, push)
+    except context.Invalid as exc:
+        raise HTTPError(400, str(exc), reason="bad_args") from None
+    except AgentError as exc:  # a bad field, or the edit wouldn't load: no paths
+        raise BadRequest(_scrubbed(exc, name)) from None
+    except context.Refused as exc:  # git can't take the commit now: as settings saves say it
+        reason = {context.Busy: "busy", context.Failed: "failed"}.get(type(exc), "bad_args")
+        raise HTTPError(exc.code, _scrubbed(exc, name), **{"reason": reason, **exc.extra}) \
+            from None
+    roots = _folder_of(name)
+    result = scrub_push(result, *roots)
+    if result.get("warning"):  # launchctl's words: may name the plist's path
+        result = {**result, "warning": scrub(result["warning"], *roots)}
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
@@ -1023,7 +1137,7 @@ def _message_files(root: Path, given) -> list[str]:
     try:
         return attachments.message_paths(root, given)
     except (ValueError, OSError) as exc:  # not a list of paths, no such file, outside
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(scrub(str(exc), (root, "."))) from None
 
 
 def _chat(chats: Chats, chat_id: str) -> Chat:
@@ -1110,6 +1224,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, data) -> None:
+        """Send JSON. As a last guard, an error's home folder and tlon home (whole paths)
+        read as `~` and `~/.tlon`, whichever route it came from."""
+        if isinstance(data, dict) and isinstance(data.get("error"), str):
+            data = {**data, "error": _home_short(data["error"])}
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -1158,6 +1276,8 @@ class Handler(BaseHTTPRequestHandler):
         return parts[2:], query
 
     def _answer(self, code: int, work) -> None:
+        """Send `work()`'s JSON, or its error. Routes scrub their own errors (`_send` also
+        shortens the home folders in every one)."""
         try:
             self._send(code, work())
         except NotFound as exc:
@@ -1252,7 +1372,7 @@ class Handler(BaseHTTPRequestHandler):
         except (attachments.Incomplete, TimeoutError) as exc:
             raise BadRequest(str(exc) or "the upload stalled") from None
         except attachments.Outside as exc:
-            raise Forbidden(str(exc)) from None
+            raise Forbidden(scrub(str(exc), (root, "."))) from None
 
     def _raw(self, agent: str, path: str) -> None:
         """A file's bytes, with its type, for previews and opening."""
@@ -1360,6 +1480,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # the app went away; the chat goes on
+
+
+def _home_short(message: str) -> str:
+    """`scrub` of only the home folder and the tlon home: safe for any message."""
+    return scrub(message, others=False)
 
 
 def _size(n: int) -> str:

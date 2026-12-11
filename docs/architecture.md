@@ -100,7 +100,7 @@ Step by step:
 
 A few rules about every run:
 
-- A run with no recorded end counts as `running` while its recorded process is alive, for up to 12 hours (`status.RUNNING_LIMIT`); after that, or once its process is gone, it's `lost`.
+- A run with no recorded end counts as `running` while its recorded process is alive, for up to 12 hours (`status.RUNNING_LIMIT`); after that, or once its process is gone, it's `lost`. `runs.start` also records `pid_start`, when that process started (`ps -o lstart=`), and `runs.alive` compares it: a pid reused by another process after a crash or restart reads as gone. Runs recorded without `pid_start` count any process with their pid.
 - Exit 127 means the harness isn't on `PATH`: `cli._headless` raises `AgentError` instead of returning, so it's never retried.
 - Runs started from the API use the server's Python interpreter (`sys.executable`); launchd runs the `tlon` path that `tlon schedule` found on `PATH` (`launchd.executable`) when it wrote the plist.
 
@@ -193,7 +193,7 @@ sequenceDiagram
 
 The life of a chat, part by part:
 
-- **Start**: `server.open_chat` checks the session belongs to the agent; `Chats.open` returns an open chat of that session if there is one, so two windows share it. `Chat.__init__` spawns the process, asks `get_state` (60 s), snapshots fingerprints and records the run. A continued session also gets `resumed_from_session` and starts with the model last picked in it (`chat.chosen_model`).
+- **Start**: `server.open_chat` checks the session belongs to the agent, and refuses with 409 `running` (with `run_id`) while a run is working in it: one this server is starting, or a recorded running one from the API, the CLI or launchd (`_no_run_in`), since two harness processes would write one session file. That check and the open are atomic with API run starts: under `_STARTS`, the open marks the session in `_OPENING`, and resume and retry treat that like an open chat. `Chats.open` returns an open chat of that session if there is one, so two windows share it. `Chat.__init__` spawns the process, asks `get_state` (60 s), snapshots fingerprints and records the run. A continued session also gets `resumed_from_session` and starts with the model last picked in it (`chat.chosen_model`).
 - **Events**: a reader thread per process copies every stdout line to `logs/<agent>/<chat_id>.jsonl`, matches `response` lines to requests by id (`tlon-<n>`), and turns the rest into app events with `harness.rpc_events` (`partial`, `step`, `tool_start`, `tool_output`, `tool_end`, `queue`, `activity`, `busy`, `error`). `Chat._track` adds tool timing and marks writes to context files; `_emit` numbers events (`seq`) and keeps the last 5,000. `Handler._events` streams them as SSE from `?after=` or `Last-Event-ID`, with a ping every 15 s.
 - **Messages**: `Chat.say` sends `prompt`, or `steer` while `busy`. Attachments are already saved by the upload route and listed in the text (`threads.attach`).
 - **Commands**: `/session`, `/compact`, `/thinking`, `/export`, `/reload` (`Tau.commands`, `server.run_command`). Those that need the agent idle hold the chat alone (`Chat._alone`, see [the chat gate](#the-chat-gate)). Stop during `/compact` kills the process and starts it again on the same session (`Chat.abort`, `_release`).
@@ -231,7 +231,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `create` | `tlon new`: writes an agent from `templates/`, picks a free dream slot (`dream_schedule`), commits. Uses `home`, `manifest`, `paths`, `registry`, `schedule`. |
 | `__init__` | `AgentError` (a user-facing error, printed without a traceback) and `__version__`. |
 | **Server and API** | |
-| `server` | The HTTP handler, every route (`route`, `post`, `put`, `patch`), auth and host checks, error mapping (`Handler._answer`), path scrubbing (`scrub`, `scrub_push`), starting runs as CLI processes (`start_run`), and `serve.json`. Uses most modules. |
+| `server` | The HTTP handler, every route (`route`, `post`, `put`, `patch`), auth and host checks, error mapping (`Handler._answer`, `_send`), path scrubbing (`scrub`, `scrub_push`), starting runs as CLI processes (`start_run`), and `serve.json`. Uses most modules. |
 | `attachments` | Uploads saved under `attachments/<date>/`, and `/raw` reads; every path is checked against the agent's real folder. Uses `threads` (image types). |
 | `folders` | `/dir` listings, with the same rules as `/raw`. Uses `attachments`. |
 | `images` | `/image`: images from anywhere in your home folder, recognised by their bytes. Uses `attachments`. |
@@ -241,19 +241,19 @@ One row per module: what it owns, then what it uses from tlon.
 | `fingerprints` | Hashes of what a harness reads at start (context files, each skill's `SKILL.md`), so a chat can tell what changed since its process started (`context_changed`, `context_read`, `/reload`). Uses `manifest`. |
 | `taumodels` | `GET /tau/models`: asks a short-lived `tau --mode rpc` under a temporary `TAU_HOME`, with a `tau providers` fallback and a five-minute cache. Uses `harnesses`, `chat` (`_model`, `_tidy`). |
 | **Runs and threads** | |
-| `runs` | `runs.jsonl`, the run history: `start`, `note` and `end` events merged by `history`; `find` by id prefix or `last`; `alive`. Uses `paths`. |
+| `runs` | `runs.jsonl`, the run history: `start`, `note` and `end` events merged by `history`; `find` by id prefix or `last`; `alive` (pid and `pid_start`). Uses `paths`. |
 | `status` | What `tlon status` and the dashboard show: `run_summary` (status `running`, `lost`, `ok`, `failed` or `stopped`, plus `retrying`), health, jobs, git. Uses `registry`, `runs`, `jobs`, `launchd`, `harnesses`, `schedule`. |
 | `threads` | Harness session files as plain messages (`pi_messages`, `claude_messages`), then as `steps` and `turns`; tool call titles and diffs. No tlon imports. |
 | `changes` | Files a conversation wrote or edited, reconstructed per turn or per chat (`files_of`, `scope`), what a turn learned, and undoing a turn's change to a context file. Uses `threads`, `context`, `attachments`. |
 | `titles` | Automatic titles and the ones you set (`titles.json`). Uses `paths`, `threads`. |
 | `search` | The SQLite FTS5 index (`.cache/search.db`) over every recorded session, its sync, query parsing and ranking. Uses `runs`, `threads`, `titles`, `status`, `harnesses`, `registry`. |
 | **Context and git** | |
-| `context` | Context files' reads, history, commits and diffs; and every temp-index commit (`_commit_tree`, `_land`): `save`, `revert`, `undo_change`, and `settings.save` through its helpers. Job edits from the API don't go through it; they use `home.commit`. Uses `runs`, `threads`. |
+| `context` | Context files' reads, history, commits and diffs; and every temp-index commit (`_commit_tree`, `_land`): `save`, `revert`, `undo_change`, and `settings.save` and `jobs.edit` through its helpers. Uses `runs`, `threads`. |
 | `home` | Creates the tlon home (`ensure`) and has the CLI's simple git helpers (`git`, `commit`, `push`). Uses `paths`. |
 | **Jobs** | |
 | `schedule` | Parses `daily 07:00`-style strings, computes `next_run`, maps to launchd's calendar. No tlon imports but `AgentError`. |
 | `launchd` | Generates and installs plists (`install`, `reinstall`), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which unloads and deletes plists whose job is no longer in any manifest. Uses `schedule`, `paths`. |
-| `jobs` | Pausing (`paused.json`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`). Uses `launchd`, `manifest`, `home`, `paths`, `schedule`. |
+| `jobs` | Pausing (`paused.json`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `context`, `launchd`, `manifest`, `paths`, `schedule`. |
 | **Agents and settings** | |
 | `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` (imported inside `load`). |
 | `registry` | Which agents exist: folders under `agents/` plus the `[agents]` table of `config.toml`; `get`, `add`, `remove`, `delete`. Uses `manifest`, `home`, `paths`. |
@@ -280,7 +280,7 @@ About `templates/`: `tlon new` (`create.create`) writes an agent's `AGENTS.md` (
 
 | What | Where | Written by |
 | --- | --- | --- |
-| Run records | `runs.jsonl`: append-only `start`, `note`, `end` lines per `run_id`, merged by `runs.history`. A chat's `pid` is the server's, so a killed server leaves its chats `lost`. | `runs.start`, `note`, `end` |
+| Run records | `runs.jsonl`: append-only `start`, `note`, `end` lines per `run_id`, merged by `runs.history`. `start` has `pid` and `pid_start`. A chat's `pid` is the server's, so a killed server leaves its chats `lost`. | `runs.start`, `note`, `end` |
 | Chat logs | `logs/<agent>/<chat_id>.jsonl`: the raw RPC stream, appended across reloads. Usage and run details read it like a headless log. | `Chat._read` |
 | Locks | `.cache/paused.lock`, `.cache/edit.lock` | `jobs._locked` |
 | Claude Code plugins | `.cache/claude-plugins/<agent>/`: `.claude-plugin/plugin.json` and a `skills` link to the agent's skills, rewritten every time a Claude command line is built, dry runs included | `Claude._plugin` |
@@ -295,22 +295,21 @@ In-memory caches, all keyed by file version or with a TTL: parsed sessions (`ser
 
 ### Git
 
-**Why this exists.** Git is tlon's backup and undo button, and several writers share one repository: every agent, the CLI, and the app through `tlon serve`, sometimes at the same moment. tlon's own commits (creating and removing agents, job edits) are rare and simple, so they use plain `git add` and `git commit`. The app's edits happen while an agent may be working in the same folder, so they use a careful path that never commits a half-written file and never overwrites a commit made meanwhile.
+**Why this exists.** Git is tlon's backup and undo button, and several writers share one repository: every agent, the CLI, and the app through `tlon serve`, sometimes at the same moment. tlon's own commits (creating, adding and removing agents) are rare and simple, so they use plain `git add` and `git commit`. The app's edits (including job edits) happen while an agent may be working in the same folder, so they use a careful path that never commits a half-written file and never overwrites a commit made meanwhile.
 
-![tlon's two ways to commit. The simple path, for tlon new, add, remove, home setup and job edits from the app: git add -A and git commit on the given paths, then home.push, which pushes if there's an upstream and on a reject pulls with rebase once and retries. It uses the repository's own index, doesn't wait for index.lock, only warns when a push fails, and adds no Edited-in trailer. The temp-index path, for the app's saves, reverts, chat undos and settings, under context.WRITING: 1, ready (on a branch, no rebase or merge, else repo_busy); 2, clean (no uncommitted changes, else uncommitted); 3, build the commit in a temporary index with read-tree, hash-object, update-index, write-tree and commit-tree; 4, land it: wait for index.lock, check the files, update-ref HEAD new old, else repo_moved; 5, only then write the files and reset their index. HEAD moves only if nobody committed meanwhile; push only on push true; up to 10 s for locks, then 503 busy.](assets/architecture/git-paths.svg)
+![tlon's two ways to commit. The simple path, for tlon new, add, remove and home setup: git add -A and git commit on the given paths, then home.push, which pushes if there's an upstream and on a reject pulls with rebase once and retries. It uses the repository's own index, retries up to 10 s while another process holds index.lock, only warns when a push fails, and adds no Edited-in trailer. The temp-index path, for the app's saves, reverts, chat undos, settings and job edits, under context.WRITING: 1, ready (on a branch, no rebase or merge, else repo_busy); 2, clean (no uncommitted changes, else uncommitted); 3, build the commit in a temporary index with read-tree, hash-object, update-index, write-tree and commit-tree; 4, land it: wait for index.lock, check the files, update-ref HEAD new old, else repo_moved; 5, only then write the files and reset their index. HEAD moves only if nobody committed meanwhile; pushed only on push true (job edits: unless push false), never pulling; up to 10 s for locks, then 503 busy; every commit has the Edited-in: tlon-app trailer.](assets/architecture/git-paths.svg)
 
 #### How tlon commits
 
 There are two commit paths.
 
-**The simple path** (`home.commit`, then `home.push`): `git add -A -- <paths>` then `git commit -- <paths>`, so only those paths are committed, in the repository's own index. It doesn't wait for `index.lock`: if git fails, it returns False and nothing is committed. Callers:
+**The simple path** (`home.commit`, then `home.push`): `git add -A -- <paths>` then `git commit -- <paths>`, so only those paths are committed, in the repository's own index. If another process holds `index.lock` (an agent committing), it retries `add` and `commit` for up to 10 s in all (`home.LOCK_WAIT`), never deleting the lock; if git still fails, it returns False and nothing is committed. Callers:
 
 - `create._commit` (`tlon new`): an agent in the home is committed with `home.commit`. One made with `--path` gets `git init` and a commit in its own folder, or nothing if that folder is already inside a repository.
 - `registry.save_external` (`tlon add`, `remove` of an external agent) and `registry.delete` (`remove` of a home agent); both ignore the return value.
 - `home.ensure`: only the `.gitignore` top-up uses `home.commit` (return value ignored). The home's first commit is a raw `git add -A` and `git commit`, with no push.
-- `jobs._commit`: editing a job from the app, only if `agent.toml` was clean. So job edits get `home.push`'s behaviour below, not the temp-index path's.
 
-**The temp-index path** (`context._commit_tree` and `context._land`), for saves, reverts, chat undos and settings. A temporary index is a scratch copy of git's staging area (`GIT_INDEX_FILE`), so the commit is built without touching the one the agent uses:
+**The temp-index path** (`context._commit_tree` and `context._land`), for saves, reverts, chat undos, settings and job edits. A temporary index is a scratch copy of git's staging area (`GIT_INDEX_FILE`), so the commit is built without touching the one the agent uses:
 
 1. `_ready`: HEAD on a branch, no rebase, merge, cherry-pick or revert in progress, else 409 `repo_busy`.
 2. `_dirty` and `_loose`: the files have no uncommitted changes (the agent may be writing them), else 409 `uncommitted`.
@@ -322,7 +321,7 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 #### Pushing
 
 - `home.push` (simple path): always, if the branch tracks a remote. A rejected push is rebased once (`pull --rebase --autostash`) and retried; a failure only warns on stderr, the commit stays. No SSH batch mode, no timeout, no `GIT_TERMINAL_PROMPT=0`.
-- `context._push` (temp-index path): only when the request sends `"push": true`, and only if there's an upstream. No pull; SSH in batch mode; 60 s timeout. It runs after `context.WRITING` is released. `server.scrub_push` strips paths and remote URLs from `push_error`.
+- `context._push` (temp-index path): only when the request sends `"push": true` (job edits: unless it sends `"push": false`), and only if there's an upstream. No pull; SSH in batch mode; 60 s timeout. It runs after `context.WRITING` is released. `server.scrub_push` strips paths and remote URLs from `push_error`; a failed push is still a 200, with `pushed: false`.
 
 #### Who commits what
 
@@ -330,8 +329,8 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 | --- | --- | --- |
 | Agents | Their own folder, after any change, following their `AGENTS.md` | In the home (`templates/git-shared.md`): `<agent>: <what changed>`. In their own repository (`git-own.md`): a short message |
 | Dreams | One commit per dream | `DREAM(<agent>): <summary>` |
-| The app, through `tlon serve` | A saved context file (`context.save`); an undone commit (`context.revert`: `<agent>: undo “<subject>” (<short>)` plus a `Reverts: <sha>` trailer); a chat's change undone (`changes.undo`: `<agent>: undo “<label>” from chat` plus `Undo-of: <session>/<turn>/<path>`); settings (`<agent>: settings: <fields>`) | `<agent>: …`, always with an `Edited-in: tlon-app` trailer |
-| tlon | The new home; creating, removing and registering agents; the home's `.gitignore`; a job edited from the app | `Create tlon home`, `<agent>: create agent`, `<agent>: remove agent`, `config: add <agent>`, `config: remove <agent>`, `Ignore files tlon writes`, `<agent>: edit <job> job (<fields>)` (no trailer) |
+| The app, through `tlon serve` | A saved context file (`context.save`); an undone commit (`context.revert`: `<agent>: undo “<subject>” (<short>)` plus a `Reverts: <sha>` trailer); a chat's change undone (`changes.undo`: `<agent>: undo “<label>” from chat` plus `Undo-of: <session>/<turn>/<path>`); settings (`<agent>: settings: <fields>`); a job edit (`jobs.edit`: `<agent>: edit <job> job (<fields>)`, only if `agent.toml` was clean; else written but not committed) | `<agent>: …`, always with an `Edited-in: tlon-app` trailer |
+| tlon | The new home; creating, removing and registering agents; the home's `.gitignore` | `Create tlon home`, `<agent>: create agent`, `<agent>: remove agent`, `config: add <agent>`, `config: remove <agent>`, `Ignore files tlon writes` (no trailer) |
 
 `context._by` sorts commits for the app: `dream` if the subject starts with `DREAM(`, `you` if it has the `Edited-in: tlon-app` trailer, else `agent`. `context.title` drops the agent's own prefix. `context._run_id` links a commit to the agent's run whose time span contains it (best effort).
 
@@ -341,18 +340,18 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 
 `server.Server` is a `ThreadingHTTPServer` with daemon threads: one thread per request, and an open SSE stream keeps its thread. Other threads: per chat process a stdout reader and a stderr reader; one idle reaper per `Chats`; one `proc.wait` thread per run started from the API; two reader threads per Tau models ask. The CLI can run beside the server at any time, so shared files are guarded across processes, not only threads.
 
-![What each lock protects. Across processes (file locks, git, SQLite): git's index.lock guards the repository's index, waited for and never deleted; jobs._locked("edit") guards agent.toml job edits and settings saves via .cache/edit.lock; jobs._locked("paused") guards paused.json via .cache/paused.lock; search._LOCK with SQLite guards search.db. Inside one tlon process (thread locks): context.WRITING guards temp-index commits; titles._LOCK guards titles.json; settings._SEEN_LOCK the agent.toml texts settings has seen; the changes locks the reconstructed-files caches; Chats._lock the table of open chats; Chats._opening[session] one harness start per session; Chat._gate who is using a chat; Chat._cond events, replies and the process; Chat._write the harness's stdin; chat._SWITCH model and thinking switches; server._STARTS run-now, retry and resume starts; taumodels._ONE and _LOCK the models ask and its cache.](assets/architecture/locks.svg)
+![What each lock protects. Across processes (file locks, git, SQLite): git's index.lock guards the repository's index, waited for and never deleted; jobs._locked("edit") guards agent.toml job edits and settings saves via .cache/edit.lock; jobs._locked("paused") guards paused.json via .cache/paused.lock; search._LOCK with SQLite guards search.db. Inside one tlon process (thread locks): context.WRITING guards temp-index commits, job edits included; titles._LOCK guards titles.json; settings._SEEN_LOCK the agent.toml texts settings has seen; the changes locks the reconstructed-files caches; Chats._lock the table of open chats; Chats._opening[session] one harness start per session; Chat._gate who is using a chat; Chat._cond events, replies and the process; Chat._write the harness's stdin; chat._SWITCH model and thinking switches; server._STARTS checking, spawning and claiming run-now, retry and resume starts, and opening a chat on a saved session; taumodels._ONE and _LOCK the models ask and its cache.](assets/architecture/locks.svg)
 
 #### Locks
 
 | Lock | Kind | Guards |
 | --- | --- | --- |
-| `context.WRITING` | thread lock | Routes that commit through `context`'s temp-index path: `context.save`, `revert`, `undo_change` (chat undo) and `settings.save`. Two of those never interleave in this process. Job edits (`jobs.edit`) commit through `home.commit` without it. `context._push` runs after it's released. |
+| `context.WRITING` | thread lock | Routes that commit through `context`'s temp-index path: `context.save`, `revert`, `undo_change` (chat undo), `settings.save` and `jobs.edit`. Two of those never interleave in this process. `context._push` runs after it's released. |
 | `jobs._locked("paused")` | `flock` on `.cache/paused.lock` | Read-modify-write of `paused.json`, across the server and CLI processes. |
-| `jobs._locked("edit")` | `flock` on `.cache/edit.lock` | Rewrites of `agent.toml`: `jobs.edit` and `settings.save` (which takes it inside `WRITING`). |
+| `jobs._locked("edit")` | `flock` on `.cache/edit.lock` | Rewrites of `agent.toml`: `jobs.edit` and `settings.save`, both taking it inside `WRITING`. |
 | `chat._SWITCH` | thread lock | Model and thinking switches, so each `_kept` restores `providers.json` from the state before it, not another switch's. Taken after the chat gate. |
 | `taumodels._ONE` | thread lock | One `tau` models ask at a time, for any folder. `taumodels._LOCK` guards the cache and in-flight asks; a second request for the same folder waits on the first's `_Ask.done`. |
-| `server._STARTS` | thread lock | Run now, retry and resume: held from the busy check until the run has recorded its start, so a double click can't start two runs. It's held for the whole wait (up to 15 s), so these starts are serialized. `run_prompt` and chats don't take it. |
+| `server._STARTS` | thread lock | Run now, retry and resume (`start_run`): held only to check the targets are free, spawn the CLI and claim the job, session and retried run in `_CLAIMS`. The claims count as busy until the run has recorded its start (up to 15 s, outside the lock), so a double click gets 409 while other jobs, runs and agents start at once. Opening a chat on a saved session takes it too, to check no run is working there and mark the session in `_OPENING` until the chat is open. `run_prompt` doesn't take it. |
 | `Chats._lock` | thread lock | The server's chat table. |
 | `Chats._opening[session]` | thread lock per session | One harness start per session: a second open waits and gets the first's chat. |
 | `Chat._gate` | condition | The chat gate: `_holder` (a command holding the chat), `_users` (requests in flight), `_waiting`. |
@@ -363,7 +362,7 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 | `search._LOCK` | reentrant lock | One indexer per process. Across processes, SQLite does it: WAL, `BEGIN IMMEDIATE`, 30 s busy timeout. |
 | `changes._CACHE_LOCK`, `changes.File.lock`, `changes.GitView.lock` | locks | The reconstructed-files cache, each file's lazily computed states, and one request's git answers. |
 
-Across processes, git does the guarding: temp-index commits move the branch with a compare-and-swap and wait for another process's `index.lock` instead of failing; the simple path doesn't wait (see [Git](#git)).
+Across processes, git does the guarding: temp-index commits move the branch with a compare-and-swap and wait for another process's `index.lock` instead of failing; the simple path retries for up to 10 s (see [Git](#git)).
 
 #### The chat gate
 
@@ -372,9 +371,10 @@ Ordinary requests (messages, `/session`, models, abort) go through `Chat._shared
 #### 409 `busy` and other conflicts
 
 - **Chats**: `chat.Busy` becomes 409 `reason: "busy"`, with `command` naming the holder when a command holds the chat. Raised by `_alone` (another command holds the chat, or the agent is replying) and by `_shared` (the wait timed out, or `/compact` holds it).
-- **Actions** (`server`): run a job now is 409 while that job has a running run (`_job_free`); retry is 409 while the run is running, already being retried, or its job or session is busy; resume (and retrying a follow-up) is 409 while a chat in this server has the session open or a run is working in it (`_session_free`). These 409s have no `reason`.
+- **Opening a chat** on a saved session: 409 `reason: "running"`, with `run_id`, while a run is starting or working in it (`_no_run_in`).
+- **Actions** (`server`): run a job now is 409 while that job has a run starting or running (`_job_free`); retry is 409 while the run is running, already being retried, or its job or session is busy; resume (and retrying a follow-up) is 409 while a chat in this server has the session open or is opening it, or a run is starting or working in it (`_session_free`). These 409s have no `reason`.
 - **Chat commands** also answer 409 with `reason` `aborted` (Stop ended `/compact`), `no_downloads`, `no_access` or `taken` (`/export`).
-- **Git writes** (`context`): 409 with a `reason` (`changed`, `uncommitted`, `symlink`, `repo_busy`, `repo_moved`, `already_undone`, `overlap`, `conflict`); 503 `busy` when another process holds `index.lock` past the 10 s budget.
+- **Git writes** (`context`, and job edits through it): 409 with a `reason` (`changed`, `uncommitted`, `symlink`, `repo_busy`, `repo_moved`, `already_undone`, `overlap`, `conflict`); 503 `busy` when another process holds `index.lock` past the 10 s budget.
 - **Chat undo** (`changes.undo`) adds `running`, `rewritten`, `changed_outside` and `would_delete`.
 
 The full tables are in the API reference: [chat commands](reference/api.md#chat-commands), [errors of a conversation's files](reference/api.md#errors) and [saving a file](reference/api.md#save-a-file).
@@ -388,13 +388,13 @@ The full tables are in the API reference: [chat commands](reference/api.md#chat-
 **Why this exists.** Agents edit their own instructions, run unattended, and some have full permissions on your Mac; the API serves files from your home folder. These rules are what keep that safe. Changing code near them means keeping them true, or updating this list on purpose.
 
 - **After creation, context files and `CLAUDE.md` are only written by explicit edits.** Creation writes them: `tlon new` writes `AGENTS.md`, `MISSION.md` and `MEMORY.md` (`create.create`), and `home.ensure` writes the shared `USER.md` and dreaming skill if they're missing. After that, tlon's only writers are app requests: `context.save` (one file), `context.revert` (undoes a commit's changes to any file in the agent's folder, `Scope.own()`, or only to the `paths` given), and `context.undo_change` (through `changes.undo`). Loading an agent never writes to it: the Claude adapter puts `AGENTS.md` and the context files in `--append-system-prompt` (`Claude._context`) instead of writing a `CLAUDE.md`, and the workspace note is passed from tlon's own `prompts/` (`harnesses.workspace_prompt`). What tlon does create in an agent's folder is `outputs/` (`harnesses.prepare`, only with `workspace_prompt` on and none there) and `attachments/` (`attachments._folder`), each with a `.gitignore` of `*` written only if missing.
-- **Settings saves commit only `agent.toml`.** `settings.save` rewrites only `description`, `[models] tau`, `context` and `workspace_prompt` (`settings.rewrite`), checks the result parses to exactly the intended change and loads (`manifest.load(root, text=…)`), and commits a temporary-index commit whose only write is `agent.toml`. It refuses a symlinked `agent.toml`, and a context entry outside the agent's folder unless it's a link inside the folder or was already listed (`settings._check`). Reading settings works for any agent; saving is Tau-only.
+- **Settings saves commit only `agent.toml`.** `settings.save` rewrites only `description`, `[models] tau`, `context` and `workspace_prompt` (`settings.rewrite`), checks the result parses to exactly the intended change and loads (`manifest.load(root, text=…)`), and commits a temporary-index commit whose only write is `agent.toml`. It refuses a symlinked `agent.toml`, and a context entry outside the agent's folder unless it's a link inside the folder or was already listed (`settings._check`). Reading settings works for any agent; saving is Tau-only. Job edits (`jobs.edit`) likewise commit only `agent.toml`, and check the edited file loads (`manifest.load(text=…)`) before anything is written.
 - **The models ask never writes the real `~/.tau`, with one gap.** `taumodels._ask` runs Tau with `TAU_OFFLINE=1` and `TAU_HOME` set to a temporary folder (`_scratch_home`): Tau's files and its `state` folder are copied, `sessions`, `logs` and `cache` start empty, and its other folders (extensions, prompts, themes) are links to the real ones, so a write into those would land in the real `~/.tau`. It only sends `get_state` and `get_available_models`, never `set_model`. Elsewhere `~/.tau` is written: harness processes save their own sessions there by design, and after a model or thinking switch in a chat, `chat._kept` puts `~/.tau/providers.json` back to its earlier bytes (or removes it if it didn't exist).
-- **Some errors are scrubbed of paths; not all.** `server.scrub` replaces the agent's folder, your home folder and the tlon home with short names and any other absolute path with `…`. It's applied to a thread's file changes and undo (`server._changes`), settings (`_settings`), `tau/models`, and manifest errors from `server._agent`; `scrub_push` also removes remote URLs (which may hold a token) from push errors. `/raw`, `/dir` and `/image` say only what was asked; `Handler._answer` reports an `OSError` with only the file's name; `chat._tidy` and `_home_short` shorten harness errors to `~`. Errors that can still contain absolute paths today: context-file save, revert, diff and merge errors (`server._context` passes `context`'s messages through, which name the repository); the `start_run` timeout message (the log path); registry and manifest errors from `open_chat` and `agent_file`; `edit_job`; and `retry_run`.
+- **Errors never show your home folder; tlon's own show no absolute path.** Every error JSON goes through `Handler._send`, which shortens your home folder and the tlon home to `~` and `~/.tlon` (`server._home_short`). `scrub` replaces a known folder only as a whole path (a separator, space, quote, punctuation or the end must follow it, `PATH_END`), so `/Users/al` in `/Users/alice` stays. Routes also scrub their own messages with `server.scrub`: the agent's folder reads as its name and any other absolute path as `…`. That covers context-file routes (`server._context`: read, save, revert, diff, merge), `open_chat`, `agent_file`, `edit_job` (its launchctl warning too), `retry_run`, the `start_run` timeout, message attachments and uploads, a thread's file changes and undo (`server._changes`), settings (`_settings`), `tau/models`, and manifest errors from `server._agent`. `scrub_push` also removes remote URLs (which may hold a token) from push errors. `/raw`, `/dir` and `/image` say only what was asked; `Handler._answer` reports an `OSError` with only the file's name; `chat._tidy` and `chat._home_short` shorten harness errors to `~`. Words from a harness or the CLI keep paths outside your home folder, so the `/command`s and URLs in them stay as written: a chat's errors (`open_chat` scrubs only known folders, `others=False`) and a run that didn't start (`start_run`'s 502 with the CLI's last line).
 - **Harness processes run in the agent's folder.** `cwd=agent.path` in `cli._interactive`, `cli._headless` and `Chat._spawn`; `--cwd` for Tau (`Tau._base`); `WorkingDirectory` in the plist (`launchd.plist`). The Tau models ask runs in the agent's folder with `?agent=`, else in the tlon home, or in `~` if that's missing (`server.tau_models`).
 - **Claude Code agents run with full permissions.** `Claude.permission_mode` is `bypassPermissions`, passed on every Claude command line, in chats and unattended runs alike: nothing asks for approval.
 - **The server only answers this Mac's user.** `make_server` binds `127.0.0.1`; `Handler._host_ok` rejects other `Host` headers (DNS rebinding); `_token_ok` compares the token with `hmac.compare_digest`. CORS is `*`: the token, not the origin, grants access. `serve.json` is written with mode 0600. `/image` refuses a token in `?token=` (header only) and never serves `.git`, `~/.ssh`, `~/.gnupg`, `~/Library` or Photos libraries (`images.under`). `/raw` and `/dir` check the path on the opened file descriptor, so a swapped link can't lead out (`attachments.open_inside`), and `/raw` sends HTML, XML and JavaScript with a `sandbox` CSP.
-- **Tests isolate the tlon home; harness homes per module.** See [Testing](#testing).
+- **Tests isolate the tlon home, `HOME` and the harnesses' folders.** See [Testing](#testing).
 
 #### Environment variables
 
@@ -415,10 +415,7 @@ pi's session folder is hardcoded to `~/.pi/agent/sessions` (`Pi.session_file`).
 
 ### Testing
 
-`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture returns its calls), and runs `home.ensure`. It doesn't touch `HOME` or `TAU_HOME`: that isolation is per module.
-
-- `test_actions`, `test_attachments`, `test_changes`, `test_chat`, `test_commands`, `test_context`, `test_images`, `test_search`, `test_server` and `test_settings` set `HOME` to a temporary folder in some or all of their fixtures; `test_cli`, `test_folders`, `test_home`, `test_jobs`, `test_schedule`, `test_status` and `test_threads` don't.
-- For Tau's folder, `test_chat` clears `TAU_HOME`, `PI_CODING_AGENT_DIR` and `CLAUDE_CONFIG_DIR`, `test_search` clears `TAU_HOME`, and `test_changes` and `test_settings` set it to a temporary folder. `test_images` sets `TLON_IMAGE_HOME`.
+`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture returns its calls), and runs `home.ensure`. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
 
 No test runs a real harness. They put a fake one first on `PATH`:
 

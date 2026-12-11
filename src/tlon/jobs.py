@@ -5,7 +5,9 @@ scheduled run (`tlon run <agent> --job <job> --scheduled`) of a paused job exits
 running. Runs you start yourself still run.
 
 Editing rewrites the job's lines in agent.toml (keeping everything else as written), commits
-that file if it was clean, and updates the job's launchd entry if it's installed.
+that file if it was clean, and updates the job's launchd entry if it's installed. The commit is
+made the way the app's other edits are (`context.save`, `settings.save`): in a temporary index,
+landed with a compare-and-swap, with an `Edited-in: tlon-app` trailer, and pushed only if asked.
 """
 
 import copy
@@ -17,7 +19,7 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from tlon import AgentError, home, launchd, manifest, paths, schedule
+from tlon import AgentError, context, launchd, manifest, paths, schedule
 from tlon.manifest import Agent
 
 MAX_RETRIES = 5
@@ -126,68 +128,94 @@ def validate(changes: dict) -> dict:
     return checked
 
 
-def edit(agent: Agent, job: str, changes: dict) -> dict:
+def edit(agent: Agent, job: str, changes: dict, push: bool = False) -> dict:
     """Change a job's schedule, prompt or retries in agent.toml. Returns `changed`,
-    `committed` (agent.toml was clean and is now committed) and `reinstalled` (its launchd
-    job was updated)."""
+    `committed` (agent.toml was clean and is now committed), `reinstalled` (its launchd job
+    was updated), `pushed` and `push_error` (with `push`, as `context.save` pushes).
+
+    Raises AgentError for a bad field or an edit that wouldn't load, and `context.Refused`
+    when git can't take the commit now (a rebase in progress, the repository moved, another
+    process holding index.lock past the wait)."""
     if job not in agent.jobs:
         raise LookupError(f"{agent.name} has no job {job!r}")
     changes = validate(changes)
-    # One edit at a time (the server edits from several threads), each on the file as the
-    # last one left it, so none is lost.
-    with _locked("edit"):
-        return _write_edit(agent, job, changes)
+    # One git write at a time in this process (as the app's other saves), and one edit of
+    # agent.toml at a time (the server edits from several threads), each on the file as the
+    # last one left it, so none is lost. Same order as `settings.save`.
+    with context.WRITING, _locked("edit"):
+        result, repo = _write_edit(agent, job, changes)
+    pushed, error = context._push(repo) if push and result["committed"] else (False, None)
+    return {**result, "pushed": pushed, "push_error": error}
 
 
-def _write_edit(agent: Agent, job: str, changes: dict) -> dict:
+def _write_edit(agent: Agent, job: str, changes: dict) -> tuple[dict, Path | None]:
+    """The edit, and the repository it was committed to (None if it wasn't)."""
     file = agent.path / "agent.toml"
-    text = file.read_text(encoding="utf-8")
+    data = file.read_bytes()
+    text = data.decode("utf-8")
     spec = tomllib.loads(text).get("jobs", {}).get(job, {})
     changes = {k: v for k, v in changes.items() if spec.get(k, 1 if k == "retries" else None)
                != v}
     if not changes:
-        return {"changed": False, "committed": False, "reinstalled": False}
+        return {"changed": False, "committed": False, "reinstalled": False}, None
     new = rewrite(text, job, changes)
-    clean = _clean(file)
+    updated = manifest.load(agent.path, text=new)  # checked before anything is written
+    fields = ", ".join(sorted(changes))
+    repo = _commit(agent, file, data, new.encode("utf-8"),
+                   f"{agent.name}: edit {job} job ({fields})")
+    if repo is None:  # not in git, or agent.toml has changes of yours: only write it
+        _replace(file, new)
+    result = {"changed": True, "committed": repo is not None, "reinstalled": False}
+    try:
+        result["reinstalled"] = launchd.reinstall(updated, job)
+    except AgentError as exc:  # agent.toml is saved; `tlon schedule` can install it later
+        result["warning"] = str(exc)
+    return result, repo
+
+
+def _replace(file: Path, text: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=".agent.toml.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(new)
+            out.write(text)
         os.chmod(tmp, file.stat().st_mode & 0o777)
         os.replace(tmp, file)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-    try:
-        updated = manifest.load(agent.path)
-    except AgentError:
-        file.write_text(text, encoding="utf-8")
-        raise
-    fields = ", ".join(sorted(changes))
-    committed = clean and _commit(file, f"{agent.name}: edit {job} job ({fields})")
-    result = {"changed": True, "committed": committed, "reinstalled": False}
-    try:
-        result["reinstalled"] = launchd.reinstall(updated, job)
-    except AgentError as exc:  # agent.toml is saved; `tlon schedule` can install it later
-        result["warning"] = str(exc)
-    return result
 
 
-def _clean(file: Path) -> bool:
-    """True if git tracks the file and it has no changes of its own (so committing it commits
-    only this edit)."""
-    tracked = home.git("ls-files", "--error-unmatch", "--", file.name, cwd=file.parent)
-    if not tracked or tracked.returncode != 0:
-        return False
-    status = home.git("status", "--porcelain", "--", file.name, cwd=file.parent)
-    return bool(status) and status.returncode == 0 and not status.stdout.strip()
+def _commit(agent: Agent, file: Path, before: bytes, after: bytes, message: str) -> Path | None:
+    """Commit agent.toml as `after` through `context`'s temporary index, then write it; the
+    repository, or None if it can't be committed for you (outside git, not tracked, ignored,
+    a symlink, or it has uncommitted changes of its own). Raises `context.Refused` if git is
+    busy (a rebase, a moved branch, a lock held too long): nothing is written then."""
+    repo = context._toplevel(agent.path)
+    real = Path(os.path.realpath(file))
+    if repo is None or file.is_symlink() or not real.is_relative_to(repo):
+        return None
+    rel = real.relative_to(repo).as_posix()
+    if context._run(repo, "ls-files", "--error-unmatch", "--", rel).returncode != 0 \
+            or not context._out(repo, "rev-parse", "--verify", "-q", "HEAD") \
+            or context._run(repo, "check-ignore", "-q", "--", rel).returncode == 0 \
+            or context._dirty(repo, rel) or context._behind_symlink(repo, rel):
+        return None
+    deadline = context.Deadline()
+    head = context._ready(repo)
+    found = context._blob(repo, head, rel)
+    if found is None or found[1] == "120000":
+        return None
+    writes = {rel: (after, found[1])}
+    commit = context._commit_tree(repo, head, writes, [message, context.TRAILER])
+    if commit is None:
+        return None
 
+    def still() -> None:
+        if real.read_bytes() != before or context._dirty(repo, rel):
+            raise context._uncommitted("agent.toml")
 
-def _commit(file: Path, message: str) -> bool:
-    top = home.git("rev-parse", "--show-toplevel", cwd=file.parent)
-    if not top or top.returncode != 0:
-        return False
-    return home.commit(message, str(file), root=Path(top.stdout.strip()))
+    context._land(repo, head, commit, writes, deadline, still)
+    return repo
 
 
 def toml_string(text: str) -> str:

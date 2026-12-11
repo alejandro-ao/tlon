@@ -1,7 +1,9 @@
 """Run history: one `start` and one `end` event per run in `runs.jsonl`."""
 
+import functools
 import json
 import os
+import subprocess
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,22 +36,49 @@ def _append(event: dict) -> None:
 
 def start(run_id: str, **fields) -> None:
     """Record a run's start, with the pid of the process that will record its end (a chat's
-    is the server's), so a run whose process died without recording it reads as lost."""
-    _append({"event": "start", "run_id": run_id, "started_at": now(), "pid": os.getpid(),
-             **fields})
+    is the server's) and when that process started (`pid_start`), so a run whose process
+    died without recording it reads as lost, even once its pid is reused."""
+    own = {"pid": os.getpid()}
+    started = _own_start() if "pid" not in fields else None  # another pid: its caller says
+    if started:
+        own["pid_start"] = started
+    _append({"event": "start", "run_id": run_id, "started_at": now(), **own, **fields})
 
 
-def alive(pid) -> bool:
-    """False only if no process has this pid. Runs recorded before tlon kept pids count as
-    alive."""
+def process_start(pid: int) -> str | None:
+    """When the process with this pid started, as `ps` says it (to the second); None if
+    there's no such process or `ps` can't tell."""
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                                text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    started = " ".join(result.stdout.split())
+    return started if result.returncode == 0 and started else None
+
+
+@functools.cache
+def _own_start() -> str | None:
+    return process_start(os.getpid())
+
+
+def alive(pid, pid_start: str | None = None) -> bool:
+    """False if no process has this pid, or (with `pid_start`, recorded at the run's start)
+    the process that has it now started at another time: the pid was reused after a crash
+    or restart. Runs recorded before tlon kept pids count as alive; without `pid_start`, any
+    process with the pid counts."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:  # it exists but isn't ours, or the check failed: assume alive
-        return True
+    except OSError:  # it exists but isn't ours (EPERM), or the check failed
+        pass
+    if isinstance(pid_start, str) and pid_start:
+        now_start = process_start(pid)
+        if now_start is not None and now_start != pid_start:
+            return False
     return True
 
 

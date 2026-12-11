@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import time
 from importlib import resources
 from pathlib import Path
 
@@ -45,13 +46,34 @@ def git(*args: str, cwd: Path) -> subprocess.CompletedProcess | None:
         return None
 
 
+LOCK_WAIT = 10.0  # seconds a commit waits, in all, for another git process's index.lock
+LOCK_POLL = 0.1
+
+
+def _locked_out(result: subprocess.CompletedProcess | None) -> bool:
+    """git failed because another process holds the index (an agent committing)."""
+    return bool(result and result.returncode != 0 and "index.lock" in result.stderr)
+
+
+def _waiting(*args: str, cwd: Path, until: float) -> subprocess.CompletedProcess | None:
+    """Run git; while another process holds index.lock, wait and try again until `until`.
+    The lock is never deleted: it's someone else's."""
+    while True:
+        result = git(*args, cwd=cwd)
+        if not _locked_out(result) or time.monotonic() >= until:
+            return result
+        time.sleep(LOCK_POLL)
+
+
 def commit(message: str, *pathspecs: str, stage: bool = True, root: Path | None = None) -> bool:
     """Commit only these paths of the home repository (or the repository at `root`), then
-    push. False if nothing was committed."""
+    push. Agents commit to it too: if one holds index.lock, wait for it (up to LOCK_WAIT
+    seconds). False if nothing was committed."""
     root = root or paths.home()
+    until = time.monotonic() + LOCK_WAIT
     if stage:
-        git("add", "-A", "--", *pathspecs, cwd=root)
-    result = git("commit", "-q", "-m", message, "--", *pathspecs, cwd=root)
+        _waiting("add", "-A", "--", *pathspecs, cwd=root, until=until)
+    result = _waiting("commit", "-q", "-m", message, "--", *pathspecs, cwd=root, until=until)
     if not result or result.returncode != 0:
         return False
     push(root)

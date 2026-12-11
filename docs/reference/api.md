@@ -29,7 +29,7 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409.
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
 
 ## Routes
 
@@ -84,7 +84,7 @@ The objects `tlon status --json` prints: `name`, `path`, `description`, `harness
 }
 ```
 
-`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost`: no end was recorded and the process that would record it is gone (killed, or the Mac restarted), or 12 hours have passed. A lost run doesn't block run now, retry or resume. Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. A failed run that an automatic retry followed has `retried_by` (the retry's id). `retrying` is `true` while a failed run waits for its automatic retry (the 30 seconds before it starts): its job hasn't failed for good yet, so an app can hold off saying so until the last attempt ends. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
+`status` is `ok`, `failed`, `stopped` (Ctrl-C), `running`, or `lost`: no end was recorded and the process that would record it is gone (killed, or the Mac restarted, even if another process now has its pid), or 12 hours have passed. A lost run doesn't block run now, retry or resume. Automatic retries have `"retry": true`, resumes have `resumed_from`, and runs started by [retrying](#actions) one have `retry_of`. A failed run that an automatic retry followed has `retried_by` (the retry's id). `retrying` is `true` while a failed run waits for its automatic retry (the 30 seconds before it starts): its job hasn't failed for good yet, so an app can hold off saying so until the last attempt ends. `/runs/<id>` adds `agent`, `prompt`, `session_id`, `final_text`, `transcript`, and:
 
 - `stderr`: the end of what the run itself wrote to stderr (last 4,000 characters, `""` if none). Runs started from the API have their own file (`logs/<agent>/<run_id>.err.log`, which their automatic retries add to); a scheduled job's runs share `logs/<agent>/<job>.err.log`, with a line for each run skipped while paused. Either way a run gets only its own part: from its `<agent>: run <id> started` line to the next run's (or skipped run's) line. A shared file without that line (trimmed, or a run from before tlon wrote it) gives `""`.
 - `transcript`: the run's steps from its log, `{"kind": "user" | "text" | "thinking" | "tool" | "result" | "error", "text", "name"}` (`name`: the tool, for `tool` and `result`). A model call the harness gave up on (Tau and pi end it with `stopReason: "error"`) is an `error` step with its message.
@@ -508,7 +508,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | Route | Does |
 | --- | --- |
 | `POST /api/v1/agents/<name>/chats` `{}` | Starts a new conversation. Returns the chat (201). |
-| `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. |
+| `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. 409 `running` while a run is working in it (see below). |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
 | `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
@@ -583,7 +583,16 @@ Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the 
 | 409 `reason: "taken"` | `export` when the name and 998 numbered ones are all taken |
 | 502 | The harness refused or failed: its own text (`"Nothing to compact (no messages yet)"`). A process that stopped gives the last line of what it printed, never a traceback. |
 
-Errors never carry absolute paths: paths in your home folder read `~/…`.
+Errors never show your home folder: paths in it read `~/…`, and the agent's folder reads as its name. A harness's own words may still name a path outside your home folder.
+
+Continuing a conversation that a run is still working in (a run now, retry or resume from the API that's starting or running, a `tlon run`, `tlon resume` or `tlon retry` from the CLI, or a scheduled job) is a 409, so two harness processes never write one session:
+
+```json
+{"error": "run 1f0c2a9b is working in this conversation; open it again once that run ends",
+ "reason": "running", "run_id": "1f0c2a9b…"}
+```
+
+Wait for the run to end (`GET /runs/<run_id>`), then open it again. A new conversation (`{}`) is never refused. While this server is opening a conversation, runs from the API can't start in it either ([Actions](#actions) answer 409, as for an open chat). A run started from the CLI or launchd at the same moment isn't seen until it records its start.
 
 While `export`, `thinking` or `reload` runs, the chat's other requests (messages, `session`, abort, …) wait for it, up to 30 seconds; then they get the 409 `busy` too. While `compact` runs they get the 409 at once, with `command: "compact"` (Tau answers nothing while it compacts), except abort, which stops it.
 
@@ -764,7 +773,7 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
 | `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running (two requests at once start one run; the other gets 409). |
 | `POST /api/v1/agents/<name>/runs` `{"prompt": "…"}` | A one-off run with this prompt, as `tlon run <name> -p`. |
 | `POST /api/v1/runs/<id>/retry` `{}` | Sends it again, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt in a new session; a resume follow-up sends the same message to the same session again. 409 while it, a retry of it, its job or its conversation is busy (or open in a chat); 400 for a chat or a prompt longer than tlon keeps. |
-| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open (send the message there) or a run is still working in it. |
+| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open or is opening it (send the message there), or a run is starting or still working in it. |
 | `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job, plus `warning` if pausing [doesn't apply yet](#pause-and-resume-jobs). |
 | `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
 | `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}` (and `warning`, as above). 400 if it has none. |
@@ -777,7 +786,7 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
  "job": "dream", "mode": "run", "status": "running", "started_at": "…", "retry_of": "9f31…", "…": "…"}
 ```
 
-That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error; if it hasn't recorded it after 15 seconds, it's stopped and you get a 502, so it can't start later unseen. Starting runs is checked one request at a time, so a double click or two windows can't start the same job, retry or resume twice.
+That's a [run summary](#a-run-summary) plus `agent` and `session_id`. Follow it with `GET /runs/<run_id>` (its status, then its reply) or `GET /threads/<session_id>`. A retry has `retry_of`; a resume has `mode: "resume"`, `resumed_from` and the conversation's `session_id`. The `tlon` process's own output (its stderr, with the harness's) goes to `~/.tlon/logs/<agent>/<run_id>.err.log`. If the process exits before it records the run, you get a 502 with its last line of error; if it hasn't recorded it after 15 seconds, it's stopped and you get a 502, so it can't start later unseen. A double click or two windows can't start the same job, retry or resume twice: a run being started counts as running for its job, its conversation and the run it retries until it has recorded its start, so the second request gets 409. Starts of other jobs, runs or agents don't wait for it.
 
 ### Pause and resume jobs
 
@@ -793,14 +802,25 @@ Jobs installed by a tlon from before pausing existed run without `--scheduled`, 
 {"schedule": "weekdays 08:30", "prompt": "Dream: follow the dreaming skill.", "retries": 2}
 ```
 
-tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the file was committed with no changes of its own, the edit is committed (and pushed, if the branch tracks a remote) as `<agent>: edit <job> job (<fields>)`. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+`push` is optional: the commit is pushed unless you send `"push": false` (see below).
+
+tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
+
+If `agent.toml` was committed with no changes of its own, the edit is committed as `<agent>: edit <job> job (<fields>)`, the way [saving a file](#save-a-file) commits: only `agent.toml`, in a temporary index (other agents' staged work stays as it is), with the `Edited-in: tlon-app` line (so [commits](#commits) show it `by: "you"`). If the file has changes of its own, isn't in git or git doesn't track it, the edit is written but not committed (`committed: false`). Job edits are pushed by default, as they always were (apps from before `push` existed don't send it); `"push": false` commits without pushing. The push is a save's: only if the branch tracks a remote (else `pushed: false` with no error), after the commit and outside its locks, without pulling first or asking for a password or SSH host key, stopped after 60 seconds. If it fails, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message with paths and remote addresses taken out; the commit stays. In particular, if someone else pushed first (a non-fast-forward), tlon doesn't pull or rebase: the commit goes out with the next push from that repository (an agent's, or yours after a `git pull --rebase`).
 
 ```json
 {"job": {"name": "dream", "schedule": "weekdays 08:30", "…": "…"},
- "changed": true, "committed": true, "reinstalled": true}
+ "changed": true, "committed": true, "reinstalled": true, "pushed": true, "push_error": null}
 ```
 
 `changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.
+
+| Answer | When |
+| --- | --- |
+| 400 | A bad field, as above; `push` not a boolean (`reason: "bad_args"`). Nothing changes. |
+| 409 `repo_busy` | The repository is on a detached HEAD or in the middle of a rebase, merge, cherry-pick or revert (an agent pulling): the edit is refused, as a [settings](#save-the-settings) save is, rather than committed onto a half-done operation. Nothing is written; try again when it's done. |
+| 409 | `repo_moved` (someone committed while tlon was committing), or `uncommitted` (the agent started writing `agent.toml` meanwhile), with `reason`, as for [saving a file](#save-a-file). Nothing is written. |
+| 503 `busy` | Another git process held the repository's `index.lock` for 10 seconds. Nothing is written; try again. |
 
 ## Agent settings
 
@@ -958,7 +978,7 @@ Every commit is a Commit object. `by` says who made it:
 | `by` | When |
 | --- | --- |
 | `dream` | The subject starts with `DREAM(`, as the dreaming skill writes them. |
-| `you` | The message has the line `Edited-in: tlon-app`: tlon adds it to every commit it makes for an app (saves and undos). |
+| `you` | The message has the line `Edited-in: tlon-app`: tlon adds it to every commit it makes for an app (saves, undos, settings and job edits). |
 | `agent` | Anything else. |
 
 ```json

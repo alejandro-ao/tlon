@@ -90,7 +90,6 @@ def git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     tau_home = tmp_path / "user" / ".tau"
     (tau_home / "sessions").mkdir(parents=True)
     (tau_home / "providers.json").write_text('{"default": "openai-codex"}\n')

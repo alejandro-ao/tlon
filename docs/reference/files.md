@@ -17,9 +17,9 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), and `search.db` (the [search](api.md#the-index) index) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs (outside the home) | Let `tlon schedule` manage them |
 
-`config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file.
+`config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file. If an agent is committing at that moment, tlon waits for it (up to 10 seconds) rather than leave the change uncommitted; it never deletes git's lock.
 
-Apps can edit an agent's context files and undo changes to them through `tlon serve`. Each edit or undo is a commit of only the files it changes, marked with an `Edited-in: tlon-app` line in its message; see [Context files](api.md#context-files).
+Apps can edit an agent's context files, settings and jobs, and undo changes to context files, through `tlon serve`. Each edit or undo is a commit of only the files it changes (for settings and jobs, `agent.toml`), marked with an `Edited-in: tlon-app` line in its message. Job edits are pushed unless the app says not to; the others only when it asks. See [Context files](api.md#context-files) and [Edit a job](api.md#edit-a-job).
 
 Files you attach to a chat message from an app are saved in the agent's own folder, under `attachments/<YYYY-MM-DD>/`. That folder ignores itself in git, so they aren't committed or pushed. See [Attachments](api.md#attachments).
 
@@ -40,6 +40,7 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
   "log": "/Users/you/.tlon/logs/content-bot/7d0e4b11-….jsonl",
   "started_at": "2026-12-05T06:00:02+00:00",
   "pid": 48213,
+  "pid_start": "Sat Dec  5 06:00:01 2026",
   "ended_at": "2026-12-05T06:03:41+00:00",
   "exit_code": 0,
   "prompt": "Dream: follow the dreaming skill…",
@@ -49,6 +50,6 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats from `tlon chat` have none, since tlon doesn't see their output; chats from apps (`"via": "api"`) do. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
-`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s). A run with no end whose process is gone is shown as `lost`. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
+`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s), and `pid_start` when that process started, as `ps -o lstart=` says. A run with no end whose process is gone is shown as `lost`, and so is one whose pid now belongs to a process that started at another time (the Mac restarted, or tlon crashed, and the pid was reused). Runs recorded before tlon kept `pid_start` count any process with their pid. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
 
 Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`; the failed run they retry gets `retry_at` (when the retry is due, written as tlon starts waiting) and then `retried_by` (the retry's id). Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.
