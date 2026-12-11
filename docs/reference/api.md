@@ -99,19 +99,27 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
 `/agents/<name>/threads` lists them:
 
 ```json
-[{"session_id": "e7bedbcc…", "harness": "tau", "title": "what can we post about today?",
-  "title_is_custom": false, "kinds": ["chat"], "runs": 1, "started_at": "…", "last_at": "…",
-  "last_status": "ok"}]
+[{"session_id": "e7bedbcc…", "harness": "tau", "title": "Post ideas for today",
+  "title_is_custom": false, "title_source": "model", "kinds": ["chat"], "runs": 1,
+  "started_at": "…", "last_at": "…", "last_status": "ok"}]
 ```
 
-Every conversation in the run history is listed, however old. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else the first line of the first run's prompt, else (a chat, which has no prompt) of its first message, else the job's name.
+Every conversation in the run history is listed, however old. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else its automatic title. `title_source` says where the title came from:
+
+| `title_source` | The title is |
+| --- | --- |
+| `custom` | The one you [set](#rename-a-conversation) |
+| `model` | The one the chat's model gave it after its first message ([automatic titles](#automatic-titles)) |
+| `prompt` | The first line of the first run's prompt |
+| `message` | The first line of its first message (a chat has no prompt), or its first attachment's name |
+| `job` | The job's name, else the mode (`chat`, `run`): there's nothing else yet |
 
 `/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
 
 ```json
 {
   "session_id": "e7bedbcc…", "agent": "content-bot", "harness": "tau",
-  "title": "what can we post about today?", "title_is_custom": false,
+  "title": "Post ideas for today", "title_is_custom": false, "title_source": "model",
   "file": "/Users/you/.tau/sessions/…/e7bedbcc….jsonl",
   "runs": ["…run summaries, oldest first…"],
   "live": false,
@@ -496,10 +504,10 @@ Indexed: your messages (and the names of files you attached), the agent's notes 
 
 ```json
 {"session_id": "e7bedbcc…", "agent": "content-bot", "title": "MiniMax thread, short version",
- "title_is_custom": true}
+ "title_is_custom": true, "title_source": "custom"}
 ```
 
-The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false`). The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. 404 if no tlon run recorded that session.
+The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false` and its `title_source`). A title you set always wins over an [automatic one](#automatic-titles), also one that arrives later. The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. 404 if no tlon run recorded that session.
 
 ## Chat
 
@@ -511,7 +519,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
-| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
+| `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). The first message of a new conversation also names it ([automatic titles](#automatic-titles)); send `"auto_title": false` with it to skip that. |
 | `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing: `{}`. During a [`/compact`](#compact) it stops that: `{"stopped": "compact"}` |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
@@ -559,11 +567,26 @@ Two windows opening the same conversation at once get the same chat: the second 
 | `queue` | Messages waiting for the agent: `steering` (steers it reads before its next step) and `follow_up`. Each is the message as the agent gets it: one sent with [attachments](#attachments) still ends with tlon's `Attached files:` block of `- attachments/…` lines, which saved messages have split out into `attachments` |
 | `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
 | `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
+| `title` | The chat's model named the conversation: `title` is its new title ([automatic titles](#automatic-titles)). Show it in place of the first-line title. |
 | `closed` | The harness process ended; the chat is over |
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
 A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle (`tlon serve --idle-limit`). Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
+
+### Automatic titles
+
+When a chat's first message is sent, and its conversation had no earlier turns, tlon asks the chat's model for a short title (3 to 6 words, in the message's language) in the background. The message isn't held up, and nothing is added to the conversation. When the title comes, it becomes the conversation's automatic title (`title_source: "model"`, still `title_is_custom: false`) in thread lists, the thread, search and export names, and the chat gets a `title` event:
+
+```json
+{"seq": 9, "at": "…", "type": "title", "title": "Post ideas for today"}
+```
+
+It's skipped when the conversation has a title you set, for harnesses other than Tau, for a message with no text (only attachments), and when the message is sent with `"auto_title": false` (the default is `true`). A title you set while the call runs wins: the model's title is dropped, with no event. A conversation that can't be named (the call fails, or takes over 30 seconds) keeps its first-line title; tlon writes a line to `~/.tlon/logs/titles.log` and sends no event.
+
+How it's asked: Tau's RPC has no one-off completion, and a request through the chat's own process would land in the conversation, so tlon runs a separate `tau --print` with the chat's current model (`--provider`, `--model`), its lowest thinking level (`off` when the model has it), a short system prompt, and only the typed text of the message (not the attached files' list), cut to 2,000 characters. The answer's first line is the title, without quotes, a `Title:` label or a trailing period, at most 80 characters. It's one short extra model call per new chat, on the same account as the chat.
+
+Where it runs: in `~/.tlon/.cache/titles`, a folder of its own (git ignores it, and it's outside every agent's folder), so its Tau sessions go to a Tau project of their own and never show in an agent's history. One call runs at a time. `tau --print` always saves a session; after each call tlon deletes that project's `tlon-title-…` session files and their entries in the project's `index.jsonl` (only in that project's folder under `~/.tau/sessions/`, never elsewhere). Tau runs with your real `TAU_HOME`, so a sign-in it refreshes is saved as usual.
 
 ### Chat commands
 

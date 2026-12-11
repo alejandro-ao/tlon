@@ -134,8 +134,7 @@ def agent_threads(name: str) -> list[dict]:
         threads.append({
             "session_id": session_id,
             "harness": first.get("harness"),
-            "title": custom.get(session_id) or _auto_title(first, session_id),
-            "title_is_custom": session_id in custom,
+            **_title(custom, first, session_id),
             "kinds": sorted({r.get("job") or r.get("mode") or "-" for r in group}),
             "runs": len(group),
             "started_at": first["started_at"],
@@ -145,12 +144,20 @@ def agent_threads(name: str) -> list[dict]:
     return sorted(threads, key=lambda t: t["last_at"], reverse=True)
 
 
-def _auto_title(first: dict, session_id: str) -> str:
-    """The automatic title: the first run's prompt, else (a chat) the session's first
-    message, read only when needed."""
-    if titles.first_line(first.get("prompt")):
-        return titles.automatic(first)
-    return titles.automatic(first, _opening(first.get("harness"), session_id))
+def _title(custom: dict, first: dict, session_id: str) -> dict:
+    """A conversation's `title`, `title_is_custom` and `title_source` (`custom`, or where its
+    automatic title came from: `model`, `prompt`, `message`, `job`)."""
+    if session_id in custom:
+        return {"title": custom[session_id], "title_is_custom": True, "title_source": "custom"}
+    title, source = _auto_title(first, session_id)
+    return {"title": title, "title_is_custom": False, "title_source": source}
+
+
+def _auto_title(first: dict, session_id: str) -> tuple[str, str]:
+    """The automatic title and its source: the model's title or the first run's prompt,
+    else (a chat) the session's first message, read only when needed."""
+    opening = _opening(first.get("harness"), session_id) if titles.needs_opening(first) else ""
+    return titles.automatic(first, opening), titles.source(first, opening)
 
 
 def _opening(harness_name: str | None, session_id: str) -> str:
@@ -276,8 +283,7 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
         "session_id": session_id,
         "agent": group[0].get("agent"),
         "harness": group[0].get("harness"),
-        "title": custom.get(session_id) or _auto_title(group[0], session_id),
-        "title_is_custom": session_id in custom,
+        **_title(custom, group[0], session_id),
         "file": str(file) if file else None,
         "runs": summaries,
         "live": live,
@@ -429,7 +435,7 @@ def rename_thread(session_id: str, body: dict) -> dict:
         raise BadRequest(str(exc)) from None
     search.changed()  # its title piece is out of date
     return {"session_id": session_id, "agent": group[0].get("agent"),
-            "title": title or _auto_title(group[0], session_id), "title_is_custom": bool(title)}
+            **_title({session_id: title} if title else {}, group[0], session_id)}
 
 
 def search_route(query: dict) -> dict:
@@ -915,10 +921,14 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             files = body.get("attachments") or []
             if not isinstance(text, str) or not (text.strip() or files):
                 raise BadRequest("`text` must be a non-empty string")
+            auto_title = body.get("auto_title", True)
+            if not isinstance(auto_title, bool):
+                raise BadRequest("`auto_title` must be true or false")
             chat = _chat(chats, chat_id)
+            typed = text
             if files:
                 text = threads.attach(text, _message_files(chat.agent.path, files))
-            return {"sent": chat.say(text)}
+            return {"sent": chat.say(text, auto_title=auto_title, title_from=typed)}
         case ["chats", chat_id, "abort"]:
             return _chat(chats, chat_id).abort()
         case ["chats", chat_id, "model"]:
@@ -935,7 +945,7 @@ def _export_name(chat: Chat) -> str:
     title = titles.custom().get(session_id)
     if not title:
         first = next((r for r in runs.history() if r.get("session_id") == session_id), {})
-        title = titles.first_line(first.get("prompt")) \
+        title = titles.model_title(first) or titles.first_line(first.get("prompt")) \
             or _opening(first.get("harness") or chat.harness.name, session_id)
     return exports.file_name(title, session_id)
 

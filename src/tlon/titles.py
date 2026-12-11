@@ -1,14 +1,19 @@
-"""Conversation titles: automatic (the first line of the first message), or one you set.
+"""Conversation titles: automatic, or one you set.
 
 Titles you set are kept in `titles.json` in the tlon home, by session id. Like the run history
 they're machine-local: the sessions they name live on this Mac.
+
+An automatic title is, in order: the one the chat's model gave it (`autotitle`; kept on the
+session's first run in the run history as `model_title`), the first line of the first run's
+prompt, the first line of its first message (a chat has no prompt), else the job or mode. A
+title you set always wins over it.
 """
 
 import json
 import os
 import threading
 
-from tlon import paths, threads
+from tlon import paths, runs, threads
 
 MAX = 200  # characters of a title you set
 AUTO = 80  # characters of an automatic title
@@ -77,7 +82,40 @@ def opening(messages: list[dict]) -> str:
 
 
 def automatic(first_run: dict, opening_text: str = "") -> str:
-    """A conversation's automatic title: its first run's prompt, else its first message (a
-    chat has no prompt), else the job or mode."""
-    return first_line(first_run.get("prompt")) or opening_text or first_run.get("job") \
-        or first_run.get("mode") or "-"
+    """A conversation's automatic title: the one its model gave it, else its first run's
+    prompt, else its first message (a chat has no prompt), else the job or mode."""
+    return model_title(first_run) or first_line(first_run.get("prompt")) or opening_text \
+        or first_run.get("job") or first_run.get("mode") or "-"
+
+
+def source(first_run: dict, opening_text: str = "") -> str:
+    """Where `automatic` took the title from: `model`, `prompt`, `message` or `job` (a job's
+    or mode's name)."""
+    if model_title(first_run):
+        return "model"
+    if first_line(first_run.get("prompt")):
+        return "prompt"
+    return "message" if opening_text else "job"
+
+
+def needs_opening(first_run: dict) -> bool:
+    """Whether the automatic title may come from the first message (so it must be read)."""
+    return not (model_title(first_run) or first_line(first_run.get("prompt")))
+
+
+def model_title(first_run: dict) -> str:
+    title = first_run.get("model_title")
+    return title if isinstance(title, str) else ""
+
+
+def set_model_title(session_id: str, title: str) -> bool:
+    """Keep the title a model gave a conversation, unless it has one you set (checked under
+    the lock `rename` holds, so a rename made meanwhile wins). False if not kept."""
+    with _LOCK:
+        if session_id in custom():
+            return False
+        first = next((r for r in runs.history() if r.get("session_id") == session_id), None)
+        if first is None:
+            return False
+        runs.note(first["run_id"], model_title=title)
+    return True

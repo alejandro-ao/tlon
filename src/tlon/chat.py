@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tlon import AgentError, context, exports, fingerprints, harnesses, registry, runs
+from tlon import AgentError, autotitle, context, exports, fingerprints, harnesses, registry, runs
 
 START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
@@ -188,6 +188,7 @@ class Chat:
         self._ended = False  # `closed` event sent
         self._context: dict[str, fingerprints.Seen] | None = None
         self.started_at: str | None = None  # when the current process started
+        self._untitled = False  # its next message names the conversation (set once started)
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self._spawn(cmd, log_mode="w")
@@ -196,6 +197,8 @@ class Chat:
             self.session_id = state.get("sessionId") or session_id
             self._state(state)
             self._context = fingerprints.snapshot(self.agent)  # never fails
+            # A new conversation gets a title from its first message (`autotitle`).
+            self._untitled = not session_id or not self._has_turns(session_id)
             record = {"resumed_from_session": session_id} if session_id else {}
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
@@ -388,15 +391,34 @@ class Chat:
             raise AgentError(_home_short(str(reply.get("error") or f"`{kind}` failed")))
         return reply.get("data") or {}
 
-    def say(self, text: str) -> str:
+    def say(self, text: str, auto_title: bool = True, title_from: str | None = None) -> str:
         """Send a message: a new prompt, or, while the agent is working, a steer that it
-        reads before its next step. Returns which one it was."""
+        reads before its next step. Returns which one it was.
+
+        The first message of a conversation with no earlier turns also names it, in the
+        background (`autotitle`), from `title_from` (the text you typed, without the
+        attachments' list), unless `auto_title` is false."""
         if not text.strip():
             raise AgentError("empty message")
         self.activity = time.monotonic()
         kind = "steer" if self.busy else "prompt"
         self.request(kind, message=text)
+        with self._cond:
+            first, self._untitled = self._untitled, False
+        if first and auto_title:
+            autotitle.start(self, text if title_from is None else title_from)
         return kind
+
+    def _has_turns(self, session_id: str) -> bool:
+        """Whether a saved session already has a message of yours (True if unsure)."""
+        file = self.harness.session_file(session_id)
+        if file is None:
+            return False
+        try:
+            messages = self.harness.messages(file.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return True
+        return any(m.get("role") == "user" for m in messages)
 
     def models(self) -> dict:
         """The models the harness offers this chat, and the one it uses now."""
@@ -646,6 +668,10 @@ class Chat:
         for line in proc.stderr:
             if self._current(gen):
                 self._stderr = (self._stderr + line)[-4000:]
+
+    def emit(self, event: dict) -> None:
+        """Add an event of tlon's own (such as `title`) to the chat's stream."""
+        self._emit(event)
 
     def _emit(self, event: dict) -> None:
         with self._cond:

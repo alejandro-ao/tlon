@@ -25,8 +25,10 @@ def open_chat(tmp_path, monkeypatch, api, **body):
 
 
 def say(api, cid, text, after=0):
-    """Send a message and read events until the agent is done; returns them."""
-    assert api("POST", f"/api/v1/chats/{cid}/messages", {"text": text})[0] == 200
+    """Send a message and read events until the agent is done; returns them. (No automatic
+    title: its event would come at any point of the stream.)"""
+    assert api("POST", f"/api/v1/chats/{cid}/messages",
+               {"text": text, "auto_title": False})[0] == 200
     return api.events(cid, lambda e: e["type"] == "busy" and not e["busy"], after=after)
 
 

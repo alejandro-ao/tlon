@@ -593,7 +593,11 @@ def _sync_one(conn, session_id: str, group: list[dict], detail: dict, row, custo
     piece in step with its title."""
     agent = detail["agent"]
     root = known_agents.get(agent or "")
-    fingerprint = json.dumps([detail["run_starts"], detail["live"], str(root or "")])
+    # A title the model gave it later counts as a change (only when there is one, so other
+    # conversations keep the fingerprint they were indexed with).
+    named = titles.model_title(group[0])
+    fingerprint = json.dumps([detail["run_starts"], detail["live"], str(root or ""),
+                              *([named] if named else [])])
     stamp = time.time()
     if row is None:
         conn.execute("INSERT INTO sessions (session_id, agent, harness, auto_title, title) "

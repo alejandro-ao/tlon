@@ -437,7 +437,8 @@ def test_messages_carry_attachment_paths(tmp_path, monkeypatch, api):
     cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
     said = []
     say = server.Chat.say
-    monkeypatch.setattr(server.Chat, "say", lambda chat, text: said.append(text) or say(chat, text))
+    monkeypatch.setattr(server.Chat, "say",
+                        lambda chat, text, **kw: said.append(text) or say(chat, text, **kw))
 
     assert api("POST", f"/api/v1/chats/{cid}/messages",
                {"text": "What's this?", "attachments": [path]}) == (200, {"sent": "prompt"})

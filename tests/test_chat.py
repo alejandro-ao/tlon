@@ -19,6 +19,52 @@ TOKEN = "secret-token"
 FAKE_RPC = r'''
 import json, sys
 args = sys.argv[1:]
+if "--print" in args:  # a title call (`autotitle`): answer like `tau --print --mode json`
+    import hashlib, os, re, time
+    def opt(name):
+        return args[args.index(name) + 1] if name in args else None
+    prompt = sys.stdin.read()
+    log = sys.argv[0] + ".print"
+    open(log, "a").write(json.dumps({"args": args, "stdin": prompt}) + "\n")
+    busy_flag = sys.argv[0] + ".printing"
+    try:
+        os.close(os.open(busy_flag, os.O_CREAT | os.O_EXCL))
+    except FileExistsError:
+        open(sys.argv[0] + ".overlap", "a").write("1\n")
+    # Like Tau: the session goes under $TAU_HOME/sessions/<slug>-<hash of the cwd>.
+    cwd = os.path.realpath(opt("--cwd"))
+    home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
+    parts = cwd.strip("/").split("/")
+    user = os.path.realpath(os.path.expanduser("~"))
+    if cwd.startswith(user + "/"):
+        parts = ["home", *cwd[len(user) + 1:].split("/")]
+    slugs = [x for x in (re.sub(r"[^a-zA-Z0-9._-]+", "-", p).strip(".-_").lower()
+                         for p in parts) if x]
+    slug = "-".join(slugs)
+    while len(slug) > 72 and len(slugs) > 1:
+        slugs = slugs[1:]
+        slug = "-".join(slugs)
+    project = os.path.join(home, "sessions",
+                           f"{slug}-{hashlib.sha256(cwd.encode()).hexdigest()[:6]}")
+    os.makedirs(project, exist_ok=True)
+    sid = opt("--session-id")
+    path = os.path.join(project, sid + ".jsonl")
+    open(os.path.join(project, f".{sid}.jsonl.lock"), "w").close()
+    open(os.path.join(project, "index.jsonl"), "a").write(json.dumps(
+        {"id": sid, "path": path, "cwd": cwd, "model": opt("--model"),
+         "created_at": 0, "updated_at": 0}) + "\n")
+    open(path, "w").write(json.dumps({"type": "message", "role": "user"}) + "\n")
+    try:
+        time.sleep(float(os.environ.get("FAKE_TAU_TITLE_DELAY") or 0))
+        if os.environ.get("FAKE_TAU_TITLE_FAIL"):
+            print("Error: provider said no", file=sys.stderr)
+            sys.exit(1)
+        title = os.environ.get("FAKE_TAU_TITLE", "Fake chat title")
+        print(json.dumps({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": title}]}}), flush=True)
+    finally:
+        os.unlink(busy_flag)
+    sys.exit(0)
 session = args[args.index("--session") + 1] if "--session" in args else "fake-sess"
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
 import os, time
