@@ -23,7 +23,7 @@ Coding agents like Tau, pi and Claude Code are good at following instructions, b
 - **One home for all of them.** `~/.tlon` is a single git repository with every agent, a shared `USER.md` about you, and shared skills.
 - **One command per action.** `chat`, `run`, `resume` and `schedule` work the same way for every agent.
 - **Nothing is lost.** Every run is recorded, so you can reopen any conversation later, including ones started by a scheduled job.
-- **Not tied to one tool.** It works with Tau today; pi and Claude Code come next.
+- **Not tied to one tool.** It works with Tau, pi and Claude Code.
 
 It's deliberately small: no framework, no database, no extra dependencies. It only launches harnesses with the right files and keeps track of what ran.
 
@@ -52,9 +52,11 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | **tlon home** | `~/.tlon`: one git repo with `agents/`, a shared `USER.md`, shared skills and `config.toml`. |
 | **Agent** | A folder with identity files (`AGENTS.md`, `MISSION.md`, `MEMORY.md`, `USER.md`, skills) and an `agent.toml`. |
 | **`agent.toml`** | Tells the CLI which harness and model to use, which files to load, and which jobs to schedule. |
-| **Harness** | The coding agent that does the work: Tau today. |
+| **Harness** | The coding agent that does the work: Tau, pi or Claude Code. |
 | **Run** | One conversation with an agent. Every run gets an id, and `tlon resume <id>` reopens it. |
 | **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd starts it, even if no terminal is open. |
+
+How the code is organised (modules, run and chat lifecycles, locks, git and safety rules) is in [Architecture](docs/architecture.md).
 
 ## Commands
 
@@ -74,6 +76,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | `tlon retry <run \| last>` | Run a finished run's task again, from the start. |
 | `tlon jobs` | List scheduled jobs and how they last went. |
 | `tlon pause <name> [job]` | Skip a job's scheduled runs until `tlon unpause`. |
+| `tlon unpause <name> [job]` | Run paused jobs on schedule again. |
 | `tlon schedule` | Install or update scheduled jobs from the manifests. |
 
 Every command has `--help`. Anything after `--` goes straight to the harness, for example `tlon chat content-bot -- -t high`. See the [command reference](docs/reference/cli.md) for every option.
@@ -89,7 +92,8 @@ Every command has `--help`. Anything after `--` goes straight to the harness, fo
 | 5. `tlon status` | ✅ Done |
 | 6. Local API (`tlon serve`) with conversation threads | ✅ Done |
 | 7. Chat from apps over RPC (Tau) | ✅ Done |
-| 8. [tlon-app](https://github.com/alejandro-ao/tlon-app): Electron app on the API | Dashboard, conversations and chat; actions next |
+| 8. Search (`tlon search`) and renaming conversations | ✅ Done |
+| 9. [tlon-app](https://github.com/alejandro-ao/tlon-app): Electron app on the API | Dashboard, conversations and chat; actions next |
 
 Later: [ephemeral agents](https://github.com/alejandro-ao/tlon/issues/1), [evals](https://github.com/alejandro-ao/tlon/issues/2), and a [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3) where agents talk in threads. See the [roadmap](docs/roadmap.md).
 

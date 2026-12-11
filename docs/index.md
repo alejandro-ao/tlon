@@ -25,7 +25,7 @@ The CLI does the rest: it launches the harness with the right files, records eve
 
 ```mermaid
 flowchart LR
-    you([You]) -- "tlon chat / run / resume" --> cli[agents CLI]
+    you([You]) -- "tlon chat / run / resume" --> cli[tlon CLI]
     clock([launchd clock]) -- "at the scheduled time" --> cli
     cli -- "reads" --> toml[agent.toml]
     cli -- "launches with the agent's files" --> harness[Harness: Tau, pi or Claude Code]
@@ -52,6 +52,10 @@ flowchart LR
 - **Looking something up?**
 
     See the [command reference](reference/cli.md), the [`agent.toml` reference](reference/agent-toml.md) and [where files live](reference/files.md).
+
+- **Changing tlon itself?**
+
+    [Architecture](architecture.md) maps the modules, lifecycles, locks and safety rules.
 
 </div>
 
