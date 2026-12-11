@@ -358,6 +358,46 @@ def test_a_run_whose_process_died_is_lost_not_running(tmp_path, monkeypatch, cal
     assert call("GET", "/runs/live-1")[1]["status"] == "running"
 
 
+def test_a_reused_pid_is_not_the_run(tmp_path, monkeypatch, call):
+    """After a crash or a restart another process may have the run's pid: its start time
+    tells them apart, so the conversation and the job aren't blocked for 12 hours."""
+    fake_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    runs.start("live-1", agent="demo", harness="tau", session_id="live-1", mode="resume",
+               prompt="x")  # this process: alive, with its own start time
+    assert runs.history()[-1]["pid_start"] == runs.process_start(os.getpid())
+    assert call("GET", "/runs/live-1")[1]["status"] == "running"
+    # The same pid, but a process that started at another time: the run's process is gone.
+    runs.start("old-1", agent="demo", harness="tau", session_id="old-1", mode="resume",
+               job="dream", prompt="x", pid=os.getpid(), pid_start="Mon Jan  1 00:00:00 2001")
+    assert call("GET", "/runs/old-1")[1]["status"] == "lost"
+    with pytest.raises(server.HTTPError):  # but live-1 still blocks its own session
+        server.open_chat(server.Chats(), "demo", {"session_id": "live-1"})
+    code, data = call("POST", "/runs/old-1/resume", {"message": "carry on"})
+    assert code == 202
+    finished(data["run_id"])
+    code, data = call("POST", "/agents/demo/jobs/dream/run", {})
+    assert code == 202
+    finished(data["run_id"])
+    # Recorded before tlon kept start times: any process with the pid counts, as before.
+    runs.start("older-1", agent="demo", harness="tau", session_id="older-1", mode="run",
+               prompt="x", pid=os.getpid())
+    assert call("GET", "/runs/older-1")[1]["status"] == "running"
+
+
+def test_a_pid_that_isnt_ours_is_checked_by_its_start_time():
+    """`kill(pid, 0)` says EPERM for another user's process (pid 1, launchd): it exists, so
+    only its start time can say it isn't the run's."""
+    with pytest.raises(PermissionError):
+        os.kill(1, 0)
+    started = runs.process_start(1)
+    assert started
+    assert runs.alive(1) is True
+    assert runs.alive(1, started) is True
+    assert runs.alive(1, "Mon Jan  1 00:00:00 2001") is False
+    assert runs.alive(dead_pid(), started) is False
+
+
 def test_a_run_that_doesnt_record_in_time_is_stopped(tmp_path, monkeypatch):
     agent(tmp_path)
     pid_file = tmp_path / "pid"

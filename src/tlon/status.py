@@ -90,8 +90,8 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
     code = run.get("exit_code")
     started = _parse(run["started_at"])
     if code is None:
-        status = "running" if now - started < RUNNING_LIMIT and runs.alive(run.get("pid")) \
-            else "lost"
+        status = "running" if now - started < RUNNING_LIMIT \
+            and runs.alive(run.get("pid"), run.get("pid_start")) else "lost"
     else:
         status = {0: "ok", 130: "stopped"}.get(code, "failed")
     ended = _parse(run["ended_at"]) if run.get("ended_at") else None
@@ -104,7 +104,7 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         # Failed, and the automatic retry that follows hasn't started yet (its process, which
         # waits to start it, is still there).
         "retrying": status == "failed" and bool(run.get("retry_at")) \
-            and not run.get("retried_by") and runs.alive(run.get("pid")),
+            and not run.get("retried_by") and runs.alive(run.get("pid"), run.get("pid_start")),
         "harness": run.get("harness"),
         "started_at": run["started_at"],
         "ended_at": run.get("ended_at"),

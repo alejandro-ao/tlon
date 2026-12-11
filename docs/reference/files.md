@@ -40,6 +40,7 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
   "log": "/Users/you/.tlon/logs/content-bot/7d0e4b11-….jsonl",
   "started_at": "2026-12-05T06:00:02+00:00",
   "pid": 48213,
+  "pid_start": "Sat Dec  5 06:00:01 2026",
   "ended_at": "2026-12-05T06:03:41+00:00",
   "exit_code": 0,
   "prompt": "Dream: follow the dreaming skill…",
@@ -49,6 +50,6 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats from `tlon chat` have none, since tlon doesn't see their output; chats from apps (`"via": "api"`) do. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
-`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s). A run with no end whose process is gone is shown as `lost`. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
+`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s), and `pid_start` when that process started, as `ps -o lstart=` says. A run with no end whose process is gone is shown as `lost`, and so is one whose pid now belongs to a process that started at another time (the Mac restarted, or tlon crashed, and the pid was reused). Runs recorded before tlon kept `pid_start` count any process with their pid. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
 
 Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`; the failed run they retry gets `retry_at` (when the retry is due, written as tlon starts waiting) and then `retried_by` (the retry's id). Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.
