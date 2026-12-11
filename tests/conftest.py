@@ -6,7 +6,17 @@ from tlon import chat, home, launchd
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """A fresh tlon home and LaunchAgents folder per test; launchctl
-    calls are recorded instead of run. Yields that list of calls."""
+    calls are recorded instead of run. Yields that list of calls.
+
+    HOME is a temporary folder too, and the harnesses' own folders (TAU_HOME,
+    CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR) are unset, so they fall under it: no test reads
+    or writes the real ~/.tau, ~/.claude, ~/.pi or ~/Downloads. A test may set its own."""
+    user = tmp_path / "user"
+    user.mkdir()
+    monkeypatch.setenv("HOME", str(user))
+    for var in ("TAU_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "TLON_SERVE_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TLON_IMAGE_HOME", str(user))  # `/image` serves from it, not the real one
     monkeypatch.setenv("TLON_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TLON_LAUNCH_AGENTS_DIR", str(tmp_path / "LaunchAgents"))
     for var, value in {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",

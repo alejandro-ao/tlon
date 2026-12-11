@@ -153,7 +153,6 @@ def test_resolve_stays_in_the_folder(tmp_path):
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     chats = Chats()
     srv = server.make_server(0, TOKEN, chats, max_upload=1000)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

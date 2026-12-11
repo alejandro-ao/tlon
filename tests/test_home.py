@@ -1,5 +1,7 @@
+import os
 import plistlib
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,16 @@ def git_log(cwd: Path, *args: str) -> list[str]:
     result = subprocess.run(["git", "log", "--format=%s", *args], cwd=cwd,
                             capture_output=True, text=True)
     return result.stdout.splitlines()
+
+
+def test_tests_never_see_the_real_home_folders(tmp_path):
+    """conftest's `isolated`: HOME is temporary, and the harnesses' folders fall under it."""
+    assert Path.home() == tmp_path / "user" and Path.home().is_dir()
+    for var in ("TAU_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"):
+        assert var not in os.environ
+    assert os.environ["TLON_IMAGE_HOME"] == str(tmp_path / "user")
+    git = subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], capture_output=True)
+    assert git.returncode == 0  # git works under it
 
 
 def test_home_is_created_as_a_git_repo():
@@ -146,6 +158,25 @@ def test_home_commits_push_when_it_tracks_a_remote(tmp_path, capsys):
     assert cli.main(["new", "offline", "--no-dream"]) == 0
     assert "couldn't push" in capsys.readouterr().err
     assert git_log(root)[0] == "offline: create agent"
+
+
+def test_home_commits_wait_for_another_commit(capsys, monkeypatch):
+    """An agent committing holds index.lock: `tlon new` waits for it rather than end up
+    "not committed", and never deletes it."""
+    root = paths.home()
+    lock = root / ".git" / "index.lock"
+    lock.write_text("")
+    threading.Timer(0.5, lock.unlink).start()
+    assert cli.main(["new", "patient", "--no-dream"]) == 0
+    assert "committed to" in capsys.readouterr().out
+    assert git_log(root)[0] == "patient: create agent"
+
+    lock.write_text("")  # held for good: give up after the wait, lock left alone
+    monkeypatch.setattr(home, "LOCK_WAIT", 0.3)
+    (root / "NOTE.md").write_text("x")
+    assert home.commit("note", "NOTE.md") is False
+    assert lock.exists() and git_log(root)[0] == "patient: create agent"
+    lock.unlink()
 
 
 def test_remove_unknown_agent_fails():

@@ -17,7 +17,6 @@ TOKEN = "secret-token"
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     """A server on a free port with a known token; returns a GET helper."""
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))  # where harnesses keep sessions
     srv = server.make_server(0, TOKEN)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]

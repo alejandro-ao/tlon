@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 514" width="800" height="514" role="img" aria-labelledby="title desc">
+  <title id="title">tlon's two ways to commit</title>
+  <desc id="desc">The simple path, used by tlon new, tlon add and remove and the home's setup, runs git add and git commit on the given paths, waiting up to 10 seconds for another process's index.lock, then pushes. The temp-index path, used by the app's saves, reverts, chat undos, settings and job edits, checks the repository is ready and the files are clean, builds the commit in a temporary index, waits for index.lock, moves HEAD only if it hasn't moved, and only then writes the files.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 15px; font-weight: 600; }
+    .b { font-size: 13px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .err { font-size: 11.5px; fill: #be123c; }
+    .ar { stroke: #64748b; stroke-width: 1.6; fill: none; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="512" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- simple path -->
+  <rect x="30" y="28" width="300" height="464" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="46" y="54" class="h">The simple path</text>
+  <text x="46" y="74" class="s">tlon new, add, remove,</text>
+  <text x="46" y="90" class="s">the home's setup</text>
+
+  <rect x="46" y="106" width="268" height="52" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="60" y="128" class="m">git add -A -- &lt;paths&gt;</text>
+  <text x="60" y="146" class="m">git commit -- &lt;paths&gt;</text>
+  <path class="ar" d="M180,158 V184" marker-end="url(#a)"/>
+  <rect x="46" y="188" width="268" height="62" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="60" y="210" class="b">home.push</text>
+  <text x="60" y="228" class="s">if there's an upstream; on reject,</text>
+  <text x="60" y="244" class="s">pull --rebase once and retry</text>
+  <text x="46" y="282" class="s">Uses the repository's own index.</text>
+  <text x="46" y="300" class="s">Retries up to 10 s while another</text>
+  <text x="46" y="316" class="s">process holds index.lock.</text>
+  <text x="46" y="342" class="s">A push failure only warns.</text>
+  <text x="46" y="368" class="s">No Edited-in trailer.</text>
+  <text x="46" y="394" class="s">If git still fails, nothing</text>
+  <text x="46" y="410" class="s">is committed.</text>
+
+  <!-- temp index path -->
+  <rect x="350" y="28" width="420" height="464" rx="14" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="366" y="54" class="h">The temp-index path</text>
+  <text x="366" y="74" class="s">the app's saves, reverts, chat undos, settings,</text>
+  <text x="366" y="90" class="s">job edits; all under context.WRITING</text>
+
+  <rect x="366" y="106" width="388" height="40" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="380" y="131" class="b">1. Ready?</text>
+  <text x="456" y="131" class="s">on a branch, no rebase or merge</text>
+  <text x="680" y="131" class="err">repo_busy</text>
+
+  <rect x="366" y="156" width="388" height="40" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="380" y="181" class="b">2. Clean?</text>
+  <text x="456" y="181" class="s">no uncommitted changes</text>
+  <text x="666" y="181" class="err">uncommitted</text>
+
+  <rect x="366" y="206" width="388" height="72" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="380" y="228" class="b">3. Build the commit</text>
+  <text x="526" y="228" class="s">in a temporary index</text>
+  <text x="380" y="250" class="m">read-tree, hash-object, update-index,</text>
+  <text x="380" y="266" class="m">write-tree, commit-tree</text>
+
+  <rect x="366" y="288" width="388" height="58" rx="10" fill="#ffffff" stroke="#16a34a"/>
+  <text x="380" y="310" class="b">4. Land it</text>
+  <text x="456" y="310" class="s">wait for index.lock, check files</text>
+  <text x="380" y="332" class="m">update-ref HEAD &lt;new&gt; &lt;old&gt;</text>
+  <text x="666" y="332" class="err">repo_moved</text>
+
+  <rect x="366" y="356" width="388" height="40" rx="10" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="380" y="381" class="b">5. Only then write the files</text>
+  <text x="586" y="381" class="s">and reset their index</text>
+
+  <text x="366" y="420" class="s">HEAD moves only if nobody committed meanwhile</text>
+  <text x="366" y="438" class="s">(compare-and-swap). Up to 10 s for locks, then 503.</text>
+  <text x="366" y="456" class="s">Edited-in: tlon-app trailer. Push only on "push":</text>
+  <text x="366" y="474" class="s">true (job edits: unless false), never pulling.</text>
+</svg>

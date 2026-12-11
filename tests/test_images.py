@@ -72,7 +72,7 @@ def test_svg_sniffing_is_linear():
 def home(tmp_path, monkeypatch):
     """A temporary home folder (never the real one) with an agent registered."""
     user = tmp_path / "user"
-    user.mkdir()
+    user.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("TLON_IMAGE_HOME", str(user))  # the test hook `tlon serve` reads
     registry.add(make_agent(tmp_path / "a"))

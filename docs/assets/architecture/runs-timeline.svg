@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400" role="img" aria-labelledby="title desc">
+  <title id="title">Runs and threads</title>
+  <desc id="desc">A thread is one harness session. Thread A holds five runs: a scheduled dream that fails, its automatic retry 30 seconds later, a chat from the app that ends after 30 idle minutes, the same chat reopened, and a tlon resume. tlon retry of the failed dream starts a new run in a new session, thread B.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 15px; font-weight: 600; }
+    .b { font-size: 13px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .lbl { font-size: 12px; fill: #334155; }
+    .ar { stroke: #64748b; stroke-width: 1.6; fill: none; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="398" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <text x="30" y="36" class="s"><tspan style="font-weight:600;fill:#1e293b">Run:</tspan> one launch of a harness.   <tspan style="font-weight:600;fill:#1e293b">Thread:</tspan> every run that shares one harness session, shown as one conversation.</text>
+
+  <!-- thread A -->
+  <rect x="30" y="54" width="740" height="140" rx="14" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="46" y="78" class="h">Thread A</text>
+  <text x="122" y="78" class="s">session A, one conversation</text>
+
+  <rect x="46" y="94" width="110" height="56" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.5"/>
+  <text x="101" y="117" class="b" text-anchor="middle">run 1</text>
+  <text x="101" y="136" class="s" text-anchor="middle">dream job, fails</text>
+
+  <path class="ar" d="M156,122 H190" marker-end="url(#a)"/>
+  <text x="173" y="112" class="lbl" text-anchor="middle">30 s</text>
+
+  <rect x="194" y="94" width="110" height="56" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="249" y="117" class="b" text-anchor="middle">run 2</text>
+  <text x="249" y="136" class="s" text-anchor="middle">automatic retry</text>
+
+  <path d="M304,122 H330" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="3 4"/>
+
+  <rect x="330" y="94" width="120" height="56" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="390" y="117" class="b" text-anchor="middle">run 3</text>
+  <text x="390" y="136" class="s" text-anchor="middle">chat from the app</text>
+
+  <path d="M450,122 H506" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="3 4"/>
+  <line x1="462" y1="102" x2="462" y2="142" stroke="#d97706" stroke-width="2"/>
+  <text x="470" y="164" class="lbl">idle end (30 min):</text>
+  <text x="470" y="179" class="lbl">process stops</text>
+
+  <rect x="506" y="94" width="120" height="56" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="566" y="117" class="b" text-anchor="middle">run 4</text>
+  <text x="566" y="136" class="s" text-anchor="middle">chat reopened</text>
+
+  <path d="M626,122 H644" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="3 4"/>
+
+  <rect x="644" y="94" width="112" height="56" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="700" y="117" class="b" text-anchor="middle">run 5</text>
+  <text x="700" y="136" class="s" text-anchor="middle">tlon resume</text>
+
+  <!-- thread B -->
+  <rect x="30" y="244" width="740" height="96" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="46" y="268" class="h">Thread B</text>
+  <text x="122" y="268" class="s">a new session</text>
+  <rect x="300" y="276" width="150" height="48" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="375" y="296" class="b" text-anchor="middle">run 6</text>
+  <text x="375" y="314" class="s" text-anchor="middle">the dream job, again</text>
+  <text x="470" y="290" class="s">tlon retry of a job runs it as agent.toml</text>
+  <text x="470" y="307" class="s">defines it now, in a fresh session.</text>
+
+  <path class="ar" d="M101,150 C101,230 375,200 375,272" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="46" y="230" class="lbl">tlon retry run 1</text>
+
+  <!-- time axis -->
+  <path class="ar" d="M30,366 H766" marker-end="url(#a)"/>
+  <text x="30" y="386" class="s">time</text>
+</svg>

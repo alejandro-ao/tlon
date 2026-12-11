@@ -1,12 +1,13 @@
 import json
 import plistlib
 import subprocess
+import threading
 import tomllib
 
 import pytest
 
 from tests.test_cli import fake_tau, make_agent
-from tlon import AgentError, cli, jobs, launchd, manifest, paths, registry, runs, status
+from tlon import AgentError, cli, context, jobs, launchd, manifest, paths, registry, runs, status
 
 TOML = '''name = "demo"
 description = "Demo agent"   # shown in listings
@@ -244,14 +245,18 @@ def test_edit_commits_and_reinstalls(tmp_path, isolated, capsys):
 
     result = jobs.edit(demo, "dream", {"prompt": "Dream again.", "retries": 1})
     # Only the prompt changed (retries was already 1): no launchd change needed.
-    assert result == {"changed": True, "committed": True, "reinstalled": False}
+    assert result == {"changed": True, "committed": True, "reinstalled": False,
+                      "pushed": False, "push_error": None}
     assert isolated == []
     assert git(demo.path, "log", "-1", "--format=%s").stdout.strip() == \
         "demo: edit dream job (prompt)"
+    # Committed like the app's other edits: labelled as yours, not the agent's.
+    assert git(demo.path, "log", "-1", "--format=%b").stdout.strip() == "Edited-in: tlon-app"
     assert git(demo.path, "status", "--porcelain").stdout == ""
 
     result = jobs.edit(registry.get("demo"), "dream", {"schedule": "mon,thu  09:15"})
-    assert result == {"changed": True, "committed": True, "reinstalled": True}
+    assert result == {"changed": True, "committed": True, "reinstalled": True,
+                      "pushed": False, "push_error": None}
     job = plistlib.loads(plist.read_bytes())
     assert job["StartCalendarInterval"] == [{"Weekday": 1, "Hour": 9, "Minute": 15},
                                             {"Weekday": 4, "Hour": 9, "Minute": 15}]
@@ -261,8 +266,9 @@ def test_edit_commits_and_reinstalls(tmp_path, isolated, capsys):
 
     # Uncommitted changes of yours in agent.toml: the edit isn't committed for you.
     (demo.path / "agent.toml").write_text((demo.path / "agent.toml").read_text() + "\n")
-    result = jobs.edit(registry.get("demo"), "weekly", {"schedule": "tue 10:00"})
-    assert result == {"changed": True, "committed": False, "reinstalled": True}
+    result = jobs.edit(registry.get("demo"), "weekly", {"schedule": "tue 10:00"}, push=True)
+    assert result == {"changed": True, "committed": False, "reinstalled": True,
+                      "pushed": False, "push_error": None}
     assert jobs.edit(registry.get("demo"), "weekly", {"schedule": "tue 10:00"})[
         "changed"] is False
 
@@ -270,5 +276,68 @@ def test_edit_commits_and_reinstalls(tmp_path, isolated, capsys):
 def test_edit_outside_git_and_not_installed(tmp_path):
     demo = agent(tmp_path)
     result = jobs.edit(demo, "weekly", {"retries": 3})
-    assert result == {"changed": True, "committed": False, "reinstalled": False}
+    assert result == {"changed": True, "committed": False, "reinstalled": False,
+                      "pushed": False, "push_error": None}
     assert registry.get("demo").jobs["weekly"]["retries"] == 3
+
+
+def committed_agent(tmp_path):
+    """The demo agent in a repository of its own, all committed."""
+    demo = agent(tmp_path)
+    git(demo.path, "init", "-q")
+    git(demo.path, "add", "-A")
+    git(demo.path, "commit", "-q", "-m", "init")
+    return demo
+
+
+def test_edit_leaves_other_staged_work_alone(tmp_path):
+    demo = committed_agent(tmp_path)
+    (demo.path / "MEMORY.md").write_text("staged by the agent\n")
+    git(demo.path, "add", "MEMORY.md")
+    jobs.edit(demo, "dream", {"retries": 2})
+    shown = git(demo.path, "show", "--name-only", "--format=", "HEAD").stdout.split()
+    assert shown == ["agent.toml"]  # a temporary index: the agent's staged file isn't in it
+    assert git(demo.path, "diff", "--cached", "--name-only").stdout.split() == ["MEMORY.md"]
+
+
+def test_edit_pushes_only_when_asked(tmp_path):
+    demo = committed_agent(tmp_path)
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(demo.path, "remote", "add", "origin", str(remote))
+    git(demo.path, "push", "-q", "-u", "origin", "HEAD")
+
+    result = jobs.edit(demo, "dream", {"retries": 2})
+    assert result["committed"] and not result["pushed"] and result["push_error"] is None
+    head = git(demo.path, "rev-parse", "HEAD").stdout
+    assert git(remote, "rev-parse", "HEAD").stdout != head
+
+    result = jobs.edit(registry.get("demo"), "dream", {"retries": 3}, push=True)
+    assert result["committed"] and result["pushed"] and result["push_error"] is None
+    assert git(remote, "rev-parse", "HEAD").stdout == git(demo.path, "rev-parse", "HEAD").stdout
+
+
+def test_edit_refuses_while_a_rebase_is_in_progress(tmp_path):
+    demo = committed_agent(tmp_path)
+    before = (demo.path / "agent.toml").read_text()
+    (demo.path / ".git" / "rebase-merge").mkdir()
+    with pytest.raises(context.Conflict) as caught:
+        jobs.edit(demo, "dream", {"retries": 2})
+    assert caught.value.extra["reason"] == "repo_busy"
+    assert (demo.path / "agent.toml").read_text() == before  # nothing written
+
+
+def test_edit_waits_for_another_commit(tmp_path, monkeypatch):
+    demo = committed_agent(tmp_path)
+    lock = demo.path / ".git" / "index.lock"
+    lock.write_text("")
+    threading.Timer(0.5, lock.unlink).start()  # an agent committing, done in half a second
+    result = jobs.edit(demo, "dream", {"retries": 2})
+    assert result["committed"] and not lock.exists()
+    assert git(demo.path, "status", "--porcelain").stdout == ""
+
+    lock.write_text("")  # held for good: never deleted, and the edit isn't written
+    monkeypatch.setattr(context, "LOCK_TIMEOUT", 0.3)
+    with pytest.raises(context.Busy):
+        jobs.edit(registry.get("demo"), "dream", {"retries": 3})
+    assert lock.exists() and registry.get("demo").jobs["dream"]["retries"] == 2
