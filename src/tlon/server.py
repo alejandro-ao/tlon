@@ -154,16 +154,22 @@ def _title(custom: dict, first: dict, session_id: str) -> dict:
 
 
 def _auto_title(first: dict, session_id: str) -> tuple[str, str]:
-    """The automatic title and its source: the model's title or the first run's prompt,
-    else (a chat) the session's first message, read only when needed."""
-    opening = _opening(first.get("harness"), session_id) if titles.needs_opening(first) else ""
-    return titles.automatic(first, opening), titles.source(first, opening)
+    """The automatic title and its source (see `titles.automatic`); the session's file, its
+    name in the harness's index and its first message are read only when needed."""
+    named = opening = ""
+    if titles.needs_name(first) or titles.needs_opening(first):
+        harness = harnesses.ADAPTERS.get(first.get("harness") or "")
+        file = harness.session_file(session_id) if harness else None
+        named = titles.saved_name(first, session_id, file) if file else ""
+        if titles.needs_opening(first, named):
+            opening = _opening(first.get("harness"), session_id, file)
+    return titles.automatic(first, opening, named), titles.source(first, opening, named)
 
 
-def _opening(harness_name: str | None, session_id: str) -> str:
+def _opening(harness_name: str | None, session_id: str, file: Path | None = None) -> str:
     """The first message of a saved session: the title of a chat, which has no prompt."""
     harness = harnesses.ADAPTERS.get(harness_name or "")
-    file = harness.session_file(session_id) if harness else None
+    file = file or (harness.session_file(session_id) if harness else None)
     if not file:
         return ""
     stat = file.stat()
@@ -925,10 +931,9 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             if not isinstance(auto_title, bool):
                 raise BadRequest("`auto_title` must be true or false")
             chat = _chat(chats, chat_id)
-            typed = text
             if files:
                 text = threads.attach(text, _message_files(chat.agent.path, files))
-            return {"sent": chat.say(text, auto_title=auto_title, title_from=typed)}
+            return {"sent": chat.say(text, auto_title=auto_title)}
         case ["chats", chat_id, "abort"]:
             return _chat(chats, chat_id).abort()
         case ["chats", chat_id, "model"]:
@@ -945,8 +950,9 @@ def _export_name(chat: Chat) -> str:
     title = titles.custom().get(session_id)
     if not title:
         first = next((r for r in runs.history() if r.get("session_id") == session_id), {})
-        title = titles.model_title(first) or titles.first_line(first.get("prompt")) \
-            or _opening(first.get("harness") or chat.harness.name, session_id)
+        title, source = _auto_title({"harness": chat.harness.name, **first}, session_id)
+        if source == "job":  # nothing better than "chat": the session id says more
+            title = ""
     return exports.file_name(title, session_id)
 
 

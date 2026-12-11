@@ -3,17 +3,19 @@
 Titles you set are kept in `titles.json` in the tlon home, by session id. Like the run history
 they're machine-local: the sessions they name live on this Mac.
 
-An automatic title is, in order: the one the chat's model gave it (`autotitle`; kept on the
-session's first run in the run history as `model_title`), the first line of the first run's
-prompt, the first line of its first message (a chat has no prompt), else the job or mode. A
-title you set always wins over it.
+An automatic title is, in order: the name the harness gave the session, as a chat heard it
+(`Chat.say`; kept on the session's first run in the run history as `model_title`), the first
+line of the first run's prompt, the name in the harness's session index (Tau's `title`, for a
+conversation no chat heard named, unless its first message said `auto_title: false`), the first
+line of its first message (a chat has no prompt), else the job or mode. A title you set always
+wins over it.
 """
 
 import json
 import os
 import threading
 
-from tlon import paths, runs, threads
+from tlon import harnesses, paths, runs, threads
 
 MAX = 200  # characters of a title you set
 AUTO = 80  # characters of an automatic title
@@ -81,26 +83,46 @@ def opening(messages: list[dict]) -> str:
     return ""
 
 
-def automatic(first_run: dict, opening_text: str = "") -> str:
-    """A conversation's automatic title: the one its model gave it, else its first run's
-    prompt, else its first message (a chat has no prompt), else the job or mode."""
-    return model_title(first_run) or first_line(first_run.get("prompt")) or opening_text \
-        or first_run.get("job") or first_run.get("mode") or "-"
+def automatic(first_run: dict, opening_text: str = "", named: str = "") -> str:
+    """A conversation's automatic title: the harness's name for it as a chat heard it, else
+    its first run's prompt, else the name in the harness's index (`named`, see `saved_name`),
+    else its first message (a chat has no prompt), else the job or mode."""
+    return model_title(first_run) or first_line(first_run.get("prompt")) or named \
+        or opening_text or first_run.get("job") or first_run.get("mode") or "-"
 
 
-def source(first_run: dict, opening_text: str = "") -> str:
-    """Where `automatic` took the title from: `model`, `prompt`, `message` or `job` (a job's
-    or mode's name)."""
+def source(first_run: dict, opening_text: str = "", named: str = "") -> str:
+    """Where `automatic` took the title from: `model` (the harness's name, which Tau's model
+    gives), `prompt`, `message` or `job` (a job's or mode's name)."""
     if model_title(first_run):
         return "model"
     if first_line(first_run.get("prompt")):
         return "prompt"
+    if named:
+        return "model"
     return "message" if opening_text else "job"
 
 
-def needs_opening(first_run: dict) -> bool:
+def needs_name(first_run: dict) -> bool:
+    """Whether the automatic title may come from the harness's session index."""
+    return not (model_title(first_run) or first_line(first_run.get("prompt"))
+                or first_run.get("auto_title") is False)
+
+
+def needs_opening(first_run: dict, named: str = "") -> bool:
     """Whether the automatic title may come from the first message (so it must be read)."""
-    return not (model_title(first_run) or first_line(first_run.get("prompt")))
+    return not (model_title(first_run) or first_line(first_run.get("prompt")) or named)
+
+
+def saved_name(first_run: dict, session_id: str, file=None) -> str:
+    """The name the harness keeps for the session in its index (Tau's), if the automatic
+    title may come from it; `file` is the session's file, if already found."""
+    if not needs_name(first_run):
+        return ""
+    harness = harnesses.ADAPTERS.get(first_run.get("harness") or "")
+    if harness is None:
+        return ""
+    return first_line(harness.session_name(session_id, file) or "")
 
 
 def model_title(first_run: dict) -> str:
@@ -109,13 +131,25 @@ def model_title(first_run: dict) -> str:
 
 
 def set_model_title(session_id: str, title: str) -> bool:
-    """Keep the title a model gave a conversation, unless it has one you set (checked under
-    the lock `rename` holds, so a rename made meanwhile wins). False if not kept."""
+    """Keep the harness's name for a conversation as its automatic title, unless it has one
+    you set (checked under the lock `rename` holds, so a rename made meanwhile wins). False if
+    not kept."""
     with _LOCK:
         if session_id in custom():
             return False
-        first = next((r for r in runs.history() if r.get("session_id") == session_id), None)
-        if first is None:
-            return False
-        runs.note(first["run_id"], model_title=title)
+        return _note_first(session_id, model_title=title)
+
+
+def decline(session_id: str) -> None:
+    """The conversation's first message said `auto_title: false`: never take the harness's
+    name for it."""
+    with _LOCK:
+        _note_first(session_id, auto_title=False)
+
+
+def _note_first(session_id: str, **fields) -> bool:
+    first = next((r for r in runs.history() if r.get("session_id") == session_id), None)
+    if first is None:
+        return False
+    runs.note(first["run_id"], **fields)
     return True

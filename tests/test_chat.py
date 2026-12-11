@@ -19,52 +19,6 @@ TOKEN = "secret-token"
 FAKE_RPC = r'''
 import json, sys
 args = sys.argv[1:]
-if "--print" in args:  # a title call (`autotitle`): answer like `tau --print --mode json`
-    import hashlib, os, re, time
-    def opt(name):
-        return args[args.index(name) + 1] if name in args else None
-    prompt = sys.stdin.read()
-    log = sys.argv[0] + ".print"
-    open(log, "a").write(json.dumps({"args": args, "stdin": prompt}) + "\n")
-    busy_flag = sys.argv[0] + ".printing"
-    try:
-        os.close(os.open(busy_flag, os.O_CREAT | os.O_EXCL))
-    except FileExistsError:
-        open(sys.argv[0] + ".overlap", "a").write("1\n")
-    # Like Tau: the session goes under $TAU_HOME/sessions/<slug>-<hash of the cwd>.
-    cwd = os.path.realpath(opt("--cwd"))
-    home = os.environ.get("TAU_HOME") or os.path.expanduser("~/.tau")
-    parts = cwd.strip("/").split("/")
-    user = os.path.realpath(os.path.expanduser("~"))
-    if cwd.startswith(user + "/"):
-        parts = ["home", *cwd[len(user) + 1:].split("/")]
-    slugs = [x for x in (re.sub(r"[^a-zA-Z0-9._-]+", "-", p).strip(".-_").lower()
-                         for p in parts) if x]
-    slug = "-".join(slugs)
-    while len(slug) > 72 and len(slugs) > 1:
-        slugs = slugs[1:]
-        slug = "-".join(slugs)
-    project = os.path.join(home, "sessions",
-                           f"{slug}-{hashlib.sha256(cwd.encode()).hexdigest()[:6]}")
-    os.makedirs(project, exist_ok=True)
-    sid = opt("--session-id")
-    path = os.path.join(project, sid + ".jsonl")
-    open(os.path.join(project, f".{sid}.jsonl.lock"), "w").close()
-    open(os.path.join(project, "index.jsonl"), "a").write(json.dumps(
-        {"id": sid, "path": path, "cwd": cwd, "model": opt("--model"),
-         "created_at": 0, "updated_at": 0}) + "\n")
-    open(path, "w").write(json.dumps({"type": "message", "role": "user"}) + "\n")
-    try:
-        time.sleep(float(os.environ.get("FAKE_TAU_TITLE_DELAY") or 0))
-        if os.environ.get("FAKE_TAU_TITLE_FAIL"):
-            print("Error: provider said no", file=sys.stderr)
-            sys.exit(1)
-        title = os.environ.get("FAKE_TAU_TITLE", "Fake chat title")
-        print(json.dumps({"type": "message_end", "message": {
-            "role": "assistant", "content": [{"type": "text", "text": title}]}}), flush=True)
-    finally:
-        os.unlink(busy_flag)
-    sys.exit(0)
 session = args[args.index("--session") + 1] if "--session" in args else "fake-sess"
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
 import os, time
@@ -91,6 +45,10 @@ thinking = levels_by_session.get(session, "medium") if "--session" in args else 
 if thinking not in levels[model["id"]]:
     thinking = (levels[model["id"]] or ["off"])[-1]
 said = 0
+# Like Tau, the session gets a name after its first message (FAKE_TAU_NAME, "none": never),
+# FAKE_TAU_NAME_DELAY seconds later.
+NAME = os.environ.get("FAKE_TAU_NAME", "Fake chat title")
+named_at = None
 lag = 0  # until when Tau still says it's streaming after a reply ends ("lag")
 def save_settings(**fields):
     # Like Tau, a switch also saves the choice as the default for every session.
@@ -101,7 +59,10 @@ for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy or time.time() < lag,
+        name = NAME if named_at is not None and time.time() >= named_at and NAME != "none" \
+            else None
+        reply(cmd, {"sessionId": session, "sessionName": name,
+                    "isStreaming": busy or time.time() < lag,
                     "model": model,
                     "thinkingLevel": thinking if levels[model["id"]] else "off"})
     elif kind == "get_session_stats":
@@ -164,6 +125,8 @@ for line in sys.stdin:
         reply(cmd)
         busy = True
         said += 1
+        if named_at is None:
+            named_at = time.time() + float(os.environ.get("FAKE_TAU_NAME_DELAY") or 0)
         out({"type": "agent_start"})
         out({"type": "message_end", "message": {"role": "user", "content": cmd["message"]}})
         if cmd["message"] == "slow":

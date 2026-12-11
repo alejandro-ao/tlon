@@ -1,6 +1,6 @@
 import pytest
 
-from tlon import autotitle, home, launchd
+from tlon import chat, home, launchd
 
 
 @pytest.fixture(autouse=True)
@@ -26,4 +26,4 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
     home.ensure()
     yield calls
-    autotitle.wait()  # title calls a chat started end while this test's homes still exist
+    chat.wait_for_names()  # chats waiting for a session's name end while its homes exist
