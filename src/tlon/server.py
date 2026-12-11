@@ -311,9 +311,10 @@ def _signature_of(file: Path | None) -> tuple | None:
     return (str(file), info.st_mtime_ns, info.st_size) if info else None
 
 
-def scrub(message: str, *roots) -> str:
+def scrub(message: str, *roots, others: bool = True) -> str:
     """A message without absolute paths: known folders (even with spaces in them) become
-    short names, `~` for the home folder; whatever is left, `…`."""
+    short names, `~` for the home folder; whatever is left, `…` (unless `others` is False:
+    then only the known folders are replaced, for messages that may hold `/command`s)."""
     known = {}
     for root, name in [*roots, (Path.home(), "~"), (paths.home(), "~/.tlon")]:
         if root:
@@ -322,7 +323,21 @@ def scrub(message: str, *roots) -> str:
     for spelling in sorted(known, key=len, reverse=True):
         if len(spelling) > 1:
             message = message.replace(spelling, known[spelling])
-    return ABSOLUTE.sub("…", message)
+    return ABSOLUTE.sub("…", message) if others else message
+
+
+def _folder_of(name: str | None) -> list[tuple[Path, str]]:
+    """The registered agent's folder, named by the agent, for `scrub`; none if unknown."""
+    try:
+        folder = registry.load().get(name or "") if name else None
+    except AgentError:  # config.toml doesn't parse
+        folder = None
+    return [(Path(folder).expanduser(), name)] if folder else []
+
+
+def _scrubbed(exc: Exception, name: str | None) -> str:
+    """An error's message without absolute paths; the agent's folder is its name."""
+    return scrub(str(exc), *_folder_of(name))
 
 
 def _changes_of(session_id: str):
@@ -578,8 +593,8 @@ def agent_file(name: str, relative: str) -> dict:
     """Only files the agent loads: its context files and its skills' SKILL.md."""
     try:
         agent = registry.get(name)
-    except AgentError as exc:
-        raise NotFound(str(exc)) from None
+    except AgentError as exc:  # unknown, or its agent.toml has a problem: no paths
+        raise NotFound(_scrubbed(exc, name)) from None
     return _context(context.read, agent, relative)
 
 
@@ -595,20 +610,22 @@ def scrub_push(result, *roots):
     return result
 
 
-def _context(work, *args):
-    """Run a `context` function, its refusals as this module's errors."""
+def _context(work, agent: Agent, *args):
+    """Run a `context` function on an agent, its refusals as this module's errors, without
+    absolute paths (they name the repository: the agent's folder or the tlon home)."""
+    roots = [(agent.path, agent.name)]
     try:
-        return scrub_push(work(*args))
+        return scrub_push(work(agent, *args), *roots)
     except context.NotFound as exc:
-        raise NotFound(str(exc)) from None
+        raise NotFound(scrub(str(exc), *roots)) from None
     except context.Invalid as exc:
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(scrub(str(exc), *roots)) from None
     except context.Conflict as exc:
-        raise Conflict(str(exc), **exc.extra) from None
+        raise Conflict(scrub(str(exc), *roots), **exc.extra) from None
     except context.Busy as exc:
-        raise Unavailable(str(exc), **exc.extra) from None
+        raise Unavailable(scrub(str(exc), *roots), **exc.extra) from None
     except context.Refused as exc:
-        raise HTTPError(exc.code, str(exc), **exc.extra) from None
+        raise HTTPError(exc.code, scrub(str(exc), *roots), **exc.extra) from None
 
 
 def _path(query: dict) -> str:
@@ -649,7 +666,7 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
     try:
         agent = registry.get(name)
     except AgentError as exc:
-        raise NotFound(str(exc)) from None
+        raise NotFound(_scrubbed(exc, name)) from None
     if harnesses.get(agent.harness).rpc(agent, None) is None:
         raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
                          "only Tau agents for now")
@@ -659,7 +676,10 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
                 r.get("session_id") == session_id and r.get("agent") == name
                 for r in runs.history()):
             raise NotFound(f"{name} has no recorded session {session_id!r}")
-    return chats.open(name, session_id).info()
+    try:
+        return chats.open(name, session_id).info()
+    except AgentError as exc:  # the harness's own words may hold `/command`s: folders only
+        raise AgentError(scrub(str(exc), *_folder_of(name), others=False)) from None
 
 
 # Agent settings and Tau's models
@@ -789,15 +809,15 @@ def start_run(agent: str, args: list[str], stdin: str | None = None,
             lines = [line for line in err.read_text(encoding="utf-8").splitlines()
                      if line.strip()]
             reason = lines[-1].removeprefix("tlon: ") if lines else f"exit {proc.returncode}"
-            raise AgentError(f"the run didn't start: {reason}")
+            raise AgentError(scrub(f"the run didn't start: {reason}", *_folder_of(agent)))
         if time.monotonic() > deadline:
             # Stop it (and its harness: same process group), so it can't start late, unseen.
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
             except OSError:  # it just ended
                 pass
-            raise AgentError(f"the run didn't start within {timeout:g}s, so it was stopped; "
-                             f"see {err}")
+            raise AgentError(scrub(f"the run didn't start within {timeout:g}s, so it was "
+                                   f"stopped; see {err}"))
         time.sleep(0.05)
 
 
@@ -829,7 +849,7 @@ def retry_run(chats: Chats, ref: str) -> dict:
     try:
         first, job = cli.retry_plan(run)
     except AgentError as exc:
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(_scrubbed(exc, run.get("agent"))) from None
     with _STARTS:
         again = _running(lambda r: r.get("retry_of") == run["run_id"])
         if again:
@@ -880,8 +900,8 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     agent = _job_of(name, job)
     try:
         result = jobs.edit(agent, job, body)
-    except AgentError as exc:
-        raise BadRequest(str(exc)) from None
+    except AgentError as exc:  # a bad field, or the edit wouldn't load: no paths
+        raise BadRequest(_scrubbed(exc, name)) from None
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
@@ -1023,7 +1043,7 @@ def _message_files(root: Path, given) -> list[str]:
     try:
         return attachments.message_paths(root, given)
     except (ValueError, OSError) as exc:  # not a list of paths, no such file, outside
-        raise BadRequest(str(exc)) from None
+        raise BadRequest(scrub(str(exc), (root, "."))) from None
 
 
 def _chat(chats: Chats, chat_id: str) -> Chat:
@@ -1158,21 +1178,23 @@ class Handler(BaseHTTPRequestHandler):
         return parts[2:], query
 
     def _answer(self, code: int, work) -> None:
+        """Send `work()`'s JSON, or its error. Routes scrub their own errors; as a last
+        guard, the home folder and the tlon home in any error read as `~` and `~/.tlon`."""
         try:
             self._send(code, work())
         except NotFound as exc:
-            self._send(404, {"error": str(exc).strip("'\"")})
+            self._send(404, {"error": _home_short(str(exc).strip("'\""))})
         except BadRequest as exc:
-            self._send(400, {"error": str(exc)})
+            self._send(400, {"error": _home_short(str(exc))})
         except Forbidden as exc:
-            self._send(403, {"error": str(exc)})
+            self._send(403, {"error": _home_short(str(exc))})
         except HTTPError as exc:
-            self._send(exc.code, {"error": str(exc), **exc.extra})
+            self._send(exc.code, {"error": _home_short(str(exc)), **exc.extra})
         except Busy as exc:  # a command that needs the agent idle, or one holding the chat
             self._send(409, {"error": str(exc), "reason": "busy",
                              **({"command": exc.command} if exc.command else {})})
         except AgentError as exc:  # the harness failed to start or answer
-            self._send(502, {"error": str(exc)})
+            self._send(502, {"error": _home_short(str(exc))})
         except OSError as exc:  # without the folders it's in
             name = Path(str(exc.filename)).name if exc.filename else ""
             self._send(500, {"error": (exc.strerror or type(exc).__name__)
@@ -1252,7 +1274,7 @@ class Handler(BaseHTTPRequestHandler):
         except (attachments.Incomplete, TimeoutError) as exc:
             raise BadRequest(str(exc) or "the upload stalled") from None
         except attachments.Outside as exc:
-            raise Forbidden(str(exc)) from None
+            raise Forbidden(scrub(str(exc), (root, "."))) from None
 
     def _raw(self, agent: str, path: str) -> None:
         """A file's bytes, with its type, for previews and opening."""
@@ -1360,6 +1382,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # the app went away; the chat goes on
+
+
+def _home_short(message: str) -> str:
+    """`scrub` of only the home folder and the tlon home: safe for any message."""
+    return scrub(message, others=False)
 
 
 def _size(n: int) -> str:
