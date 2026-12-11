@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620" width="800" height="620" role="img" aria-labelledby="title desc">
   <title id="title">What each lock protects</title>
-  <desc id="desc">Each lock in tlon and what it guards. Locks that work across processes (file locks, git's index.lock, SQLite) guard agent.toml edits, paused.json, the repository index and search.db. Thread locks inside tlon serve guard temp-index commits, titles.json, the chat table, each chat's users, events and stdin, model switches, run starts and the models ask.</desc>
+  <desc id="desc">Each lock in tlon and what it guards. Locks that work across processes (file locks, git's index.lock, SQLite) guard agent.toml edits, paused.json, the repository index and search.db. Thread locks inside tlon serve guard temp-index commits (job edits included), titles.json, the chat table, each chat's users, events and stdin, model switches, checking and claiming run starts and chat opens, and the models ask.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
     .g { font-size: 11.5px; font-weight: 600; fill: #64748b; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -22,7 +22,7 @@
   <rect x="30" y="82" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
   <text x="44" y="98" class="m">context.WRITING</text>
   <path class="ar" d="M264,94 H296" marker-end="url(#a)"/>
-  <text x="304" y="98">temp-index commits: save, revert, chat undo, settings</text>
+  <text x="304" y="98">temp-index commits: save, revert, chat undo, settings, job edits</text>
   <rect x="30" y="112" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
   <text x="44" y="128" class="m">git's index.lock</text>
   <path class="ar" d="M264,124 H296" marker-end="url(#a)"/>
@@ -79,7 +79,7 @@
   <rect x="30" y="540" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
   <text x="44" y="556" class="m">server._STARTS</text>
   <path class="ar" d="M264,552 H296" marker-end="url(#a)"/>
-  <text x="304" y="556">run-now, retry and resume starts, up to 15 s each</text>
+  <text x="304" y="556">check, spawn and claim a run start; chat opens on a session</text>
   <rect x="30" y="570" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
   <text x="44" y="586" class="m">taumodels._ONE, _LOCK</text>
   <path class="ar" d="M264,582 H296" marker-end="url(#a)"/>
