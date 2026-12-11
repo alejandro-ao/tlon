@@ -77,7 +77,8 @@ def test_routes(tmp_path, monkeypatch, api):
 
     code, data, _ = api("/api/v1/agents/demo/threads")
     assert data == [{"session_id": run_id, "harness": "tau", "title": "write a post",
-                     "title_is_custom": False, "kinds": ["run"], "runs": 1,
+                     "title_is_custom": False, "title_source": "prompt",
+                     "kinds": ["run"], "runs": 1,
                      "started_at": data[0]["started_at"], "last_at": data[0]["last_at"],
                      "last_status": "ok"}]
 

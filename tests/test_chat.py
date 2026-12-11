@@ -45,6 +45,10 @@ thinking = levels_by_session.get(session, "medium") if "--session" in args else 
 if thinking not in levels[model["id"]]:
     thinking = (levels[model["id"]] or ["off"])[-1]
 said = 0
+# Like Tau, the session gets a name after its first message (FAKE_TAU_NAME, "none": never),
+# FAKE_TAU_NAME_DELAY seconds later.
+NAME = os.environ.get("FAKE_TAU_NAME", "Fake chat title")
+named_at = None
 lag = 0  # until when Tau still says it's streaming after a reply ends ("lag")
 def save_settings(**fields):
     # Like Tau, a switch also saves the choice as the default for every session.
@@ -55,7 +59,10 @@ for line in sys.stdin:
     cmd = json.loads(line)
     kind = cmd["type"]
     if kind == "get_state":
-        reply(cmd, {"sessionId": session, "isStreaming": busy or time.time() < lag,
+        name = NAME if named_at is not None and time.time() >= named_at and NAME != "none" \
+            else None
+        reply(cmd, {"sessionId": session, "sessionName": name,
+                    "isStreaming": busy or time.time() < lag,
                     "model": model,
                     "thinkingLevel": thinking if levels[model["id"]] else "off"})
     elif kind == "get_session_stats":
@@ -118,6 +125,8 @@ for line in sys.stdin:
         reply(cmd)
         busy = True
         said += 1
+        if named_at is None:
+            named_at = time.time() + float(os.environ.get("FAKE_TAU_NAME_DELAY") or 0)
         out({"type": "agent_start"})
         out({"type": "message_end", "message": {"role": "user", "content": cmd["message"]}})
         if cmd["message"] == "slow":

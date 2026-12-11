@@ -593,7 +593,11 @@ def _sync_one(conn, session_id: str, group: list[dict], detail: dict, row, custo
     piece in step with its title."""
     agent = detail["agent"]
     root = known_agents.get(agent or "")
-    fingerprint = json.dumps([detail["run_starts"], detail["live"], str(root or "")])
+    # A name a chat heard later counts as a change (only when there is one, so other
+    # conversations keep the fingerprint they were indexed with).
+    heard = titles.model_title(group[0])
+    fingerprint = json.dumps([detail["run_starts"], detail["live"], str(root or ""),
+                              *([heard] if heard else [])])
     stamp = time.time()
     if row is None:
         conn.execute("INSERT INTO sessions (session_id, agent, harness, auto_title, title) "
@@ -627,8 +631,9 @@ def _sync_one(conn, session_id: str, group: list[dict], detail: dict, row, custo
             _delete(conn, session_id)
             for piece in pieces:
                 _insert(conn, session_id, agent, piece)
-            prompt = titles.first_line(group[0].get("prompt"))
-            auto_title = titles.automatic(group[0], "" if prompt else titles.opening(messages))
+            named = titles.saved_name(group[0], session_id, file)
+            opening = titles.opening(messages) if titles.needs_opening(group[0], named) else ""
+            auto_title = titles.automatic(group[0], opening, named)
             times = [t for t in (threads.seconds(p["at"]) for p in pieces) if t is not None]
             last_ts = max(times) if times else threads.seconds(detail["last_at"])
             conn.execute("UPDATE sessions SET file = ?, mtime_ns = ?, size = ?, "

@@ -1,12 +1,12 @@
 import pytest
 
-from tlon import home, launchd
+from tlon import chat, home, launchd
 
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """A fresh tlon home and LaunchAgents folder per test; launchctl
-    calls are recorded instead of run. Returns that list of calls.
+    calls are recorded instead of run. Yields that list of calls.
 
     HOME is a temporary folder too, and the harnesses' own folders (TAU_HOME,
     CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR) are unset, so they fall under it: no test reads
@@ -35,4 +35,5 @@ def isolated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
     home.ensure()
-    return calls
+    yield calls
+    chat.wait_for_names()  # chats waiting for a session's name end while its homes exist

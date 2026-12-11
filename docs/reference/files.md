@@ -10,7 +10,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `agents/<name>/` | One agent each; found automatically | Yes |
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
 | `paused.json` | Paused jobs, by agent (`tlon pause`) | No |
-| `titles.json` | Conversation titles you set from an app, by session id ([rename](api.md#rename-a-conversation)) | No |
+| `titles.json` | Conversation titles you set from an app, by session id ([rename](api.md#rename-a-conversation)). The names Tau gives new chats are kept in `runs.jsonl`, as `model_title` on the conversation's first run | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when launchd runs a job | No |
 | `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |
@@ -50,6 +50,6 @@ Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessio
 
 `prompt` is the task a headless run was given (its first 4,000 characters). `usage` comes from the run's log: the model, total tokens, and `cost_usd` when the harness reports a price. Chats from `tlon chat` have none, since tlon doesn't see their output; chats from apps (`"via": "api"`) do. Runs from before tlon kept usage get it read from their log by `tlon status`.
 
-`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s), and `pid_start` when that process started, as `ps -o lstart=` says. A run with no end whose process is gone is shown as `lost`, and so is one whose pid now belongs to a process that started at another time (the Mac restarted, or tlon crashed, and the pid was reused). Runs recorded before tlon kept `pid_start` count any process with their pid. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again.
+`pid` is the process that records the run's end (for a chat from an app, `tlon serve`'s), and `pid_start` when that process started, as `ps -o lstart=` says. A run with no end whose process is gone is shown as `lost`, and so is one whose pid now belongs to a process that started at another time (the Mac restarted, or tlon crashed, and the pid was reused). Runs recorded before tlon kept `pid_start` count any process with their pid. A chat from an app whose model you switched has `model_choice` (`provider/model`), the model it starts with when it's opened again. The first run of a conversation that took Tau's name has `model_title`, its [automatic title](api.md#automatic-titles); one whose first message was sent with `auto_title: false` has `"auto_title": false`.
 
 Resumed runs also have `resumed_from`, the id of the run they continue. Automatic retries of a failed job also have `"retry": true`; the failed run they retry gets `retry_at` (when the retry is due, written as tlon starts waiting) and then `retried_by` (the retry's id). Runs started with `tlon retry` have `retry_of`, the id of the run they repeat. Times are stored in UTC and shown in local time.

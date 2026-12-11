@@ -19,7 +19,17 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tlon import AgentError, context, exports, fingerprints, harnesses, registry, runs
+from tlon import (
+    AgentError,
+    context,
+    exports,
+    fingerprints,
+    harnesses,
+    registry,
+    runs,
+    search,
+    titles,
+)
 
 START_TIMEOUT = 60  # seconds for the harness to answer its first command
 REPLY_TIMEOUT = 30  # seconds for any later command to be acknowledged
@@ -28,6 +38,20 @@ EXPORT_TIMEOUT = 60  # seconds for `/export` to write the file
 IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long (0: never); reopening
 # continues it
 MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are dropped
+NAME_WAIT = 10  # seconds after the first reply to wait for the harness to name the session
+NAME_EVERY = 1  # seconds between asks (`get_state`) meanwhile
+
+# Threads waiting for a session's name (tests wait for them before their homes go away).
+_NAMING: list[threading.Thread] = []
+_NAMING_LOCK = threading.Lock()
+
+
+def wait_for_names(timeout: float = NAME_WAIT + 5) -> None:
+    """Wait for chats still waiting for their session's name."""
+    with _NAMING_LOCK:
+        waiting = list(_NAMING)
+    for thread in waiting:
+        thread.join(timeout)
 
 
 def _now() -> str:
@@ -188,6 +212,8 @@ class Chat:
         self._ended = False  # `closed` event sent
         self._context: dict[str, fingerprints.Seen] | None = None
         self.started_at: str | None = None  # when the current process started
+        self._untitled = False  # its next message names the conversation (set once started)
+        self._naming = False  # waiting for the harness's name for the session (`sessionName`)
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self._spawn(cmd, log_mode="w")
@@ -196,6 +222,8 @@ class Chat:
             self.session_id = state.get("sessionId") or session_id
             self._state(state)
             self._context = fingerprints.snapshot(self.agent)  # never fails
+            # A new conversation takes the name the harness gives it (see `say`).
+            self._untitled = not session_id or not self._has_turns(session_id)
             record = {"resumed_from_session": session_id} if session_id else {}
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
@@ -250,10 +278,14 @@ class Chat:
         self._stderr_reader.start()
 
     def _state(self, state: dict) -> None:
-        """Take the model and thinking level from a `get_state` answer."""
+        """Take the model, thinking level and (while waiting for it) the session's name from a
+        `get_state` answer."""
         self.model = _model(state.get("model")) or self.model
         level = state.get("thinkingLevel")
         self.thinking = level if isinstance(level, str) and level else None
+        name = state.get("sessionName")
+        if self._naming and isinstance(name, str) and name.strip():
+            self._take_name(name)
 
     # Talking to the harness
 
@@ -388,15 +420,82 @@ class Chat:
             raise AgentError(_home_short(str(reply.get("error") or f"`{kind}` failed")))
         return reply.get("data") or {}
 
-    def say(self, text: str) -> str:
+    def say(self, text: str, auto_title: bool = True) -> str:
         """Send a message: a new prompt, or, while the agent is working, a steer that it
-        reads before its next step. Returns which one it was."""
+        reads before its next step. Returns which one it was.
+
+        Tau names a session after its first message, with the session's model, alongside the
+        reply. After the first message of a conversation with no earlier turns, tlon waits for
+        that name (`sessionName` in `get_state`) and keeps it as the conversation's automatic
+        title (never over one you set), with a `title` event. With `auto_title` false, tlon
+        ignores the name for this conversation (Tau still names its own session)."""
         if not text.strip():
             raise AgentError("empty message")
         self.activity = time.monotonic()
         kind = "steer" if self.busy else "prompt"
         self.request(kind, message=text)
+        with self._cond:
+            first, self._untitled = self._untitled, False
+        if first and self.session_id and self.harness.name == "tau":
+            if not auto_title:
+                titles.decline(self.session_id)
+            elif self.session_id not in titles.custom():
+                self._naming = True
+                waiting = threading.Thread(target=self._await_name, daemon=True,
+                                           name=f"name-{self.session_id}")
+                with _NAMING_LOCK:
+                    _NAMING[:] = [t for t in _NAMING if t.is_alive()]
+                    _NAMING.append(waiting)
+                waiting.start()
         return kind
+
+    def _await_name(self) -> None:
+        """Once the first turn is over, ask for the session's name every second, for up to
+        `NAME_WAIT` seconds (Tau names it alongside the reply; a failed naming call falls back
+        to the message's first words). Gives up quietly: the title stays the first line."""
+        idle_since = None
+        while self._naming and not self.closed:
+            if self.busy:
+                idle_since = None
+                with self._cond:
+                    self._cond.wait(0.5)
+                continue
+            now = time.monotonic()
+            idle_since = idle_since or now
+            try:
+                self._state(self.request("get_state"))
+            except Exception:  # (a restart, a slow answer: ask again next time)
+                pass
+            if not self._naming:
+                return
+            if now - idle_since >= NAME_WAIT:
+                break
+            with self._cond:
+                self._cond.wait(NAME_EVERY)
+        self._naming = False
+
+    def _take_name(self, name: str) -> None:
+        """Keep the harness's name for the session as its automatic title, and say so."""
+        title = titles.first_line(" ".join(name.split()))
+        with self._cond:
+            if not self._naming or not title:
+                return
+            self._naming = False
+        if self.session_id and titles.set_model_title(self.session_id, title):
+            search.changed()
+            self._emit({"type": "title", "title": title})
+
+    def _has_turns(self, session_id: str) -> bool:
+        """Whether a saved session already has a message of yours (True if unsure, or if its
+        file is gone but tlon recorded runs on it)."""
+        file = self.harness.session_file(session_id)
+        if file is None:
+            return any(r.get("session_id") == session_id for r in runs.history())
+        try:
+            messages = self.harness.messages(file.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return True
+        return any(m.get("role") == "user" for m in messages)
 
     def models(self) -> dict:
         """The models the harness offers this chat, and the one it uses now."""

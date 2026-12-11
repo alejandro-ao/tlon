@@ -4,6 +4,7 @@ Headless runs always use the harness's JSON event stream: it is saved as the run
 `final_text` pulls the agent's last reply out of it, and `usage` its model, tokens and cost.
 """
 
+import functools
 import json
 import os
 import re
@@ -51,6 +52,11 @@ class Harness(Protocol):
 
     def session_file(self, session_id: str) -> Path | None:
         """Where the harness saved this session, if it still exists."""
+        ...
+
+    def session_name(self, session_id: str, file: Path | None = None) -> str | None:
+        """The name the harness keeps for the session (Tau names each one after its first
+        message), if any; `file` is its session file, if already found."""
         ...
 
     def model_settings(self) -> list[Path]:
@@ -341,6 +347,25 @@ def prepare(agent: Agent) -> None:
         pass
 
 
+@functools.lru_cache(maxsize=64)
+def _index_titles(index: str, mtime_ns: int, size: int) -> dict[str, str]:
+    """A Tau session index's titles by session id, read once per version of the file."""
+    found: dict[str, str] = {}
+    try:
+        text = Path(index).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return found
+    for line in text.split("\n"):  # (not splitlines: JSON strings may hold U+2028)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get("title"), str) \
+                and record["title"].strip() and isinstance(record.get("id"), str):
+            found[record["id"]] = record["title"]
+    return found
+
+
 def tau_home() -> Path:
     """Tau's data folder: `$TAU_HOME`, else `~/.tau`."""
     value = os.environ.get("TAU_HOME")
@@ -356,6 +381,19 @@ class Tau:
     def session_file(self, session_id: str) -> Path | None:
         """`~/.tau/sessions/<folder>/<id>.jsonl` (older sessions sit at the top level)."""
         return _find(tau_home() / "sessions", session_id, "*/{id}.jsonl", "{id}.jsonl")
+
+    def session_name(self, session_id: str, file: Path | None = None) -> str | None:
+        """The session's `title` in `index.jsonl` beside its file: the name Tau gave it after
+        its first message (or one set in Tau)."""
+        file = file or self.session_file(session_id)
+        if file is None:
+            return None
+        index = file.parent / "index.jsonl"
+        try:
+            stat = index.stat()
+        except OSError:
+            return None
+        return _index_titles(str(index), stat.st_mtime_ns, stat.st_size).get(session_id)
 
     def model_settings(self) -> list[Path]:
         # Tau's `set_model` saves the model as the default in its provider settings.
@@ -446,6 +484,9 @@ class Pi:
     def session_file(self, session_id: str) -> Path | None:
         """`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`."""
         return _find(Path.home() / ".pi" / "agent" / "sessions", session_id, "*/*_{id}.jsonl")
+
+    def session_name(self, session_id: str, file: Path | None = None) -> str | None:
+        return None
 
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["pi"]
@@ -655,6 +696,9 @@ class Claude:
         `~/.claude` when set)."""
         root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         return _find(root / "projects", session_id, "*/{id}.jsonl")
+
+    def session_name(self, session_id: str, file: Path | None = None) -> str | None:
+        return None
 
     def messages(self, text: str) -> list[dict]:
         return threads.claude_messages(text)
