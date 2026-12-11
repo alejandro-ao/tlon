@@ -1,6 +1,6 @@
 # Concepts
 
-Six ideas explain everything the CLI does.
+Seven ideas explain everything the CLI does.
 
 ## Agent
 
