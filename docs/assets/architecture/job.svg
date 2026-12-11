@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 320" width="800" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">A job and its schedule</title>
+  <desc id="desc">A job in agent.toml becomes a launchd plist when you run tlon schedule. At the scheduled time launchd runs tlon run with --job and --scheduled. A paused job exits without running; otherwise it is an ordinary headless run.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 14px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .lbl { font-size: 12px; fill: #334155; }
+    .ar { stroke: #64748b; stroke-width: 1.6; fill: none; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="798" height="318" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- row 1: from manifest to launchd -->
+  <rect x="30" y="30" width="210" height="80" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="46" y="54" class="h">agent.toml</text>
+  <text x="46" y="76" class="m">[jobs.digest]</text>
+  <text x="46" y="94" class="m">schedule = "daily 09:00"</text>
+
+  <rect x="290" y="30" width="200" height="80" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="306" y="54" class="h">tlon schedule</text>
+  <text x="306" y="76" class="s">writes one plist per job,</text>
+  <text x="306" y="94" class="s">loads it with launchctl</text>
+
+  <rect x="540" y="30" width="230" height="80" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="556" y="54" class="h">A plist in LaunchAgents</text>
+  <text x="556" y="76" class="m">com.alejandro.tlon.</text>
+  <text x="556" y="94" class="m">content-bot.digest.plist</text>
+
+  <path class="ar" d="M240,70 H286" marker-end="url(#a)"/>
+  <path class="ar" d="M490,70 H536" marker-end="url(#a)"/>
+
+  <!-- row 2: at the time -->
+  <path class="ar" d="M655,110 V136 H115 V166" marker-end="url(#a)"/>
+  <text x="300" y="130" class="lbl">every day at 09:00</text>
+
+  <rect x="30" y="170" width="170" height="80" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="115" y="204" class="h" text-anchor="middle">launchd</text>
+  <text x="115" y="224" class="s" text-anchor="middle">even with no terminal open</text>
+
+  <rect x="240" y="170" width="230" height="80" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="256" y="196" class="m">tlon run content-bot</text>
+  <text x="276" y="214" class="m">--job digest --scheduled</text>
+  <text x="256" y="236" class="s">prompt read from agent.toml now</text>
+
+  <path class="ar" d="M200,210 H236" marker-end="url(#a)"/>
+  <path class="ar" d="M470,210 H504" marker-end="url(#a)"/>
+
+  <!-- decision -->
+  <path d="M548,180 L586,210 L548,240 L510,210 Z" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+  <text x="548" y="214" class="lbl" text-anchor="middle">paused?</text>
+
+  <rect x="630" y="158" width="140" height="44" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="700" y="178" class="h" text-anchor="middle" style="font-size:13px">skip</text>
+  <text x="700" y="194" class="s" text-anchor="middle">exit 0, nothing runs</text>
+  <rect x="630" y="222" width="140" height="70" rx="10" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="700" y="246" class="h" text-anchor="middle" style="font-size:13px">headless run</text>
+  <text x="700" y="265" class="s" text-anchor="middle">recorded, retried</text>
+  <text x="700" y="281" class="s" text-anchor="middle">if it fails</text>
+
+  <path class="ar" d="M574,200 C595,186 605,180 626,180" marker-end="url(#a)"/>
+  <text x="590" y="174" class="lbl">yes</text>
+  <path class="ar" d="M574,220 C595,236 605,250 626,250" marker-end="url(#a)"/>
+  <text x="594" y="262" class="lbl">no</text>
+</svg>

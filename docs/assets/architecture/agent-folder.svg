@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 330" width="800" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">An agent is a folder</title>
+  <desc id="desc">The content-bot folder holds agent.toml, read by tlon, and AGENTS.md, MISSION.md, MEMORY.md, USER.md and .agents/skills, read by the harness at every start.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: #475569; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .tag { font-size: 11.5px; font-weight: 600; }
+  </style>
+  <rect x="1" y="1" width="798" height="328" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- folder tab and body -->
+  <rect x="30" y="28" width="740" height="284" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="46" y="56" class="m" font-weight="600">content-bot/</text>
+  <text x="160" y="56" class="s">one agent: a folder, kept in git</text>
+
+  <!-- rows -->
+  <g>
+    <rect x="46" y="70" width="708" height="34" rx="8" fill="#e0e7ff" stroke="#4f46e5"/>
+    <text x="62" y="92" class="m">agent.toml</text>
+    <text x="230" y="92">which harness and model, which files to load, which jobs</text>
+    <rect x="652" y="78" width="90" height="18" rx="9" fill="#4f46e5"/>
+    <text x="697" y="91" class="tag" text-anchor="middle" fill="#ffffff" style="fill:#ffffff">tlon reads</text>
+  </g>
+  <g>
+    <rect x="46" y="112" width="540" height="34" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="134" class="m">AGENTS.md</text>
+    <text x="230" y="134">how the agent works: rules, git habits</text>
+  </g>
+  <g>
+    <rect x="46" y="150" width="540" height="34" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="172" class="m">MISSION.md</text>
+    <text x="230" y="172">what it's for</text>
+  </g>
+  <g>
+    <rect x="46" y="188" width="540" height="34" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="210" class="m">MEMORY.md</text>
+    <text x="230" y="210">what it has learned</text>
+  </g>
+  <g>
+    <rect x="46" y="226" width="540" height="34" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="248" class="m">USER.md</text>
+    <text x="230" y="248">about you: a link to the shared file</text>
+  </g>
+  <g>
+    <rect x="46" y="264" width="540" height="34" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="286" class="m">.agents/skills/</text>
+    <text x="230" y="286">step-by-step procedures, like dreaming</text>
+  </g>
+
+  <!-- bracket for harness files -->
+  <path d="M596,116 h12 v178 h-12" fill="none" stroke="#0d9488" stroke-width="1.5"/>
+  <rect x="622" y="194" width="120" height="22" rx="11" fill="#0d9488"/>
+  <text x="682" y="209" class="tag" text-anchor="middle" style="fill:#ffffff">the harness loads</text>
+</svg>
