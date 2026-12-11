@@ -1,3 +1,4 @@
+import os
 import plistlib
 import subprocess
 from pathlib import Path
@@ -12,6 +13,16 @@ def git_log(cwd: Path, *args: str) -> list[str]:
     result = subprocess.run(["git", "log", "--format=%s", *args], cwd=cwd,
                             capture_output=True, text=True)
     return result.stdout.splitlines()
+
+
+def test_tests_never_see_the_real_home_folders(tmp_path):
+    """conftest's `isolated`: HOME is temporary, and the harnesses' folders fall under it."""
+    assert Path.home() == tmp_path / "user" and Path.home().is_dir()
+    for var in ("TAU_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"):
+        assert var not in os.environ
+    assert os.environ["TLON_IMAGE_HOME"] == str(tmp_path / "user")
+    git = subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], capture_output=True)
+    assert git.returncode == 0  # git works under it
 
 
 def test_home_is_created_as_a_git_repo():

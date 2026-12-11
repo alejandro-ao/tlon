@@ -117,7 +117,6 @@ MEMORY = "# Memory\n- one\n- two\n- three\n- four\n- five\n- six\n"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.setenv("TAU_HOME", str(tmp_path / "tau"))
     home = paths.home()
     assert home.is_relative_to(tmp_path)  # never the real ~/.tlon

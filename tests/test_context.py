@@ -46,7 +46,6 @@ def write(file: Path, text: str) -> None:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     home = paths.home()
     assert home.is_relative_to(tmp_path)  # never the real ~/.tlon
     root = git(home, "rev-list", "--max-parents=0", "HEAD")
@@ -527,7 +526,6 @@ def test_revert_symlinks_deletions_and_failed_commits(world, monkeypatch):
 
 
 def test_agent_outside_git(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     folder = tmp_path / "loose"
     write(folder / "agent.toml", 'name = "loose"\ncontext = ["MEMORY.md"]\n')
     write(folder / "MEMORY.md", "memory\n")
@@ -549,7 +547,6 @@ def test_agent_outside_git(tmp_path, monkeypatch):
 
 
 def test_agent_that_is_its_own_repo(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     folder = tmp_path / "solo"
     write(folder / "agent.toml", 'name = "solo"\ncontext = ["MEMORY.md"]\n')
     write(folder / "MEMORY.md", "memory\n")

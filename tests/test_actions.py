@@ -42,7 +42,6 @@ def chats():
 @pytest.fixture
 def call(tmp_path, monkeypatch, chats):
     """A server on a free port; returns a helper that sends JSON and returns (status, data)."""
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     srv = server.make_server(0, TOKEN, chats=chats)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]

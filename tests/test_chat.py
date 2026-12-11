@@ -179,9 +179,6 @@ def fake_rpc_tau(bin_dir: Path, monkeypatch) -> Path:
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
-    for var in ("TAU_HOME", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR"):
-        monkeypatch.delenv(var, raising=False)  # the harnesses' folders, under that HOME
     chats = Chats()
     srv = server.make_server(0, TOKEN, chats)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
