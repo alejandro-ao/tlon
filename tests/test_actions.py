@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-from tests.test_cli import fake_tau
-from tests.test_jobs import agent, committed_agent, git
+from tests.test_cli import fake_tau, make_agent
+from tests.test_jobs import TOML, agent, committed_agent, git
 from tlon import cli, context, jobs, launchd, registry, runs, server
 
 TOKEN = "secret-token"
@@ -525,4 +525,63 @@ def test_edit_job_route_commits_as_yours_and_pushes_when_asked(tmp_path, call):
     assert data["push_error"] and str(tmp_path) not in data["push_error"]
     assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": "yes"})[0] == 400
     assert registry.get("demo").jobs["dream"]["retries"] == 4
+
+
+# Starts don't wait on each other
+
+
+def slow_start(tmp_path, monkeypatch, name: str, seconds: float) -> None:
+    """`tlon` processes about agent `name` take `seconds` before they start (and record it)."""
+    fake = tmp_path / "slow-python"
+    fake.write_text(f'#!/bin/sh\ncase " $* " in *" {name} "*) sleep {seconds};; esac\n'
+                    f'exec "{sys.executable}" "$@"\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake))
+
+
+def test_starts_for_different_agents_dont_wait_for_each_other(tmp_path, monkeypatch, call):
+    fake_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    registry.add(make_agent(tmp_path / "b", TOML.replace('name = "demo"', 'name = "other"')))
+    slow_start(tmp_path, monkeypatch, "demo", 4)
+    done = {}
+
+    def start(name):
+        code, data = call("POST", f"/agents/{name}/jobs/dream/run", {})
+        done[name] = (time.monotonic(), code, data)
+
+    slow = threading.Thread(target=start, args=("demo",))
+    slow.start()
+    time.sleep(0.5)  # demo's run is starting: the server waits for it to record its start
+    began = time.monotonic()
+    start("other")
+    assert done["other"][1] == 202 and time.monotonic() - began < 3
+    # Meanwhile the same job still can't start twice, nor be retried or resumed into.
+    code, data = call("POST", "/agents/demo/jobs/dream/run", {})
+    assert code == 409 and "already running" in data["error"]
+    assert "demo" not in done
+    slow.join()
+    assert done["demo"][1] == 202 and done["other"][0] < done["demo"][0]
+    for name in ("demo", "other"):
+        assert finished(done[name][2]["run_id"])["exit_code"] == 0
+    assert len([r for r in runs.history() if r.get("agent") == "demo"]) == 1
+
+
+def test_a_resume_being_started_holds_its_session(tmp_path, monkeypatch, call):
+    fake_tau(tmp_path / "bin", monkeypatch)
+    agent(tmp_path)
+    runs.start("done-1", agent="demo", harness="tau", session_id="done-1", mode="run",
+               prompt="Write a post.")
+    runs.end("done-1", 0)
+    slow_start(tmp_path, monkeypatch, "done-1", 3)  # `tlon resume done-1 -p -`
+    first = {}
+    slow = threading.Thread(target=lambda: first.update(
+        r=call("POST", "/runs/done-1/resume", {"message": "more"})))
+    slow.start()
+    time.sleep(0.5)
+    code, data = call("POST", "/runs/done-1/resume", {"message": "more"})
+    assert code == 409 and "busy with run" in data["error"]
+    slow.join()
+    assert first["r"][0] == 202
+    finished(first["r"][1]["run_id"])
 

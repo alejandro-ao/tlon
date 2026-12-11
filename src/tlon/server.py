@@ -59,9 +59,13 @@ RUNS_LIMIT = 100
 AROUND = 2  # turns before and after the one `around_turn` asks for
 MAX_BODY = 1024 * 1024
 START_TIMEOUT = 15  # seconds for a started run to record itself
-# Held from an action's busy check until its run has recorded its start, so two requests at
-# once (a double click, Retry in a notification and on the page) can't both start one.
+# Starting runs (run now, retry, resume). `_STARTS` is held only to check that a target is
+# free, claim it and spawn the process, so two requests at once (a double click, Retry in a
+# notification and on the page) can't both start one; never while a run records its start, so
+# unrelated starts don't wait on each other. A run's claims last until it has recorded its
+# start (from then on runs.jsonl says it's running).
 _STARTS = threading.Lock()
+_CLAIMS: dict[tuple[str, ...], str] = {}  # ("job", agent, job), ("session", id), ("retry", id)
 
 
 class NotFound(LookupError):
@@ -778,18 +782,41 @@ def _text(body: dict, key: str) -> str:
 
 
 def start_run(agent: str, args: list[str], stdin: str | None = None,
-              timeout: float = START_TIMEOUT) -> dict:
+              timeout: float = START_TIMEOUT, check=None,
+              claims: list[tuple[str, ...]] | None = None) -> dict:
     """Start `tlon <args>` in the background with a new run id, and return the run once it
     has recorded its start. It runs in its own session, so it outlives this server; its
-    stderr goes to `logs/<agent>/<run_id>.err.log`."""
+    stderr goes to `logs/<agent>/<run_id>.err.log`.
+
+    `check` (raising if the run's target is busy) and the spawn happen holding `_STARTS`,
+    and `claims` mark its targets busy until the run has recorded its start; the wait for
+    that is outside the lock."""
     run_id = runs.new_id()
     err = paths.logs_dir() / agent / f"{run_id}.err.log"
     err.parent.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-P", "-m", "tlon.cli", *args, "--run-id", run_id]
-    with err.open("w", encoding="utf-8") as stderr:
-        proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True, text=True)
+    claims = claims or []
+    with _STARTS:
+        if check:
+            check()
+        with err.open("w", encoding="utf-8") as stderr:
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True, text=True)
+        for key in claims:
+            _CLAIMS[key] = run_id
+    try:
+        return _started(agent, proc, run_id, err, stdin, timeout)
+    finally:
+        with _STARTS:
+            for key in claims:
+                if _CLAIMS.get(key) == run_id:
+                    del _CLAIMS[key]
+
+
+def _started(agent: str, proc: subprocess.Popen, run_id: str, err: Path, stdin: str | None,
+             timeout: float) -> dict:
+    """Send the run its prompt and wait for it to record its start (see `start_run`)."""
     if stdin is not None:
         try:
             proc.stdin.write(stdin)
@@ -823,15 +850,18 @@ def start_run(agent: str, args: list[str], stdin: str | None = None,
 
 def run_job(name: str, job: str) -> dict:
     _job_of(name, job)
-    with _STARTS:
-        _job_free(name, job)
-        return start_run(name, ["run", name, "--job", job])
+    return start_run(name, ["run", name, "--job", job], check=lambda: _job_free(name, job),
+                     claims=[("job", name, job)])
 
 
 def _job_free(name: str, job: str) -> None:
-    busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
-    if busy:
-        raise HTTPError(409, f"{job} is already running (run {busy['run_id'][:8]})")
+    """409 if the job has a run: one this server is starting, or one still running."""
+    run_id = _CLAIMS.get(("job", name, job))
+    if run_id is None:
+        busy = _running(lambda r: r.get("agent") == name and r.get("job") == job)
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"{job} is already running (run {run_id[:8]})")
 
 
 def run_prompt(name: str, body: dict) -> dict:
@@ -850,24 +880,38 @@ def retry_run(chats: Chats, ref: str) -> dict:
         first, job = cli.retry_plan(run)
     except AgentError as exc:
         raise BadRequest(_scrubbed(exc, run.get("agent"))) from None
-    with _STARTS:
-        again = _running(lambda r: r.get("retry_of") == run["run_id"])
+    claims = [("retry", run["run_id"])]
+    if job:
+        claims.append(("job", first["agent"], job))
+    elif first.get("mode") == "resume":
+        claims.append(("session", first.get("session_id")))
+
+    def check() -> None:
+        again = _CLAIMS.get(("retry", run["run_id"]))
+        if again is None:
+            found = _running(lambda r: r.get("retry_of") == run["run_id"])
+            again = found["run_id"] if found else None
         if again:
             raise HTTPError(409, f"run {run['run_id'][:8]} is already being retried "
-                                 f"(run {again['run_id'][:8]})")
+                                 f"(run {again[:8]})")
         if job:
             _job_free(first["agent"], job)
         elif first.get("mode") == "resume":
             _session_free(chats, first.get("session_id"))
-        return start_run(run["agent"], ["retry", run["run_id"]])
+
+    return start_run(run["agent"], ["retry", run["run_id"]], check=check, claims=claims)
 
 
 def _session_free(chats: Chats, session_id: str | None) -> None:
+    """409 if a chat has the session open, or a run is working in it."""
     if any(c.session_id == session_id for c in chats.all()):
         raise HTTPError(409, "the conversation is open in a chat; send the message there")
-    busy = _running(lambda r: r.get("session_id") == session_id)
-    if busy:
-        raise HTTPError(409, f"the conversation is busy with run {busy['run_id'][:8]}")
+    run_id = _CLAIMS.get(("session", session_id or ""))
+    if run_id is None:
+        busy = _running(lambda r: r.get("session_id") == session_id)
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"the conversation is busy with run {run_id[:8]}")
 
 
 def resume_run(chats: Chats, ref: str, body: dict) -> dict:
@@ -876,9 +920,9 @@ def resume_run(chats: Chats, ref: str, body: dict) -> dict:
     _agent(run.get("agent", ""))
     if not run.get("session_id"):
         raise BadRequest(f"run {run['run_id'][:8]} has no recorded session to resume")
-    with _STARTS:
-        _session_free(chats, run["session_id"])
-        return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message)
+    return start_run(run["agent"], ["resume", run["run_id"], "-p", "-"], message,
+                     check=lambda: _session_free(chats, run["session_id"]),
+                     claims=[("session", run["session_id"])])
 
 
 def pause(name: str, job: str | None, flag: bool) -> dict:
