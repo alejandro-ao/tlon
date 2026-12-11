@@ -802,15 +802,15 @@ Jobs installed by a tlon from before pausing existed run without `--scheduled`, 
 {"schedule": "weekdays 08:30", "prompt": "Dream: follow the dreaming skill.", "retries": 2}
 ```
 
-Add `"push": true` to push the commit after (see below).
+`push` is optional: the commit is pushed unless you send `"push": false` (see below).
 
 tlon checks them as `agent.toml` would (a [schedule](../guides/jobs.md#schedule-format) such as `daily 07:00`, a non-empty prompt, retries from 0 to 5; anything else is a 400 and nothing changes), then rewrites only those lines of the job's `[jobs.<job>]` table, keeping everything else in the file as written. If the job is installed in launchd, it's updated, keeping the `tlon` and `PATH` that `tlon schedule` gave it.
 
-If `agent.toml` was committed with no changes of its own, the edit is committed as `<agent>: edit <job> job (<fields>)`, the way [saving a file](#save-a-file) commits: only `agent.toml`, in a temporary index (other agents' staged work stays as it is), with the `Edited-in: tlon-app` line (so [commits](#commits) show it `by: "you"`). If the file has changes of its own, isn't in git or git doesn't track it, the edit is written but not committed (`committed: false`). With `"push": true` the commit is pushed as a save's is: only if the branch tracks a remote, without pulling first or asking for a password; a failure is `pushed: false` with `push_error` (paths and remote addresses taken out), and the commit stays. Without it, nothing is pushed.
+If `agent.toml` was committed with no changes of its own, the edit is committed as `<agent>: edit <job> job (<fields>)`, the way [saving a file](#save-a-file) commits: only `agent.toml`, in a temporary index (other agents' staged work stays as it is), with the `Edited-in: tlon-app` line (so [commits](#commits) show it `by: "you"`). If the file has changes of its own, isn't in git or git doesn't track it, the edit is written but not committed (`committed: false`). Job edits are pushed by default, as they always were (apps from before `push` existed don't send it); `"push": false` commits without pushing. The push is a save's: only if the branch tracks a remote (else `pushed: false` with no error), after the commit and outside its locks, without pulling first or asking for a password or SSH host key, stopped after 60 seconds. If it fails, the answer is still 200, with `pushed: false` and `push_error`, the end of git's message with paths and remote addresses taken out; the commit stays. In particular, if someone else pushed first (a non-fast-forward), tlon doesn't pull or rebase: the commit goes out with the next push from that repository (an agent's, or yours after a `git pull --rebase`).
 
 ```json
 {"job": {"name": "dream", "schedule": "weekdays 08:30", "…": "…"},
- "changed": true, "committed": true, "reinstalled": true, "pushed": false, "push_error": null}
+ "changed": true, "committed": true, "reinstalled": true, "pushed": true, "push_error": null}
 ```
 
 `changed` is `false` when the values were already those. `warning` says why launchd couldn't be updated, if that failed (the file is saved; run `tlon schedule`). A job written in a form tlon can't edit safely, such as an inline table, gets a 400 asking you to edit `agent.toml` by hand.
@@ -818,7 +818,8 @@ If `agent.toml` was committed with no changes of its own, the edit is committed 
 | Answer | When |
 | --- | --- |
 | 400 | A bad field, as above; `push` not a boolean (`reason: "bad_args"`). Nothing changes. |
-| 409 | `repo_busy` or `repo_moved` (with `reason`), as for [saving a file](#save-a-file); or `uncommitted` when the agent started writing `agent.toml` while tlon committed. Nothing is written. |
+| 409 `repo_busy` | The repository is on a detached HEAD or in the middle of a rebase, merge, cherry-pick or revert (an agent pulling): the edit is refused, as a [settings](#save-the-settings) save is, rather than committed onto a half-done operation. Nothing is written; try again when it's done. |
+| 409 | `repo_moved` (someone committed while tlon was committing), or `uncommitted` (the agent started writing `agent.toml` meanwhile), with `reason`, as for [saving a file](#save-a-file). Nothing is written. |
 | 503 `busy` | Another git process held the repository's `index.lock` for 10 seconds. Nothing is written; try again. |
 
 ## Agent settings

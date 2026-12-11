@@ -540,30 +540,48 @@ def test_message_attachments_outside_name_no_paths(tmp_path):
 # Job edits commit like the app's other edits
 
 
-def test_edit_job_route_commits_as_yours_and_pushes_when_asked(tmp_path, call):
+def test_edit_job_route_commits_as_yours_and_pushes_by_default(tmp_path, call):
     demo = committed_agent(tmp_path)
     remote = tmp_path / "remote.git"
     git(tmp_path, "init", "-q", "--bare", str(remote))
     git(demo.path, "remote", "add", "origin", str(remote))
     git(demo.path, "push", "-q", "-u", "origin", "HEAD")
 
+    # No `push` (what apps from before it send): pushed, as job edits always were.
     code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
-    assert code == 200 and data["committed"] and data["pushed"] is False
+    assert code == 200 and data["committed"] and data["pushed"] is True
+    assert data["push_error"] is None
     assert git(demo.path, "log", "-1", "--format=%s%n%b").stdout.split("\n")[:2] == [
         "demo: edit dream job (retries)", "Edited-in: tlon-app"]
     code, commits = call("GET", "/agents/demo/commits")
     assert commits["commits"][0]["by"] == "you"
+    assert git(remote, "rev-parse", "HEAD").stdout == git(demo.path, "rev-parse", "HEAD").stdout
+
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 3, "push": False})
+    assert code == 200 and data["committed"] and data["pushed"] is False
+    assert data["push_error"] is None
     assert git(remote, "rev-parse", "HEAD").stdout != git(demo.path, "rev-parse", "HEAD").stdout
 
-    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 3, "push": True})
-    assert code == 200 and data["pushed"] is True and data["push_error"] is None
-    assert git(remote, "rev-parse", "HEAD").stdout == git(demo.path, "rev-parse", "HEAD").stdout
+    # Someone else pushed first: no pull, just `push_error`; the commit goes with a later push.
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(remote), str(other))
+    (other / "NOTE.md").write_text("hi")
+    git(other, "add", "NOTE.md")
+    git(other, "commit", "-q", "-m", "other: note")
+    git(other, "push", "-q")
+    head = git(demo.path, "rev-parse", "HEAD").stdout
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
+    assert code == 200 and data["committed"] and data["pushed"] is False
+    assert data["push_error"] and git(demo.path, "rev-parse", "HEAD~1").stdout == head
+    git(demo.path, "pull", "-q", "--rebase")
+    git(demo.path, "push", "-q")
 
     git(demo.path, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
     code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 4, "push": True})
     assert code == 200 and data["committed"] and data["pushed"] is False
     assert data["push_error"] and str(tmp_path) not in data["push_error"]
     assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": "yes"})[0] == 400
+    assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": None})[0] == 400
     assert registry.get("demo").jobs["dream"]["retries"] == 4
 
 

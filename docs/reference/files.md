@@ -19,7 +19,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 
 `config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file. If an agent is committing at that moment, tlon waits for it (up to 10 seconds) rather than leave the change uncommitted; it never deletes git's lock.
 
-Apps can edit an agent's context files, settings and jobs, and undo changes to context files, through `tlon serve`. Each edit or undo is a commit of only the files it changes (for settings and jobs, `agent.toml`), marked with an `Edited-in: tlon-app` line in its message, and pushed only when the app asks; see [Context files](api.md#context-files) and [Edit a job](api.md#edit-a-job).
+Apps can edit an agent's context files, settings and jobs, and undo changes to context files, through `tlon serve`. Each edit or undo is a commit of only the files it changes (for settings and jobs, `agent.toml`), marked with an `Edited-in: tlon-app` line in its message. Job edits are pushed unless the app says not to; the others only when it asks. See [Context files](api.md#context-files) and [Edit a job](api.md#edit-a-job).
 
 Files you attach to a chat message from an app are saved in the agent's own folder, under `attachments/<YYYY-MM-DD>/`. That folder ignores itself in git, so they aren't committed or pushed. See [Attachments](api.md#attachments).
 

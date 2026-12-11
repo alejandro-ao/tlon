@@ -971,11 +971,12 @@ def pause(name: str, job: str | None, flag: bool) -> dict:
 
 
 def edit_job(name: str, job: str, body: dict) -> dict:
-    """PATCH /agents/<name>/jobs/<job>: `schedule`, `prompt`, `retries`, and `push`."""
+    """PATCH /agents/<name>/jobs/<job>: `schedule`, `prompt`, `retries`, and `push` (true
+    unless false: apps from before it existed expect job edits to be pushed)."""
     agent = _job_of(name, job)
     fields = {k: v for k, v in body.items() if k != "push"}
     try:
-        push = context._push_flag(body)
+        push = context._push_flag({"push": body.get("push", True)})
         result = jobs.edit(agent, job, fields, push)
     except context.Invalid as exc:
         raise HTTPError(400, str(exc), reason="bad_args") from None
