@@ -187,6 +187,7 @@ class Chat:
         self._gen = 0
         self._ended = False  # `closed` event sent
         self._context: dict[str, fingerprints.Seen] | None = None
+        self.started_at: str | None = None  # when the current process started
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self._spawn(cmd, log_mode="w")
@@ -236,6 +237,7 @@ class Chat:
                 self._gen += 1
                 gen = self._gen
                 self.proc = proc
+                self.started_at = _now()
                 self._stderr = ""
         if closed:
             _stop(proc)
@@ -692,11 +694,15 @@ class Chat:
             runs.end(self.id, code, **({"usage": usage} if usage else {}))
 
     def info(self) -> dict:
+        before = self._context
+        now = fingerprints.snapshot(self.agent) if before is not None else None
         return {"chat_id": self.id, "agent": self.agent.name, "harness": self.harness.name,
                 "session_id": self.session_id, "model": self.model, "thinking": self.thinking,
                 "busy": self.busy, "running": self.running, "closed": self.closed,
                 "last_seq": self._seq, "commands": list(self.commands),
-                "context_changed": fingerprints.changed(self.agent, self._context)}
+                "started_at": self.started_at,
+                "context_changed": fingerprints.changed(self.agent, before, now),
+                "context_read": fingerprints.read(before, now)}
 
 
 def _stop(proc: subprocess.Popen) -> int:
