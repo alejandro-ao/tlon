@@ -23,9 +23,9 @@ Coding agents like Tau, pi and Claude Code are good at following instructions, b
 - **One home for all of them.** `~/.tlon` is a single git repository with every agent, a shared `USER.md` about you, and shared skills.
 - **One command per action.** `chat`, `run`, `resume` and `schedule` work the same way for every agent.
 - **Nothing is lost.** Every run is recorded, so you can reopen any conversation later, including ones started by a scheduled job.
-- **Not tied to one tool.** It works with Tau, pi and Claude Code.
+- **Not tied to one tool.** The CLI works with Tau, pi and Claude Code; chatting from apps is Tau-only for now.
 
-It's deliberately small: no framework, no database, no extra dependencies. It only launches harnesses with the right files and keeps track of what ran.
+It's deliberately small: no framework, no database server, no extra dependencies (search keeps a rebuildable SQLite cache). It only launches harnesses with the right files and keeps track of what ran.
 
 ## Quick start
 
@@ -52,7 +52,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | **tlon home** | `~/.tlon`: one git repo with `agents/`, a shared `USER.md`, shared skills and `config.toml`. |
 | **Agent** | A folder with identity files (`AGENTS.md`, `MISSION.md`, `MEMORY.md`, `USER.md`, skills) and an `agent.toml`. |
 | **`agent.toml`** | Tells the CLI which harness and model to use, which files to load, and which jobs to schedule. |
-| **Harness** | The coding agent that does the work: Tau, pi or Claude Code. |
+| **Harness** | The coding agent that does the work: Tau, pi or Claude Code from the CLI; Tau only for chats from apps. |
 | **Run** | One conversation with an agent. Every run gets an id, and `tlon resume <id>` reopens it. |
 | **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd starts it, even if no terminal is open. |
 
