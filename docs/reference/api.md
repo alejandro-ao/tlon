@@ -508,7 +508,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | Route | Does |
 | --- | --- |
 | `POST /api/v1/agents/<name>/chats` `{}` | Starts a new conversation. Returns the chat (201). |
-| `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. |
+| `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. 409 `running` while a run is working in it (see below). |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
 | `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). |
@@ -584,6 +584,15 @@ Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the 
 | 502 | The harness refused or failed: its own text (`"Nothing to compact (no messages yet)"`). A process that stopped gives the last line of what it printed, never a traceback. |
 
 Errors never carry absolute paths: paths in your home folder read `~/…`.
+
+Continuing a conversation that a run is still working in (a run now, retry or resume from the API that's starting or running, a `tlon run`, `tlon resume` or `tlon retry` from the CLI, or a scheduled job) is a 409, so two harness processes never write one session:
+
+```json
+{"error": "run 1f0c2a9b is working in this conversation; open it again once that run ends",
+ "reason": "running", "run_id": "1f0c2a9b…"}
+```
+
+Wait for the run to end (`GET /runs/<run_id>`), then open it again. A new conversation (`{}`) is never refused. While this server is opening a conversation, runs from the API can't start in it either ([Actions](#actions) answer 409, as for an open chat). A run started from the CLI or launchd at the same moment isn't seen until it records its start.
 
 While `export`, `thinking` or `reload` runs, the chat's other requests (messages, `session`, abort, …) wait for it, up to 30 seconds; then they get the 409 `busy` too. While `compact` runs they get the 409 at once, with `command: "compact"` (Tau answers nothing while it compacts), except abort, which stops it.
 
@@ -764,7 +773,7 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
 | `POST /api/v1/agents/<name>/jobs/<job>/run` `{}` | Runs a job now, as `tlon run <name> --job <job>`: its prompt and retries from `agent.toml`. Works while it's paused. 409 if that job is already running (two requests at once start one run; the other gets 409). |
 | `POST /api/v1/agents/<name>/runs` `{"prompt": "…"}` | A one-off run with this prompt, as `tlon run <name> -p`. |
 | `POST /api/v1/runs/<id>/retry` `{}` | Sends it again, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt in a new session; a resume follow-up sends the same message to the same session again. 409 while it, a retry of it, its job or its conversation is busy (or open in a chat); 400 for a chat or a prompt longer than tlon keeps. |
-| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open (send the message there), or a run is starting or still working in it. |
+| `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open or is opening it (send the message there), or a run is starting or still working in it. |
 | `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job, plus `warning` if pausing [doesn't apply yet](#pause-and-resume-jobs). |
 | `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
 | `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}` (and `warning`, as above). 400 if it has none. |

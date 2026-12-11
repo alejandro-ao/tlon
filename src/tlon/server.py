@@ -59,13 +59,15 @@ RUNS_LIMIT = 100
 AROUND = 2  # turns before and after the one `around_turn` asks for
 MAX_BODY = 1024 * 1024
 START_TIMEOUT = 15  # seconds for a started run to record itself
-# Starting runs (run now, retry, resume). `_STARTS` is held only to check that a target is
-# free, claim it and spawn the process, so two requests at once (a double click, Retry in a
-# notification and on the page) can't both start one; never while a run records its start, so
-# unrelated starts don't wait on each other. A run's claims last until it has recorded its
-# start (from then on runs.jsonl says it's running).
+# Starting runs (run now, retry, resume) and opening chats on a saved session. `_STARTS` is
+# held only to check that a target is free, claim it and (for a run) spawn the process, so two
+# requests at once (a double click, Retry in a notification and on the page) can't both start
+# one; never while a run records its start or a chat's harness starts, so unrelated starts
+# don't wait on each other. A run's claims last until it has recorded its start (from then on
+# runs.jsonl says it's running); a chat's, until it's open (then `Chats` has it).
 _STARTS = threading.Lock()
 _CLAIMS: dict[tuple[str, ...], str] = {}  # ("job", agent, job), ("session", id), ("retry", id)
+_OPENING: dict[str, int] = {}  # session id: chats being opened on it
 
 
 class NotFound(LookupError):
@@ -666,7 +668,9 @@ def _int(query: dict, key: str, default: int, low: int, high: int) -> int:
 
 
 def open_chat(chats: Chats, name: str, body: dict) -> dict:
-    """Start a chat with an agent, or continue one of its conversations (`session_id`)."""
+    """Start a chat with an agent, or continue one of its conversations (`session_id`). A
+    conversation a headless run is working in can't be opened (409 `running`): two harness
+    processes would write one session file."""
     try:
         agent = registry.get(name)
     except AgentError as exc:
@@ -680,10 +684,36 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
                 r.get("session_id") == session_id and r.get("agent") == name
                 for r in runs.history()):
             raise NotFound(f"{name} has no recorded session {session_id!r}")
+        with _STARTS:
+            # Joining a chat this server has open (or is opening) on it: `Chats` shares it.
+            if not (any(c.session_id == session_id for c in chats.all())
+                    or _OPENING.get(session_id)):
+                _no_run_in(session_id)
+            _OPENING[session_id] = _OPENING.get(session_id, 0) + 1
     try:
         return chats.open(name, session_id).info()
     except AgentError as exc:  # the harness's own words may hold `/command`s: folders only
         raise AgentError(scrub(str(exc), *_folder_of(name), others=False)) from None
+    finally:
+        if session_id is not None:
+            with _STARTS:
+                _OPENING[session_id] -= 1
+                if not _OPENING[session_id]:
+                    del _OPENING[session_id]
+
+
+def _no_run_in(session_id: str) -> None:
+    """409 `running` if a run is working in the session: one this server is starting, or a
+    recorded one still running (started here, by the CLI or by launchd). This server's own
+    chats don't count: `Chats` gives one chat per session."""
+    run_id = _CLAIMS.get(("session", session_id))
+    if run_id is None:
+        busy = _running(lambda r: r.get("session_id") == session_id
+                        and not (r.get("mode") == "chat" and r.get("pid") == os.getpid()))
+        run_id = busy["run_id"] if busy else None
+    if run_id:
+        raise HTTPError(409, f"run {run_id[:8]} is working in this conversation; open it "
+                             "again once that run ends", reason="running", run_id=run_id)
 
 
 # Agent settings and Tau's models
@@ -903,8 +933,8 @@ def retry_run(chats: Chats, ref: str) -> dict:
 
 
 def _session_free(chats: Chats, session_id: str | None) -> None:
-    """409 if a chat has the session open, or a run is working in it."""
-    if any(c.session_id == session_id for c in chats.all()):
+    """409 if a chat has the session open (or is opening it), or a run is working in it."""
+    if any(c.session_id == session_id for c in chats.all()) or _OPENING.get(session_id or ""):
         raise HTTPError(409, "the conversation is open in a chat; send the message there")
     run_id = _CLAIMS.get(("session", session_id or ""))
     if run_id is None:

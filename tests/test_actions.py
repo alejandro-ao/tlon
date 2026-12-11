@@ -581,7 +581,19 @@ def test_a_resume_being_started_holds_its_session(tmp_path, monkeypatch, call):
     time.sleep(0.5)
     code, data = call("POST", "/runs/done-1/resume", {"message": "more"})
     assert code == 409 and "busy with run" in data["error"]
+    with pytest.raises(server.HTTPError) as caught:  # a chat can't open it either
+        server.open_chat(server.Chats(), "demo", {"session_id": "done-1"})
+    assert caught.value.code == 409 and caught.value.extra["reason"] == "running"
     slow.join()
     assert first["r"][0] == 202
     finished(first["r"][1]["run_id"])
 
+
+def test_a_chat_being_opened_holds_its_session(tmp_path, monkeypatch, call):
+    agent(tmp_path)
+    runs.start("done-1", agent="demo", harness="tau", session_id="done-1", mode="run",
+               prompt="Write a post.")
+    runs.end("done-1", 0)
+    monkeypatch.setitem(server._OPENING, "done-1", 1)
+    code, data = call("POST", "/runs/done-1/resume", {"message": "more"})
+    assert code == 409 and "open in a chat" in data["error"]

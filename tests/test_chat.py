@@ -282,6 +282,33 @@ def test_continue_a_recorded_conversation(tmp_path, monkeypatch, api):
         chat["chat_id"]
 
 
+def test_a_conversation_a_run_is_working_in_cant_be_opened(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    runs.start("old", agent="demo", harness="tau", session_id="sess-1", mode="run", prompt="x")
+    runs.end("old", 1)
+    # A headless run (the CLI, launchd, or run now) resuming it: its process is alive.
+    runs.start("bg-run-1", agent="demo", harness="tau", session_id="sess-1", mode="resume",
+               prompt="carry on")
+    code, data = api("POST", "/api/v1/agents/demo/chats", {"session_id": "sess-1"})
+    assert code == 409 and data["reason"] == "running" and data["run_id"] == "bg-run-1"
+    assert "bg-run-1" in data["error"] and api.chats.all() == []
+    runs.end("bg-run-1", 0)
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {"session_id": "sess-1"})
+    assert code == 201 and chat["session_id"] == "sess-1"
+    # The chat's own run doesn't block a second window: it shares the chat.
+    assert api("POST", "/api/v1/agents/demo/chats", {"session_id": "sess-1"})[1]["chat_id"] == \
+        chat["chat_id"]
+    assert api("DELETE", f"/api/v1/chats/{chat['chat_id']}") == (200, {})
+
+    # A run this server is starting in it, before it has recorded its start, counts too.
+    monkeypatch.setitem(server._CLAIMS, ("session", "sess-1"), "starting-1")
+    code, data = api("POST", "/api/v1/agents/demo/chats", {"session_id": "sess-1"})
+    assert code == 409 and data["reason"] == "running" and data["run_id"] == "starting-1"
+    # A new conversation is never blocked.
+    assert api("POST", "/api/v1/agents/demo/chats", {})[0] == 201
+
+
 def test_chat_errors(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)
     registry.add(make_agent(tmp_path / "a"))
