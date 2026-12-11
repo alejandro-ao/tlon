@@ -29,7 +29,7 @@ Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 | Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409. Error messages never show an absolute path: the agent's folder reads as its name (`content-bot/agent.toml`), your home folder as `~`, the tlon home as `~/.tlon`, and any other absolute path as `…`.
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
 
 ## Routes
 
@@ -583,7 +583,7 @@ Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the 
 | 409 `reason: "taken"` | `export` when the name and 998 numbered ones are all taken |
 | 502 | The harness refused or failed: its own text (`"Nothing to compact (no messages yet)"`). A process that stopped gives the last line of what it printed, never a traceback. |
 
-Errors never carry absolute paths: paths in your home folder read `~/…`.
+Errors never show your home folder: paths in it read `~/…`, and the agent's folder reads as its name. A harness's own words may still name a path outside your home folder.
 
 Continuing a conversation that a run is still working in (a run now, retry or resume from the API that's starting or running, a `tlon run`, `tlon resume` or `tlon retry` from the CLI, or a scheduled job) is a 409, so two harness processes never write one session:
 

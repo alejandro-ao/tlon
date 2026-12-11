@@ -485,11 +485,38 @@ def no_paths(data: dict, tmp_path) -> str:
     return error
 
 
-def test_a_run_that_cant_start_names_no_paths(tmp_path):
+def test_a_run_that_cant_start_names_no_paths(tmp_path, monkeypatch):
     broken(tmp_path)
     with pytest.raises(server.AgentError, match="didn't start") as caught:
         server.start_run("demo", ["run", "demo", "-p", "-"], "x")
     assert "demo/agent.toml" in no_paths({"error": str(caught.value)}, tmp_path)
+
+    # Commands and URLs in the CLI's words stay as they are; only folders are shortened.
+    fake = tmp_path / "says"
+    fake.write_text(f"#!/bin/sh\necho 'tlon: run /login first, see https://x.test/a/b "
+                    f"or {tmp_path}/a/notes' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake))
+    with pytest.raises(server.AgentError) as caught:
+        server.start_run("demo", ["run", "demo", "-p", "-"], "x")
+    assert str(caught.value) == ("the run didn't start: run /login first, see "
+                                 "https://x.test/a/b or demo/notes")
+
+
+def test_scrub_replaces_only_whole_folders(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/Users/al")
+    message = "/Users/al/x, /Users/alice/y, '/Users/al' and /Users/al: done; /Users/al"
+    assert server.scrub(message, others=False) == \
+        "~/x, /Users/alice/y, '~' and ~: done; ~"
+    assert server.scrub("/Users/alice/y") == "…"
+
+
+def test_raw_errors_shorten_the_home_folder(tmp_path, call):
+    agent(tmp_path)
+    home = os.environ["HOME"]
+    code, data = call("GET", f"/agents/demo/raw?path={home}/x.txt")
+    assert code == 403 and data["reason"] == "outside"
+    assert home not in data["error"] and "'~/x.txt'" in data["error"]
 
 
 def test_agent_errors_name_no_paths(tmp_path, call):
@@ -583,6 +610,19 @@ def test_edit_job_route_commits_as_yours_and_pushes_by_default(tmp_path, call):
     assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": "yes"})[0] == 400
     assert call("PATCH", "/agents/demo/jobs/dream", {"retries": 1, "push": None})[0] == 400
     assert registry.get("demo").jobs["dream"]["retries"] == 4
+
+
+def test_edit_job_warning_names_no_paths(tmp_path, monkeypatch, call):
+    demo = agent(tmp_path)
+
+    def fail(agent, job):
+        raise server.AgentError(f"launchctl couldn't load {demo.path}/x.plist: {tmp_path}/y")
+
+    monkeypatch.setattr(jobs.launchd, "reinstall", fail)
+    code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
+    assert code == 200 and data["changed"]
+    assert data["warning"].startswith("launchctl couldn't load demo/x.plist")
+    assert str(tmp_path) not in data["warning"]
 
 
 # Starts don't wait on each other

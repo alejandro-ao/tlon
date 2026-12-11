@@ -306,6 +306,7 @@ def _agent_or_none(name: str | None) -> Agent | None:
 
 
 ABSOLUTE = re.compile(r"(?<![\w.~])/[^\s'\"]+")
+PATH_END = r"""[/\s'"`:,;)\]]|$"""  # what may follow a whole path in a message
 
 
 def _signature_of(file: Path | None) -> tuple | None:
@@ -320,7 +321,9 @@ def _signature_of(file: Path | None) -> tuple | None:
 def scrub(message: str, *roots, others: bool = True) -> str:
     """A message without absolute paths: known folders (even with spaces in them) become
     short names, `~` for the home folder; whatever is left, `…` (unless `others` is False:
-    then only the known folders are replaced, for messages that may hold `/command`s)."""
+    then only the known folders are replaced, for messages that may hold `/command`s or
+    URLs). A known folder is replaced only as a whole path: `/Users/al` in `/Users/alice`
+    stays."""
     known = {}
     for root, name in [*roots, (Path.home(), "~"), (paths.home(), "~/.tlon")]:
         if root:
@@ -328,7 +331,8 @@ def scrub(message: str, *roots, others: bool = True) -> str:
                 known.setdefault(spelling.rstrip("/"), name)
     for spelling in sorted(known, key=len, reverse=True):
         if len(spelling) > 1:
-            message = message.replace(spelling, known[spelling])
+            whole = re.compile(rf"(?<![\w.~/]){re.escape(spelling)}(?={PATH_END})")
+            message = whole.sub(lambda _, name=known[spelling]: name, message)
     return ABSOLUTE.sub("…", message) if others else message
 
 
@@ -866,7 +870,9 @@ def _started(agent: str, proc: subprocess.Popen, run_id: str, err: Path, stdin: 
             lines = [line for line in err.read_text(encoding="utf-8").splitlines()
                      if line.strip()]
             reason = lines[-1].removeprefix("tlon: ") if lines else f"exit {proc.returncode}"
-            raise AgentError(scrub(f"the run didn't start: {reason}", *_folder_of(agent)))
+            # The CLI's own words may hold `/login`-style commands or URLs: folders only.
+            raise AgentError(scrub(f"the run didn't start: {reason}", *_folder_of(agent),
+                                   others=False))
         if time.monotonic() > deadline:
             # Stop it (and its harness: same process group), so it can't start late, unseen.
             try:
@@ -987,7 +993,10 @@ def edit_job(name: str, job: str, body: dict) -> dict:
         raise HTTPError(exc.code, _scrubbed(exc, name), **{"reason": reason, **exc.extra}) \
             from None
     roots = _folder_of(name)
-    return {"job": status.job_summary(registry.get(name), job), **scrub_push(result, *roots)}
+    result = scrub_push(result, *roots)
+    if result.get("warning"):  # launchctl's words: may name the plist's path
+        result = {**result, "warning": scrub(result["warning"], *roots)}
+    return {"job": status.job_summary(registry.get(name), job), **result}
 
 
 def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
@@ -1215,6 +1224,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, data) -> None:
+        """Send JSON. As a last guard, an error's home folder and tlon home (whole paths)
+        read as `~` and `~/.tlon`, whichever route it came from."""
+        if isinstance(data, dict) and isinstance(data.get("error"), str):
+            data = {**data, "error": _home_short(data["error"])}
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -1263,23 +1276,23 @@ class Handler(BaseHTTPRequestHandler):
         return parts[2:], query
 
     def _answer(self, code: int, work) -> None:
-        """Send `work()`'s JSON, or its error. Routes scrub their own errors; as a last
-        guard, the home folder and the tlon home in any error read as `~` and `~/.tlon`."""
+        """Send `work()`'s JSON, or its error. Routes scrub their own errors (`_send` also
+        shortens the home folders in every one)."""
         try:
             self._send(code, work())
         except NotFound as exc:
-            self._send(404, {"error": _home_short(str(exc).strip("'\""))})
+            self._send(404, {"error": str(exc).strip("'\"")})
         except BadRequest as exc:
-            self._send(400, {"error": _home_short(str(exc))})
+            self._send(400, {"error": str(exc)})
         except Forbidden as exc:
-            self._send(403, {"error": _home_short(str(exc))})
+            self._send(403, {"error": str(exc)})
         except HTTPError as exc:
-            self._send(exc.code, {"error": _home_short(str(exc)), **exc.extra})
+            self._send(exc.code, {"error": str(exc), **exc.extra})
         except Busy as exc:  # a command that needs the agent idle, or one holding the chat
             self._send(409, {"error": str(exc), "reason": "busy",
                              **({"command": exc.command} if exc.command else {})})
         except AgentError as exc:  # the harness failed to start or answer
-            self._send(502, {"error": _home_short(str(exc))})
+            self._send(502, {"error": str(exc)})
         except OSError as exc:  # without the folders it's in
             name = Path(str(exc.filename)).name if exc.filename else ""
             self._send(500, {"error": (exc.strerror or type(exc).__name__)
