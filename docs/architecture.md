@@ -186,6 +186,8 @@ sequenceDiagram
     T-->>C: events (stdout reader thread)
     C->>C: copy to log, rpc_events, _track, _emit
     S-->>A: SSE id: seq, data: event
+    Note over C,T: first turn over: get_state → sessionName
+    C->>C: titles.set_model_title, title event
     Note over C: idle past --idle-limit
     C->>T: close stdin, wait, kill after 10 s
     C->>C: runs.end with usage from the log
@@ -196,6 +198,7 @@ The life of a chat, part by part:
 - **Start**: `server.open_chat` checks the session belongs to the agent, and refuses with 409 `running` (with `run_id`) while a run is working in it: one this server is starting, or a recorded running one from the API, the CLI or launchd (`_no_run_in`), since two harness processes would write one session file. That check and the open are atomic with API run starts: under `_STARTS`, the open marks the session in `_OPENING`, and resume and retry treat that like an open chat. `Chats.open` returns an open chat of that session if there is one, so two windows share it. `Chat.__init__` spawns the process, asks `get_state` (60 s), snapshots fingerprints and records the run. A continued session also gets `resumed_from_session` and starts with the model last picked in it (`chat.chosen_model`).
 - **Events**: a reader thread per process copies every stdout line to `logs/<agent>/<chat_id>.jsonl`, matches `response` lines to requests by id (`tlon-<n>`), and turns the rest into app events with `harness.rpc_events` (`partial`, `step`, `tool_start`, `tool_output`, `tool_end`, `queue`, `activity`, `busy`, `error`). `Chat._track` adds tool timing and marks writes to context files; `_emit` numbers events (`seq`) and keeps the last 5,000. `Handler._events` streams them as SSE from `?after=` or `Last-Event-ID`, with a ping every 15 s.
 - **Messages**: `Chat.say` sends `prompt`, or `steer` while `busy`. Attachments are already saved by the upload route and listed in the text (`threads.attach`).
+- **Naming**: Tau names a session itself after its first message (its model, no tools), and `get_state` returns that name as `sessionName`. tlon adds no model call; it listens for that name. When `Chat.__init__` finds a session with no turns of yours (`_has_turns`, which also counts tlon's runs when the file is gone), the first `say` starts a naming thread (`_await_name`). Once the turn is over, the thread asks `get_state` every second for up to 10 s, on the chat's own process. `_take_name` keeps the name as the first run's `model_title` (`titles.set_model_title`, which loses to a title you set, even one set meanwhile), calls `search.changed()`, and emits a `title` event. With `auto_title: false` on that message, `titles.decline` notes `auto_title: false` on the first run, and tlon ignores Tau's name from then on.
 - **Commands**: `/session`, `/compact`, `/thinking`, `/export`, `/reload` (`Tau.commands`, `server.run_command`). Those that need the agent idle hold the chat alone (`Chat._alone`, see [the chat gate](#the-chat-gate)). Stop during `/compact` kills the process and starts it again on the same session (`Chat.abort`, `_release`).
 - **Model and thinking**: `Chat.set_model` and `set_thinking` hold `_SWITCH` and wrap the RPC call in `_kept(harness.model_settings())`, which puts Tau's `providers.json` back as it was, so the switch stays in this conversation. `set_model` also notes `model_choice` on the run.
 - **Reload**: `Chat.reload` reads `agent.toml` again, retires the process (`_retire` bumps the generation, so the old reader only drains to the log), spawns a new one on the same session (log appended), and returns `fingerprints.compare`. `fingerprints` hashes what a harness reads at start (context files, each skill's `SKILL.md`), so a chat can tell what changed since its process started.
@@ -212,7 +215,7 @@ See [Chat](reference/api.md#chat) for the routes and events.
 2. `harness.messages`: the current branch of the session tree (`threads.branch`) as plain messages (`threads.pi_messages`, `claude_messages`).
 3. `threads.steps` (the older flat list) and `threads.turns`: your message, the agent's work, its reply. A user message mid-work with no new run in between is a steer; `live` (a run still `running`) marks an unfinished last turn `running`.
 4. If the sent turns touched files, `changes.files_of` reconstructs them (cached per session and file version) and `changes.annotate` adds line counts and `context`.
-5. Title: `titles.custom()`, else `titles.automatic` (the first run's prompt, else the session's first message).
+5. Title: `titles.custom()`, else `titles.automatic`: the name a chat heard (`model_title`), else the first run's prompt, else the name in Tau's index (`Harness.session_name`, which reads `index.jsonl` beside the session file, cached per file version; for conversations tlon didn't hear named, unless `auto_title` was false), else the session's first message. `title_source` says which (`custom`, `model`, `prompt`, `message`, `job`).
 
 Search (`search.sync`) reads the same turns into its index. See [Threads](reference/api.md#threads) and [Files a conversation changed](reference/api.md#files-a-conversation-changed).
 
@@ -237,7 +240,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `images` | `/image`: images from anywhere in your home folder, recognised by their bytes. Uses `attachments`. |
 | `exports` | Picks and reserves the `~/Downloads/<title>.html` file for a chat's `/export`. No tlon imports. |
 | **Chats** | |
-| `chat` | `Chat` (one harness RPC process, one run, its event list, its slash commands) and `Chats` (every chat the server holds, the idle reaper). Uses `harnesses`, `runs`, `registry`, `context`, `fingerprints`, `exports`. |
+| `chat` | `Chat` (one harness RPC process, one run, its event list, its slash commands, waiting for the session's name) and `Chats` (every chat the server holds, the idle reaper). Uses `harnesses`, `runs`, `registry`, `context`, `fingerprints`, `exports`, `titles`, `search`. |
 | `fingerprints` | Hashes of what a harness reads at start (context files, each skill's `SKILL.md`), so a chat can tell what changed since its process started (`context_changed`, `context_read`, `/reload`). Uses `manifest`. |
 | `taumodels` | `GET /tau/models`: asks a short-lived `tau --mode rpc` under a temporary `TAU_HOME`, with a `tau providers` fallback and a five-minute cache. Uses `harnesses`, `chat` (`_model`, `_tidy`). |
 | **Runs and threads** | |
@@ -245,7 +248,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `status` | What `tlon status` and the dashboard show: `run_summary` (status `running`, `lost`, `ok`, `failed` or `stopped`, plus `retrying`), health, jobs, git. Uses `registry`, `runs`, `jobs`, `launchd`, `harnesses`, `schedule`. |
 | `threads` | Harness session files as plain messages (`pi_messages`, `claude_messages`), then as `steps` and `turns`; tool call titles and diffs. No tlon imports. |
 | `changes` | Files a conversation wrote or edited, reconstructed per turn or per chat (`files_of`, `scope`), what a turn learned, and undoing a turn's change to a context file. Uses `threads`, `context`, `attachments`. |
-| `titles` | Automatic titles and the ones you set (`titles.json`). Uses `paths`, `threads`. |
+| `titles` | Automatic titles (`automatic`, `source`; Tau's name as `model_title`, `decline`) and the ones you set (`titles.json`). Uses `paths`, `threads`, `runs`, `harnesses`. |
 | `search` | The SQLite FTS5 index (`.cache/search.db`) over every recorded session, its sync, query parsing and ranking. Uses `runs`, `threads`, `titles`, `status`, `harnesses`, `registry`. |
 | **Context and git** | |
 | `context` | Context files' reads, history, commits and diffs; and every temp-index commit (`_commit_tree`, `_land`): `save`, `revert`, `undo_change`, and `settings.save` and `jobs.edit` through its helpers. Uses `runs`, `threads`. |
@@ -257,7 +260,7 @@ One row per module: what it owns, then what it uses from tlon.
 | **Agents and settings** | |
 | `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` (imported inside `load`). |
 | `registry` | Which agents exist: folders under `agents/` plus the `[agents]` table of `config.toml`; `get`, `add`, `remove`, `delete`. Uses `manifest`, `home`, `paths`. |
-| `harnesses` | One adapter class per harness (`Tau`, `Pi`, `Claude`) behind the `Harness` protocol: command lines, event parsing, session files, RPC events; also `prepare` (makes `outputs/`) and `workspace_prompt`. Uses `threads`, `paths`. |
+| `harnesses` | One adapter class per harness (`Tau`, `Pi`, `Claude`) behind the `Harness` protocol: command lines, event parsing, session files and names (`session_name`), RPC events; also `prepare` (makes `outputs/`) and `workspace_prompt`. Uses `threads`, `paths`. |
 | `settings` | `GET/PUT /agents/<name>/settings` for Tau agents: rewrites only a few keys of `agent.toml` and commits it. Uses `context` (its private git helpers), `jobs`, `manifest`, `harnesses`, `paths`. |
 | **Helpers and data** | |
 | `paths` | Every path in the tlon home, from `TLON_HOME`. No tlon imports. |
@@ -291,7 +294,7 @@ About `templates/`: `tlon new` (`create.create`) writes an agent's `AGENTS.md` (
 | Temporary Tau homes | `$TMPDIR/tlon-tau-*`, removed after each models ask; ones over an hour old (a killed tlon) are swept | `taumodels._scratch_home`, `_sweep` |
 | Exports | `~/Downloads/<title>.html`, reserved empty by tlon, written by Tau | `exports.reserve` |
 
-In-memory caches, all keyed by file version or with a TTL: parsed sessions (`server._messages_of`, `_opening_of`), log usage (`status._log_usage`), fingerprints (`fingerprints._digest`), reconstructed files (`changes._CACHE`), Tau's models (`taumodels._CACHE`, 5 minutes), and the last search sync (`search._SYNCED`, 1.5 s).
+In-memory caches, all keyed by file version or with a TTL: parsed sessions (`server._messages_of`, `_opening_of`), Tau's session names (`harnesses._index_titles`), log usage (`status._log_usage`), fingerprints (`fingerprints._digest`), reconstructed files (`changes._CACHE`), Tau's models (`taumodels._CACHE`, 5 minutes), and the last search sync (`search._SYNCED`, 1.5 s).
 
 ### Git
 
@@ -415,12 +418,12 @@ pi's session folder is hardcoded to `~/.pi/agent/sessions` (`Pi.session_file`).
 
 ### Testing
 
-`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture returns its calls), and runs `home.ensure`. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
+`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture yields its calls), and runs `home.ensure`. After the test, it waits for chats still waiting for a session's name (`chat.wait_for_names`), so no naming thread writes to a home that is gone. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
 
 No test runs a real harness. They put a fake one first on `PATH`:
 
 - `test_cli.fake_tau`: a shell script that records its argv, prints sample JSON events in print mode, and adds a session that `tau sessions` lists in interactive mode. Used by most CLI, job, status and action tests.
-- `test_chat.FAKE_RPC` (`fake_rpc_tau`): a Python script that plays Tau's RPC mode (commands, events, slow starts, failures) for chat tests.
+- `test_chat.FAKE_RPC` (`fake_rpc_tau`): a Python script that plays Tau's RPC mode (commands, events, slow starts, failures) for chat tests. Like Tau, it names a session after its first prompt (`sessionName`; `FAKE_TAU_NAME`, `FAKE_TAU_NAME_DELAY`).
 - `test_settings.FAKE_TAU`: plays `tau --mode rpc` and `tau providers` for the models ask, and can write to its `TAU_HOME` to prove the real one stays untouched.
 
 Run the checks with uv:
