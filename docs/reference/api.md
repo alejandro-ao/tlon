@@ -127,9 +127,12 @@ Every conversation in the run history is listed, however old. `title` is the one
   "runs": ["…run summaries, oldest first…"],
   "live": false,
   "turn_total": 3, "from_turn": 0, "to_turn": 3, "turns": ["…turns, oldest first…"],
-  "total": 107, "since": 0, "steps": ["…the same conversation as a flat list…"]
+  "total": 107, "since": 0, "steps": ["…the same conversation as a flat list…"],
+  "subagents": ["…its subagents' summaries, oldest first…"]
 }
 ```
+
+`subagents` lists every [subagent](#subagents) the conversation started (empty when none, or for a harness without them).
 
 #### Turns
 
