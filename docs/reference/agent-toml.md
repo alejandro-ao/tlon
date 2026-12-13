@@ -19,7 +19,7 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt` and `[models] tau`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -30,6 +30,7 @@ For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `work
 | `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
 | `models` | table | no | Model to use for each harness. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
+| `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
 
 ## `[models]`
@@ -44,6 +45,18 @@ claude = "sonnet"                  # → --model sonnet (an alias or a full mode
 ```
 
 For Tau, a value without `/` is passed as just `--model`. Without an entry, the harness uses its own default.
+
+## `[subagents]`
+
+Tau agents can hand a task to a subagent: a helper agent with the same model and tools that works on its own and reports back.
+
+```toml
+[subagents]
+enabled = true   # default: config.toml's [defaults] subagents, else Tau's own setting (on)
+max_depth = 2    # 1 to 3: how many levels of subagents; default: Tau's own (2)
+```
+
+With `max_depth = 1` only the agent itself starts subagents; with 2, its subagents may start one more level. At most 4 run at once. Applies to chats and scheduled runs; a run ends only after its background subagents finish. Other harnesses ignore it.
 
 ## `[jobs.<name>]`
 

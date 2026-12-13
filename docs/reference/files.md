@@ -4,7 +4,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 
 | Path | What | In git? |
 | --- | --- | --- |
-| `config.toml` | `[defaults]` harness and models for new agents; `[agents]`, the agents kept outside the home (name → folder) | Yes |
+| `config.toml` | `[defaults]` harness and models for new agents, and `subagents` (true/false), the default for agents that don't set it; `[agents]`, the agents kept outside the home (name → folder) | Yes |
 | `USER.md` | About you; every agent's `USER.md` links here | Yes |
 | `shared/skills/dreaming/` | The dreaming skill agents link to | Yes |
 | `agents/<name>/` | One agent each; found automatically | Yes |
@@ -23,7 +23,7 @@ Apps can edit an agent's context files, settings and jobs, and undo changes to c
 
 Files you attach to a chat message from an app are saved in the agent's own folder, under `attachments/<YYYY-MM-DD>/`. That folder ignores itself in git, so they aren't committed or pushed. See [Attachments](api.md#attachments).
 
-Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`). The run history only keeps their ids; `tlon serve` reads the files to show [threads](api.md#threads).
+Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`, with each session's subagents in a `<session>.subagents/` folder beside it). The run history only keeps their ids; `tlon serve` reads the files to show [threads](api.md#threads).
 
 ## A run record
 

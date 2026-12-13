@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
-from tlon import AgentError, paths, threads
+from tlon import AgentError, paths, subagents, threads
 from tlon.manifest import Agent
 
 NAMES = ("tau", "pi", "claude")
@@ -112,9 +112,15 @@ def _events(output: str):
 
 def pi_usage(output: str) -> dict:
     """Usage from a Pi-style event stream (Tau, pi): each finished assistant message carries
-    its model and that call's tokens and cost."""
+    its model and that call's tokens and cost; each subagent's end (Tau), what it spent."""
     model, tokens, cost = None, 0, 0.0
     for event in _events(output):
+        if event.get("type") == "extension_event" and event.get("extension") == "subagents" \
+                and event.get("event") == "subagent_end" and isinstance(event.get("data"), dict):
+            spent = subagents.plain(event["data"])
+            tokens += spent["tokens"]
+            cost += spent["cost_usd"] or 0.0
+            continue
         message = event.get("message")
         if event.get("type") != "message_end" or not isinstance(message, dict):
             continue
@@ -280,6 +286,21 @@ def pi_rpc_events(event: dict, root: Path | None = None) -> list[dict]:
         return [{"type": "busy", "busy": False}]
     if kind == "rpc_error":
         return [{"type": "error", "text": str(event.get("error", "unknown error"))}]
+    if kind == "extension_event" and event.get("extension") == "subagents":
+        return _subagent_events(event.get("event"), event.get("data"))
+    return []
+
+
+def _subagent_events(name, data) -> list[dict]:
+    """Tau's subagents extension: a subagent started, moved on or ended (its whole summary
+    each time), or the chat's subagent settings changed."""
+    if not isinstance(data, dict):
+        return []
+    if name in ("subagent_start", "subagent_update", "subagent_end"):
+        return [{"type": "subagent", "subagent": subagents.plain(data)}]
+    if name == "subagents_settings":
+        return [{"type": "subagents_settings", "enabled": bool(data.get("enabled")),
+                 "max_depth": data.get("maxDepth")}]
     return []
 
 

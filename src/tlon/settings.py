@@ -1,9 +1,10 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`, `context`
-and `workspace_prompt`. A save rewrites just those lines (comments, jobs and order stay as
-written, as `jobs.rewrite` does for a job), checks that the result loads, and commits only
-agent.toml the way context-file saves are committed (`context.save`). Nothing else is written:
+Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`, `context`,
+`workspace_prompt`, and `[subagents] enabled` and `max_depth`. A save rewrites just those
+lines (comments, jobs and order stay as written, as `jobs.rewrite` does for a job), checks that
+the result loads, and commits only agent.toml the way context-file saves are committed
+(`context.save`). Nothing else is written:
 never a context file, never CLAUDE.md. See docs/reference/api.md for the JSON.
 """
 
@@ -15,7 +16,7 @@ import tomllib
 from collections import OrderedDict
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, manifest, paths
+from tlon import AgentError, harnesses, jobs, manifest, paths, subagents
 from tlon.context import (
     TRAILER,
     WRITING,
@@ -40,7 +41,11 @@ from tlon.context import (
     _write,
 )
 
-FIELDS = ("description", "model", "context", "workspace_prompt")  # in `changes` order
+FIELDS = ("description", "model", "context", "workspace_prompt", "subagents",
+          "subagents_depth")  # in `changes` order
+# Fields kept in a table of agent.toml: field -> (table, key).
+TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
+          "subagents_depth": ("subagents", "max_depth")}
 BODY = {"base", "dry_run", "push", *FIELDS}
 SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
 
@@ -65,10 +70,14 @@ def _remember(text: str) -> str:
 def _values(data: dict) -> dict:
     """The editable fields as agent.toml (parsed) says, with their defaults."""
     models = data.get("models")
+    subagents = data.get("subagents")
+    subagents = subagents if isinstance(subagents, dict) else {}
     return {"description": data.get("description", ""),
             "model": models.get("tau") if isinstance(models, dict) else None,
             "context": data.get("context", []),
-            "workspace_prompt": data.get("workspace_prompt", True)}
+            "workspace_prompt": data.get("workspace_prompt", True),
+            "subagents": subagents.get("enabled"),
+            "subagents_depth": subagents.get("max_depth")}
 
 
 def _shown(folder: Path) -> str:
@@ -163,6 +172,10 @@ def read(name: str, folder: Path) -> dict:
         "context_files": [_context_file(root, c) for c in context],
         "skills": _skills(root, data.get("skills")),
         "workspace_prompt": values["workspace_prompt"] is not False,
+        "subagents": values["subagents"] if isinstance(values["subagents"], bool) else None,
+        "subagents_depth": values["subagents_depth"]
+        if isinstance(values["subagents_depth"], int) else None,
+        "subagents_default": subagents.default_enabled(),
         "workspace_prompt_text": prompt.read_text(encoding="utf-8") if prompt.is_file()
         else None,
         "folder": _shown(root), "in_home": paths.in_home(root),
@@ -201,13 +214,16 @@ def _region(lines: list[str], start: int) -> tuple[dict[str, tuple[int, int]], i
 def _literal(value) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
     if isinstance(value, list):
         return "[" + ", ".join(jobs.toml_string(v) for v in value) + "]"
     return jobs.toml_string(value)
 
 
 FIELD_OF_KEY = {"description": "description", "context": "context", "tau": "model",
-                "workspace_prompt": "workspace_prompt"}
+                "workspace_prompt": "workspace_prompt", "enabled": "subagents",
+                "max_depth": "subagents_depth"}
 
 
 class Unsafe(AgentError):
@@ -282,41 +298,44 @@ def _drop_top(lines: list[str], key: str) -> None:
         del lines[first:end + 1]
 
 
-def _models_header(lines: list[str]) -> int | None:
-    return next((i for i, line in enumerate(lines) if jobs._header(line) == "models"), None)
+def _table_header(lines: list[str], table: str) -> int | None:
+    return next((i for i, line in enumerate(lines) if jobs._header(line) == table), None)
 
 
-def _set_model(lines: list[str], model: str | None) -> None:
-    header = _models_header(lines)
+def _set_tabled(lines: list[str], field: str, value) -> None:
+    """Set (or, with None, drop) a key of a table such as `[models]`; an emptied table
+    goes, unless it keeps comments."""
+    table, key = TABLED[field]
+    header = _table_header(lines, table)
     if header is None:
         top, last, nxt = _region(lines, -1)
-        if any(k == "models" or k.startswith("models.") for k in top):
-            raise Unsafe("model", "agent.toml sets `models` on one line; edit agent.toml by "
-                                  "hand")
-        if model is None:
+        if any(k == table or k.startswith(f"{table}.") for k in top):
+            raise Unsafe(field, f"agent.toml sets `{table}` on one line; edit agent.toml by "
+                                "hand")
+        if value is None:
             return
         if nxt < len(lines):  # before the first table, and the comments just above it
             at = nxt
             while at > 0 and lines[at - 1].strip().startswith("#"):
                 at -= 1
-            block = ["[models]", f"tau = {_literal(model)}", ""]
+            block = [f"[{table}]", f"{key} = {_literal(value)}", ""]
             if at > 0 and lines[at - 1].strip():
                 block.insert(0, "")
             lines[at:at] = block
         else:
-            lines[last + 1:last + 1] = ["", "[models]", f"tau = {_literal(model)}"]
+            lines[last + 1:last + 1] = ["", f"[{table}]", f"{key} = {_literal(value)}"]
         return
     found, last, nxt = _region(lines, header)
-    if model is not None:
-        line = f"tau = {_literal(model)}"
-        if "tau" in found:
-            _replace(lines, *found["tau"], "tau", line)
+    if value is not None:
+        line = f"{key} = {_literal(value)}"
+        if key in found:
+            _replace(lines, *found[key], key, line)
         else:
             lines.insert(last + 1, line)
         return
-    if "tau" not in found:
+    if key not in found:
         return
-    first, end = found["tau"]
+    first, end = found[key]
     del lines[first:end + 1]
     found, _, nxt = _region(lines, header)
     end = nxt  # comments just above the next table belong to it
@@ -345,8 +364,9 @@ def rewrite(text: str, changes: dict) -> str:
             _drop_top(lines, "workspace_prompt")
         else:
             _set_top(lines, "workspace_prompt", False, ())
-    if "model" in changes:
-        _set_model(lines, changes["model"])
+    for field in TABLED:
+        if field in changes:
+            _set_tabled(lines, field, changes[field])
     new = eol.join(lines)
     expected = copy.deepcopy(tomllib.loads(text))
     for key in ("description", "context"):
@@ -357,19 +377,21 @@ def rewrite(text: str, changes: dict) -> str:
             expected.pop("workspace_prompt", None)
         else:
             expected["workspace_prompt"] = False
-    if "model" in changes:
-        models = expected.setdefault("models", {})
-        if changes["model"] is None:
-            models.pop("tau", None)
-        else:
-            models["tau"] = changes["model"]
+    for field, (table, key) in TABLED.items():
+        if field in changes:
+            found = expected.setdefault(table, {})
+            if changes[field] is None:
+                found.pop(key, None)
+            else:
+                found[key] = changes[field]
     try:
         after = tomllib.loads(new)
     except tomllib.TOMLDecodeError:
         after = None
     for data in (expected, after or {}):
-        if data.get("models") == {}:
-            del data["models"]
+        for table in {t for t, _ in TABLED.values()}:
+            if data.get(table) == {}:
+                del data[table]
     if after != expected:
         raise AgentError("couldn't edit agent.toml safely; edit it by hand")
     return new
@@ -392,7 +414,7 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     unknown = sorted(set(body) - BODY)
     if unknown:
         raise _bad(f"unknown field `{unknown[0]}`; send base, description, model, context, "
-                   "workspace_prompt, dry_run or push")
+                   "workspace_prompt, subagents, subagents_depth, dry_run or push")
     base = body.get("base")
     if not isinstance(base, str) or not base:
         raise _bad("`base` must be the `hash` the settings were read with")
@@ -413,6 +435,14 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
         raise _bad("`context` must be a list of paths")
     if "workspace_prompt" in sent and not isinstance(sent["workspace_prompt"], bool):
         raise _bad("`workspace_prompt` must be true or false")
+    if "subagents" in sent and sent["subagents"] is not None \
+            and not isinstance(sent["subagents"], bool):
+        raise _bad("`subagents` must be true, false, or null for the default")
+    depth = sent.get("subagents_depth")
+    if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int)
+                              or not subagents.MIN_DEPTH <= depth <= subagents.MAX_DEPTH):
+        raise _bad(f"`subagents_depth` must be {subagents.MIN_DEPTH} to "
+                   f"{subagents.MAX_DEPTH}, or null for the default")
     return base, sent, dry_run, push
 
 
@@ -450,7 +480,9 @@ def _field_of(message: str, changed: list[str]) -> str | None:
     """Which field a loading error is about, if one of those that changed."""
     for field, marks in (("context", ("`context`", "context files")),
                          ("model", ("`models`",)), ("description", ("`description`",)),
-                         ("workspace_prompt", ("`workspace_prompt`",))):
+                         ("workspace_prompt", ("`workspace_prompt`",)),
+                         ("subagents", ("`subagents.enabled`", "`subagents`")),
+                         ("subagents_depth", ("`subagents.max_depth`",))):
         if any(mark in message for mark in marks):
             return field if field in changed else None
     return None

@@ -47,6 +47,7 @@ from tlon import (
     search,
     settings,
     status,
+    subagents,
     taumodels,
     threads,
     titles,
@@ -306,7 +307,33 @@ def thread(session_id: str, since: int = 0, from_turn: int = 0, with_steps: bool
         "from_turn": from_turn,
         "to_turn": end,
         "turns": sent,
+        "subagents": subagents.listing(file),
     }
+
+
+def thread_subagent(session_id: str, subagent_id: str) -> dict:
+    """GET /threads/<session_id>/subagents/<id>: one subagent's conversation, from Tau's
+    files."""
+    group, file, _ = _session(session_id)
+    try:
+        return subagents.conversation(file, subagent_id, _root(group[0].get("agent")))
+    except LookupError as exc:
+        raise NotFound(str(exc)) from None
+
+
+def _run_subagents(run: dict) -> list[dict]:
+    """The subagents a run's agent started while that run was going."""
+    harness = harnesses.ADAPTERS.get(run.get("harness", ""))
+    if not harness or not run.get("session_id"):
+        return []
+    start = threads.seconds(run.get("started_at"))
+    end = threads.seconds(run.get("ended_at"))  # None: still going
+    found = []
+    for summary in subagents.listing(harness.session_file(run["session_id"])):
+        at = threads.seconds(summary.get("created_at"))
+        if at is None or start is None or (start <= at and (end is None or at <= end)):
+            found.append(summary)
+    return found
 
 
 def _agent_or_none(name: str | None) -> Agent | None:
@@ -515,6 +542,7 @@ def run_detail(ref: str) -> dict:
     detail["retries"] = [status.run_summary(r, now, read_log=False)
                          for r in _automatic_retries(run, history)]
     detail["attempt"] = _attempt(run, history)
+    detail["subagents"] = _run_subagents(run)
     return detail
 
 
@@ -1055,7 +1083,41 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             return chat.set_model(_text(body, "provider"), _text(body, "model"))
         case ["chats", chat_id, "commands", name]:
             return run_command(_chat(chats, chat_id), name, body)
+        case ["chats", chat_id, "subagents"]:
+            return _subagent_call(lambda: _tau_chat(chats, chat_id).set_subagents(
+                body.get("enabled")))
+        case ["chats", chat_id, "subagents", subagent_id, "steer"]:
+            return _subagent_call(lambda: _tau_chat(chats, chat_id).steer_subagent(
+                subagent_id, body.get("text")))
+        case ["chats", chat_id, "subagents", subagent_id, "stop"]:
+            return _subagent_call(lambda: _tau_chat(chats, chat_id).stop_subagent(subagent_id))
     raise NotFound("not found")
+
+
+def _tau_chat(chats: Chats, chat_id: str) -> Chat:
+    chat = _chat(chats, chat_id)
+    if chat.harness.name != "tau":
+        raise BadRequest(f"{chat.harness.name} chats have no subagents")
+    return chat
+
+
+def _subagent_call(call):
+    """A subagent request to the chat's Tau: a bad argument is a 400, a subagent Tau doesn't
+    know a 404, a Tau without subagents a 409."""
+    try:
+        return call()
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from None
+    except AgentError as exc:
+        message = str(exc)
+        if message.startswith("Unknown subagent"):
+            raise NotFound(message) from None
+        if "already finished" in message:
+            raise HTTPError(409, message, reason="finished") from None
+        if message.startswith("Unknown command"):
+            raise HTTPError(409, "this Tau has no subagents; update Tau",
+                            reason="unsupported") from None
+        raise
 
 
 def _export_name(chat: Chat) -> str:
@@ -1136,7 +1198,26 @@ def put(parts: list[str], body: dict, query: dict):
             return _context(context.save, _agent(name), _path(query), body)
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
+        case ["settings"]:
+            unknown = sorted(set(body) - {"subagents"})
+            if unknown:
+                raise BadRequest(f"unknown field `{unknown[0]}`; send subagents")
+            if "subagents" in body:
+                if not isinstance(body["subagents"], bool):
+                    raise BadRequest("`subagents` must be true or false")
+                try:
+                    subagents.set_default(body["subagents"])
+                except context.Refused as exc:
+                    raise HTTPError(exc.code, scrub(str(exc), (paths.home(), "your tlon home")),
+                                    **{"reason": "failed", **exc.extra}) from None
+            return app_settings()
     raise NotFound("not found")
+
+
+def app_settings() -> dict:
+    """GET /settings: tlon's defaults the app edits."""
+    return {"subagents": subagents.default_enabled(),
+            "subagents_depth": subagents.DEFAULT_DEPTH}
 
 
 def patch(parts: list[str], body: dict):
@@ -1211,6 +1292,12 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
                           else None)
         case ["search"]:
             return search_route(query)
+        case ["settings"]:
+            return app_settings()
+        case ["threads", session_id, "subagents"]:
+            return {"subagents": subagents.listing(_session(session_id)[1])}
+        case ["threads", session_id, "subagents", subagent_id]:
+            return thread_subagent(session_id, subagent_id)
         case ["threads", session_id, "calls", call_id]:
             return thread_call(session_id, call_id)
         case ["threads", session_id, "files"]:

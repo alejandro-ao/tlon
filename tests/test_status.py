@@ -43,6 +43,11 @@ def test_usage_from_event_streams():
                                              "usage": {"totalTokens": 50}}},
     ])
     assert harnesses.get("tau").usage(tau) == {"model": "m2", "tokens": 150}  # zero cost dropped
+    sub = {"type": "extension_event", "extension": "subagents", "event": "subagent_end",
+           "data": {"id": "s1", "usage": {"input": 30, "output": 10, "cacheRead": 0,
+                                          "cacheWrite": 0, "cost": 0.25}}}
+    with_sub = tau + "\n" + json.dumps(sub)
+    assert harnesses.get("tau").usage(with_sub) == {"model": "m2", "tokens": 190, "cost_usd": 0.25}
     claude = "\n".join(json.dumps(e) for e in [
         {"type": "system", "subtype": "init", "model": "claude-x"},
         {"type": "assistant", "message": {"model": "claude-x", "content": []}},

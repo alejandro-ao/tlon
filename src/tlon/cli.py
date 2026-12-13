@@ -25,6 +25,7 @@ from tlon import (
     search,
     server,
     status,
+    subagents,
 )
 from tlon.manifest import Agent
 
@@ -51,7 +52,8 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str |
     runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
     code = 1
     try:
-        code = subprocess.run(cmd, cwd=agent.path).returncode
+        env = subagents.environ(agent, harness_name)
+        code = subprocess.run(cmd, cwd=agent.path, env=env).returncode
     except FileNotFoundError:
         code = 127
         raise AgentError(f"{cmd[0]} not found on PATH") from None
@@ -78,7 +80,8 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     code, output = 1, []
     try:
         with log.open("w", encoding="utf-8") as out, subprocess.Popen(
-            cmd, cwd=agent.path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True
+            cmd, cwd=agent.path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+            env=subagents.environ(agent, harness.name)
         ) as proc:
             for line in proc.stdout:
                 out.write(line)

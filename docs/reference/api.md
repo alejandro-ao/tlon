@@ -33,7 +33,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) and [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -50,10 +50,13 @@ Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DEL
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
-| `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt |
+| `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt, subagents |
+| `/api/v1/settings` | [tlon's settings](#tlons-settings): the defaults for agents that don't set their own |
 | `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
-| `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix) |
+| `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix), and the [subagents](#subagents) its agent started while it ran |
 | `/api/v1/threads/<session_id>?since=0&from_turn=0&steps=1` | A conversation as the harness saved it, as turns and as steps (`steps=0` leaves the steps out; `to_turn` and `around_turn` send [part of the turns](#opening-a-conversation-at-a-turn)) |
+| `/api/v1/threads/<session_id>/subagents` | The conversation's [subagents](#subagents): `{"subagents": […]}` |
+| `/api/v1/threads/<session_id>/subagents/<id>` | One [subagent's](#subagents) summary and its conversation as turns |
 | `/api/v1/threads/<session_id>/calls/<call_id>` | One tool call of it, with its whole arguments and output |
 | `/api/v1/threads/<session_id>/files?path=&turn=&scope=turn` | [One file's change](#one-files-change) in a turn, or (`scope=chat`) in the whole conversation |
 | `/api/v1/threads/<session_id>/turns/<n>/learned` | [What a turn changed in its context](#what-a-turn-learned): context files and skills, and the commit it made |
@@ -526,6 +529,9 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
 | `POST /api/v1/chats/<chat_id>/model` `{"provider": "hf", "model": "Qwen/Qwen3-Coder"}` | Switches the chat's model (Tau's `set_model`); its next model call uses it. Only this conversation changes: Tau's switch also saves the model as its default for every session, so tlon puts Tau's `providers.json` back as it was (other agents' runs and your own `tau` keep their model). tlon remembers the choice, so when the conversation is opened again (say after the [idle limit](#chat)) it starts with this model, even over the one in the agent's `[models]`. Returns `{"current": {…}}`; 502 if the harness refuses it. |
 | `POST /api/v1/chats/<chat_id>/commands/<name>` `{…}` | Runs a [chat command](#chat-commands): `session`, `compact`, `thinking`, `export` or `reload` |
+| `POST /api/v1/chats/<chat_id>/subagents` `{"enabled": false}` | Lets the chat's agent start [subagents](#subagents), or not, from its next turn. Running ones keep going. Returns `{"enabled", "max_depth"}`. |
+| `POST /api/v1/chats/<chat_id>/subagents/<id>/steer` `{"text": "…"}` | Sends a running subagent a message it reads before its next step. Returns its summary. |
+| `POST /api/v1/chats/<chat_id>/subagents/<id>/stop` `{}` | Stops a subagent and the ones it started (one that has finished stays as it is). Returns its summary as it is now, usually still `running`: its `subagent` event with `stopped` follows. |
 
 `POST` bodies must be JSON objects sent with `Content-Type: application/json` (1 MB at most).
 
@@ -538,6 +544,7 @@ A chat:
  "closed": false, "last_seq": 7,
  "commands": ["session", "compact", "thinking", "export", "reload"],
  "started_at": "2026-12-10T10:02:11.402+00:00",
+ "subagents_enabled": true, "subagents": [],
  "context_changed": ["AGENTS.md"],
  "context_read": [{"path": "AGENTS.md", "changed": true},
                   {"path": "MISSION.md", "changed": false},
@@ -547,6 +554,8 @@ A chat:
 `model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none), and `running` the one running now (`"compact"`, `"export"`, `"thinking"`, `"reload"`), else `null`. `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again; `null` if tlon couldn't tell (it couldn't read them when the process started).
 
 `started_at` is when the chat's current process started (ISO 8601, UTC): when the chat opened, or its last [reload](#reload) (or restart after a stopped `/compact`). `context_read` is what that process read when it started, in the order the harness reads it: its context files, then each skill. Each item is shaped as in [`reload`](#reload): `{"path", "skill"?, "changed", "removed"?}`, where `changed` says whether it changed since (`null` if tlon can't tell) and `removed: true` marks one that's gone since. Files added since aren't in it (they show in `context_changed`). `context_read` is `null` if tlon couldn't tell what it read.
+
+`subagents_enabled` says whether the agent may start [subagents](#subagents) now, as Tau says (`null` for a Tau without subagents); `subagents` lists the ones queued or running (summaries, oldest first). While any are, the chat counts as working: it isn't ended for being idle, and `/reload` (which would end them) is a 409 `busy`.
 
 Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 
@@ -568,6 +577,8 @@ Two windows opening the same conversation at once get the same chat: the second 
 | `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
 | `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
 | `title` | Tau named the conversation: `title` is its new title ([automatic titles](#automatic-titles)). Show it in place of the first-line title. |
+| `subagent` | A [subagent](#subagents) started, moved on (a turn or tool call) or ended: `subagent` is its whole summary each time |
+| `subagents_settings` | Whether the agent may start subagents changed: `enabled`, `max_depth` |
 | `closed` | The harness process ended; the chat is over |
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
@@ -843,9 +854,37 @@ If `agent.toml` was committed with no changes of its own, the edit is committed 
 | 409 | `repo_moved` (someone committed while tlon was committing), or `uncommitted` (the agent started writing `agent.toml` meanwhile), with `reason`, as for [saving a file](#save-a-file). Nothing is written. |
 | 503 `busy` | Another git process held the repository's `index.lock` for 10 seconds. Nothing is written; try again. |
 
+### Subagents
+
+A Tau agent can hand tasks to subagents: helper agents with its model and tools that work on their own and report back (see Tau's subagents guide). Tau runs them; tlon passes the agent's settings and reads what they did.
+
+- **Settings**: `[subagents]` in [agent.toml](agent-toml.md#subagents), else `subagents` in config.toml's `[defaults]` (see [tlon's settings](#tlons-settings)), else Tau's own settings (on with 2 levels, unless you changed them in Tau). tlon starts Tau with `TAU_SUBAGENTS` and `TAU_SUBAGENTS_MAX_DEPTH` for what its files set, and nothing for what they leave out, for chats and runs alike. A chat can change it for itself (`POST /chats/<id>/subagents`); that choice lasts until the chat ends, reloads included.
+- **Live**: a chat's `subagent` events carry each subagent's summary as it changes. Its conversation is saved as it goes, so refetch `/threads/<session_id>/subagents/<id>` on its `subagent` events to show it live.
+- **Saved**: Tau keeps each subagent beside the main session, in `<session>.subagents/` (`<id>.json`, the summary, and `<id>.jsonl`, its session). Subagents' conversations are not in [search](#search).
+
+A summary:
+
+```json
+{"id": "3f2a9c1b7e04", "title": "Read payments service", "task": "In services/payments, …",
+ "depth": 1, "parent_id": null, "background": false, "status": "done",
+ "result": "3 retry sites: …", "error": null, "model": "gpt-6.2-sol",
+ "created_at": "2026-12-13T10:21:04.120+00:00", "started_at": "…", "ended_at": "…",
+ "turns": 4, "tool_calls": 9, "activity": null, "tokens": 18342, "cost_usd": 0.12}
+```
+
+`status` is `queued` (waiting for one of the 4 slots), `running`, `done`, `failed` or `stopped`. `depth` is 1 for the agent's own subagents, 2 for theirs; `parent_id` is the subagent that started it; `tool_call_id` the `agent` tool call that did. `activity` is the tool it's running. `tokens` and `cost_usd` count its model calls only (`cost_usd` `null` when free or unknown); a run's and a chat's recorded usage include them once a subagent ends.
+
+`/threads/<session_id>/subagents/<id>` adds `conversation`: its turns, as a [thread's](#turns), from its first message (the task) to its final answer. 404 for an unknown id.
+
+Steering one that has finished is a 409 `finished`; an unknown id is a 404; a Tau too old for subagents gets a 409 `unsupported`.
+
+## tlon's settings
+
+`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2}`. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
+
 ## Agent settings
 
-The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `description`, `[models] tau`, `context` and `workspace_prompt`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
+The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `description`, `[models] tau`, `context`, `workspace_prompt` and `[subagents]`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
 
 ### Read the settings
 
@@ -860,12 +899,14 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
                    {"path": "MEMORY.md", "link": false, "shared": false}],
  "skills": {"path": ".agents/skills", "count": 6},
  "workspace_prompt": true, "workspace_prompt_text": "<tlon's note on where files go>",
+ "subagents": null, "subagents_depth": null, "subagents_default": true,
  "folder": "~/.tlon/agents/content-bot", "in_home": true, "git": true, "toml": "<agent.toml>"}
 ```
 
 - `model` is `[models] tau`, or `null` when Tau picks its own default.
 - `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
+- `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 2 levels.
 - `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
 - `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
@@ -879,10 +920,10 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```json
 {"base": "<hash>", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
- "dry_run": false, "push": false}
+ "subagents": true, "subagents_depth": 3, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it.
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 to 3, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
 
@@ -894,7 +935,7 @@ With `"dry_run": true` nothing is written:
 {"toml": "<the new agent.toml>", "diff": "--- a/agent.toml\n+++ b/agent.toml\n@@ -5,7 +5,7 @@\n…", "changes": ["model"]}
 ```
 
-`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `context`, `workspace_prompt`; a field sent with its current value isn't one.
+`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`; a field sent with its current value isn't one.
 
 Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
 
@@ -908,7 +949,7 @@ Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-f
 | Answer | When |
 | --- | --- |
 | 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
-| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `context` or `workspace_prompt`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
+| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `context`, `workspace_prompt`, `subagents` or `subagents_depth`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
 | 400 `not_tau` | The agent doesn't run on Tau. |
 | 404 `unknown_agent` | No agent by that name is registered. |
 | 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
