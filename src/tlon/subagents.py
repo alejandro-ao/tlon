@@ -4,10 +4,12 @@ Tau runs them (its built-in `subagents` extension); tlon decides whether an agen
 and how deep they nest, and reads what they did from Tau's files.
 
 - Settings: `[subagents]` in agent.toml (`enabled`, `max_depth`), else `subagents` in the
-  `[defaults]` table of config.toml, else Tau's own (on, 2 levels, unless you changed them in
-  Tau). Only what tlon's files say reaches Tau, as the environment variables `TAU_SUBAGENTS`
-  and `TAU_SUBAGENTS_MAX_DEPTH` (`environ`): an older Tau ignores them, where it would refuse
-  a flag it doesn't know.
+  `[defaults]` table of config.toml, else on; the depth, else Tau's own (2). tlon always
+  passes whether they're on, and always has Tau load its `subagents` extension, so what you
+  turn off in Tau's own UI (`~/.tau/settings.json`) doesn't reach tlon's chats and runs. All
+  as environment variables (`environ`): `TAU_SUBAGENTS`, `TAU_SUBAGENTS_MAX_DEPTH`, and
+  `subagents` added to `TAU_ENABLED_EXTENSIONS`. An older Tau ignores them, where it would
+  refuse a flag it doesn't know.
 - Files: Tau keeps each subagent beside its main session, in `<session>.subagents/`: a
   `<id>.json` summary and a `<id>.jsonl` session (nested ones in the same folder, with their
   `parentId`). `listing` and `conversation` read them; nothing here writes there.
@@ -23,6 +25,7 @@ from tlon import manifest, paths, threads
 
 MIN_DEPTH, MAX_DEPTH, DEFAULT_DEPTH = 1, 3, 2
 ENABLED_ENV, DEPTH_ENV = "TAU_SUBAGENTS", "TAU_SUBAGENTS_MAX_DEPTH"
+EXTENSIONS_ENV, EXTENSION = "TAU_ENABLED_EXTENSIONS", "subagents"  # Tau's extension list
 FOLDER_SUFFIX = ".subagents"
 ID = re.compile(r"[A-Za-z0-9_-]{1,80}")  # fullmatch
 ACTIVE = ("queued", "running")
@@ -55,16 +58,17 @@ def resolved(agent: manifest.Agent) -> dict:
 
 def environ(agent: manifest.Agent, harness: str, base: dict | None = None) -> dict[str, str]:
     """The environment to start `harness` for the agent with: `base` (else this process's),
-    plus, for Tau, the subagent settings agent.toml or config.toml set. What they leave out,
-    Tau decides (its own settings), so a choice made in Tau isn't undone."""
+    plus, for Tau, the subagent settings (`resolved`'s `enabled`) and Tau's `subagents`
+    extension kept loaded, whatever Tau's own settings say, so the app's toggle always has
+    something to talk to."""
     env = dict(os.environ if base is None else base)
     if harness == "tau":
         own = agent.subagents
-        enabled = own.get("enabled")
-        if not isinstance(enabled, bool):
-            enabled = set_by_default()
-        if enabled is not None:
-            env[ENABLED_ENV] = "1" if enabled else "0"
+        env[ENABLED_ENV] = "1" if resolved(agent)["enabled"] else "0"
+        listed = [name for name in env.get(EXTENSIONS_ENV, "").split(",") if name.strip()]
+        if EXTENSION not in (name.strip() for name in listed):
+            listed.append(EXTENSION)
+        env[EXTENSIONS_ENV] = ",".join(listed)
         depth = own.get("max_depth")
         if isinstance(depth, int) and not isinstance(depth, bool):
             env[DEPTH_ENV] = str(depth)

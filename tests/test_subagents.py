@@ -33,21 +33,29 @@ def _wait(check, timeout=5.0):
 
 def test_settings_come_from_the_agent_then_the_default(tmp_path):
     agent = manifest.load(make_agent(tmp_path / "a", AGENT))
-    # Unset: Tau decides (its own settings), so nothing is passed.
-    assert subagents.environ(agent, "tau", {"PATH": "/bin"}) == {"PATH": "/bin"}
+    # Unset: on, and Tau always loads the extension, whatever ~/.tau/settings.json says.
+    on = {"TAU_SUBAGENTS": "1", "TAU_ENABLED_EXTENSIONS": "subagents"}
+    assert subagents.environ(agent, "tau", {"PATH": "/bin"}) == {"PATH": "/bin", **on}
     assert subagents.default_enabled() is True
+    # Names already listed stay; subagents isn't added twice.
+    assert subagents.environ(agent, "tau", {"TAU_ENABLED_EXTENSIONS": "x"})[
+        "TAU_ENABLED_EXTENSIONS"] == "x,subagents"
+    assert subagents.environ(agent, "tau", {"TAU_ENABLED_EXTENSIONS": "subagents"})[
+        "TAU_ENABLED_EXTENSIONS"] == "subagents"
 
     subagents.set_default(False)
     assert "subagents = false" in paths.config_file().read_text()
-    assert subagents.environ(agent, "tau", {}) == {"TAU_SUBAGENTS": "0"}
+    assert subagents.environ(agent, "tau", {}) == \
+        {"TAU_SUBAGENTS": "0", "TAU_ENABLED_EXTENSIONS": "subagents"}
     assert subagents.environ(agent, "pi", {}) == {}
     subagents.set_default(True)
     assert paths.config_file().read_text().count("subagents =") == 1
 
     own = manifest.load(make_agent(
         tmp_path / "b", AGENT + "\n[subagents]\nenabled = false\nmax_depth = 3\n"))
-    assert subagents.environ(own, "tau", {}) == \
-        {"TAU_SUBAGENTS": "0", "TAU_SUBAGENTS_MAX_DEPTH": "3"}
+    assert subagents.environ(own, "tau", {}) == {
+        "TAU_SUBAGENTS": "0", "TAU_SUBAGENTS_MAX_DEPTH": "3",
+        "TAU_ENABLED_EXTENSIONS": "subagents"}
 
 
 def test_the_default_keeps_config_toml_as_written():
@@ -147,7 +155,7 @@ def test_a_chat_lists_steers_and_stops_its_subagents(tmp_path, monkeypatch, api)
     code, chat = api("POST", "/api/v1/agents/demo/chats", {})
     assert code == 201, chat
     env = json.loads((tmp_path / "bin" / "tau.env").read_text())
-    assert env == {"TAU_SUBAGENTS": None, "TAU_SUBAGENTS_MAX_DEPTH": "3"}
+    assert env == {"TAU_SUBAGENTS": "1", "TAU_SUBAGENTS_MAX_DEPTH": "3"}
     assert (chat["subagents_enabled"], chat["subagents"]) == (True, [])
     cid = chat["chat_id"]
 

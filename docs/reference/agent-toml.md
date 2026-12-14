@@ -52,11 +52,13 @@ Tau agents can hand a task to a subagent: a helper agent with the same model and
 
 ```toml
 [subagents]
-enabled = true   # default: config.toml's [defaults] subagents, else Tau's own setting (on)
+enabled = true   # default: config.toml's [defaults] subagents, else on
 max_depth = 2    # 1 to 3: how many levels of subagents; default: Tau's own (2)
 ```
 
 With `max_depth = 1` only the agent itself starts subagents; with 2, its subagents may start one more level. At most 4 run at once. Applies to chats and scheduled runs; a run ends only after its background subagents finish. Other harnesses ignore it.
+
+tlon always starts Tau with its `subagents` extension loaded and with this setting, so turning subagents off in Tau's own UI (`/extensions`, or `~/.tau/settings.json`) only affects `tau` itself, not tlon's agents. That needs a Tau that knows `TAU_ENABLED_EXTENSIONS`; an older one ignores it.
 
 ## `[jobs.<name>]`
 
