@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tlon import AgentError, home, manifest, paths, registry, schedule
+from tlon import AgentError, home, jobs, manifest, paths, registry, schedule
 
 CONTEXT = ["MISSION.md", "USER.md", "MEMORY.md"]
 DREAM_START, DREAM_STEP = 7 * 60, 15
@@ -14,6 +14,10 @@ DREAM_PROMPT = (
     "Dream: follow the dreaming skill in .agents/skills/dreaming/SKILL.md. You are running "
     "unattended, so don't ask questions; list open questions in the DREAM commit message."
 )
+
+
+class Exists(AgentError):
+    """The name, or the folder the agent would go in, is taken (the API's 409)."""
 
 
 def dream_schedule() -> str:
@@ -67,15 +71,32 @@ def _mission(text: str | None) -> str:
 
 def create(name: str, *, mission: str | None = None, description: str = "",
            path: str | None = None, dream: bool = True, editor: str | None = None,
-           harness: str | None = None) -> tuple[manifest.Agent, str]:
-    """Create the agent; returns it and a note about how it was committed."""
+           harness: str | None = None, push: bool = True) -> tuple[manifest.Agent, str]:
+    """Create the agent; returns it and a note about how it was committed. With `push` false,
+    its commits aren't pushed (`tlon serve` pushes on its own terms)."""
+    from tlon.harnesses import NAMES  # (harnesses imports manifest, which this file uses)
+
     if not manifest.NAME.match(name):
         raise AgentError("names use lowercase letters, digits and hyphens, e.g. reading-buddy")
+    harness = harness or registry.defaults().get("harness", "tau")
+    if harness not in NAMES:
+        raise AgentError(f"unknown harness {harness!r} (known: {', '.join(NAMES)})")
+    # One creation at a time, across the server's threads and CLI processes: two at once
+    # could both find the name free, or pick the same dream slot.
+    with jobs._locked("create"):
+        agent, shared = _write(name, mission, description, path, dream, harness, push)
+    if editor:
+        subprocess.run([*shlex.split(editor), str(agent.path / "MISSION.md")])
+    return agent, _commit(agent, shared, push)
+
+
+def _write(name: str, mission: str | None, description: str, path: str | None, dream: bool,
+           harness: str, push: bool) -> tuple[manifest.Agent, bool]:
     if name in registry.load():
-        raise AgentError(f"an agent named {name!r} already exists")
+        raise Exists(f"an agent named {name!r} already exists")
     target = Path(path).expanduser().resolve() if path else paths.agents_dir() / name
     if target.exists() and any(target.iterdir()):
-        raise AgentError(f"{target} already exists and isn't empty")
+        raise Exists(f"{target} already exists and isn't empty")
     shared = paths.in_home(target)
     root = str(paths.home())
     values = {"name": name, "home": root}
@@ -97,20 +118,19 @@ def create(name: str, *, mission: str | None = None, description: str = "",
     text = _manifest(name, description, dream_schedule() if dream else None, harness)
     (target / "agent.toml").write_text(text, encoding="utf-8")
 
-    if editor:
-        subprocess.run([*shlex.split(editor), str(target / "MISSION.md")])
     agent = manifest.load(target)
     if not shared:
-        registry.add(target)
-    return agent, _commit(agent, shared)
+        registry.add(target, push=push)
+    return agent, shared
 
 
-def _commit(agent: manifest.Agent, shared: bool) -> str:
+def _commit(agent: manifest.Agent, shared: bool, push: bool = True) -> str:
     message = f"{agent.name}: create agent"
     if shared:
         where = paths.home()
         relative = str(agent.path.relative_to(where))
-        return f"committed to {where}" if home.commit(message, relative) else "not committed"
+        return f"committed to {where}" if home.commit(message, relative, and_push=push) \
+            else "not committed"
     inside = home.git("rev-parse", "--show-toplevel", cwd=agent.path)
     if inside and inside.returncode == 0:
         return f"inside the git repository {inside.stdout.strip()}; commit it there yourself"

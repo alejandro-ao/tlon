@@ -1,0 +1,131 @@
+"""POST /api/v1/agents: creating an agent from the app."""
+
+import subprocess
+import threading
+
+import pytest
+
+from tests.test_actions import call, chats  # noqa: F401
+from tlon import launchd, paths, registry
+
+
+def git(cwd, *args) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def test_create_agent(call, isolated):  # noqa: F811
+    code, data = call("POST", "/agents", {
+        "name": "reader", "mission": "Summarise my reading list every Sunday.",
+        "description": "Reading buddy", "harness": "claude", "dream": True})
+    assert code == 201
+    assert data["name"] == "reader" and data["harness"] == "claude"
+    assert data["description"] == "Reading buddy"
+    assert data["committed"] is True and data["pushed"] is False and data["push_error"] is None
+    assert "warning" not in data
+    assert [job["name"] for job in data["jobs"]] == ["dream"]
+    assert data["jobs"][0]["state"] == "scheduled"
+    folder = paths.agents_dir() / "reader"
+    mission = (folder / "MISSION.md").read_text()
+    assert "Summarise my reading list" in mission and "tlon:placeholder" not in mission
+    assert not (folder / "CLAUDE.md").exists()
+    assert git(paths.home(), "log", "-1", "--format=%s") == "reader: create agent"
+    assert git(paths.home(), "status", "--porcelain", "--", "agents/reader") == ""
+    assert launchd.plist_path("reader", "dream").exists()
+    assert any(args[0] == "bootstrap" for args in isolated)
+    assert call("GET", "/agents/reader")[1]["name"] == "reader"
+
+
+def test_without_mission_or_dream(call, isolated):  # noqa: F811
+    code, data = call("POST", "/agents", {"name": "quiet", "dream": False})
+    assert code == 201
+    assert data["jobs"] == [] and data["harness"] == "tau"
+    mission = (paths.agents_dir() / "quiet" / "MISSION.md").read_text()
+    assert mission.startswith("<!-- tlon:placeholder") and "Not defined yet." in mission
+    assert not launchd.installed() and not isolated
+
+
+@pytest.mark.parametrize("body, message", [
+    ({}, "`name`"),
+    ({"name": "Bad Name"}, "lowercase"),
+    ({"name": "x", "harness": "nope"}, "unknown harness"),
+    ({"name": "x", "dream": "yes"}, "`dream`"),
+    ({"name": "x", "push": 1}, "`push`"),
+    ({"name": "x", "mission": 3}, "`mission`"),
+    ({"name": "x", "description": "two\nlines"}, "one line"),
+    ({"name": "x", "path": "relative/x"}, "absolute"),
+    ({"name": "x", "colour": "red"}, "unknown field"),
+])
+def test_bad_requests(call, body, message):  # noqa: F811
+    code, data = call("POST", "/agents", body)
+    assert code == 400 and message in data["error"]
+    assert not (paths.agents_dir() / "x").exists()
+
+
+def test_taken_name_or_folder_is_a_conflict(call):  # noqa: F811
+    assert call("POST", "/agents", {"name": "taken", "dream": False})[0] == 201
+    code, data = call("POST", "/agents", {"name": "taken"})
+    assert (code, data["reason"]) == (409, "exists")
+    (paths.agents_dir() / "left" / "notes.md").parent.mkdir(parents=True)
+    (paths.agents_dir() / "left" / "notes.md").write_text("x")
+    code, data = call("POST", "/agents", {"name": "left"})
+    assert (code, data["reason"]) == (409, "exists")
+    assert "/Users" not in data["error"] and str(paths.home()) not in data["error"]
+
+
+def test_at_once_one_wins_and_dreams_get_their_own_slots(call):  # noqa: F811
+    answers = []
+
+    def make(name):
+        answers.append(call("POST", "/agents", {"name": name}))
+
+    threads = [threading.Thread(target=make, args=(n,)) for n in ("same", "same", "other")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(code for code, _ in answers) == [201, 201, 409]
+    times = {registry.get(n).jobs["dream"]["schedule"] for n in ("same", "other")}
+    assert len(times) == 2
+
+
+def test_outside_the_home(call, tmp_path):  # noqa: F811
+    target = tmp_path / "elsewhere" / "ext"
+    code, data = call("POST", "/agents", {"name": "ext", "path": str(target), "dream": False})
+    assert code == 201 and data["committed"] is True
+    assert registry.load()["ext"] == target
+    assert git(paths.home(), "log", "-1", "--format=%s") == "config: add ext"
+    assert git(target, "log", "-1", "--format=%s") == "ext: create agent"
+
+
+def test_push(call, tmp_path):  # noqa: F811
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    home = paths.home()
+    git(home, "remote", "add", "origin", str(remote))
+    git(home, "push", "-q", "-u", "origin", "HEAD")
+    code, data = call("POST", "/agents", {"name": "kept", "dream": False, "push": False})
+    assert code == 201 and data["pushed"] is False
+    assert git(remote, "log", "-1", "--format=%s") != "kept: create agent"
+    code, data = call("POST", "/agents", {"name": "sent", "dream": False})
+    assert code == 201 and data["pushed"] is True and data["push_error"] is None
+    assert git(remote, "log", "-1", "--format=%s") == "sent: create agent"
+
+
+def test_launchd_failure_is_a_warning(call, monkeypatch):  # noqa: F811
+    def refuse(*args):
+        return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5: I/O error")
+
+    monkeypatch.setattr(launchd, "_launchctl", refuse)
+    code, data = call("POST", "/agents", {"name": "dreamer"})
+    assert code == 201 and "couldn't load" in data["warning"]
+    assert str(paths.home()) not in data["warning"]
+    assert registry.get("dreamer").jobs
+
+
+def test_settings_name_the_default_harness(call):  # noqa: F811
+    _, data = call("GET", "/settings")
+    assert data["harness"] == "tau" and data["harnesses"] == ["tau", "pi", "claude"]
+    config = paths.config_file()
+    config.write_text(config.read_text().replace('harness = "tau"', 'harness = "claude"'))
+    assert call("GET", "/settings")[1]["harness"] == "claude"

@@ -33,7 +33,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) and [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) and [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -881,9 +881,45 @@ A summary:
 
 Steering one that has finished is a 409 `finished`; an unknown id is a 404; a Tau too old for subagents gets a 409 `unsupported`.
 
+## Create an agent
+
+`POST /api/v1/agents` does what [`tlon new`](cli.md#tlon-new-name) does, for apps:
+
+```json
+{"name": "reading-buddy", "description": "Keeps my reading list",
+ "mission": "Summarise what I saved this week, every Sunday.", "harness": "tau", "dream": true}
+```
+
+Only `name` is required: lowercase letters, digits and hyphens. The rest:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mission` | none | What goes in `MISSION.md`. Leave it out (or empty) and `MISSION.md` starts as `tlon new` writes it without `--mission`: the agent interviews you the first time you chat with it. |
+| `description` | `""` | One line, shown in listings. A line break is a 400. |
+| `harness` | config.toml's `[defaults] harness`, or `tau` | `tau`, `pi` or `claude`. [tlon's settings](#tlons-settings) say which is the default. |
+| `dream` | `true` | Add the daily `dream` job, at the next free 15-minute slot from 07:00, and install it in launchd. |
+| `path` | `~/.tlon/agents/<name>` | Create it in this folder instead (absolute, or starting with `~/`), in its own git repository, and list it in config.toml, as `tlon new --path` does. |
+| `push` | `true` | Push the commit, as a save does: only if the branch tracks a remote, without pulling or asking for a password. |
+
+The answer is 201 with the agent, as [`GET /agents/<name>`](#agent-status) returns it, plus how it was saved:
+
+```json
+{"name": "reading-buddy", "harness": "tau", "jobs": [{"name": "dream", "schedule": "daily 07:15", "…": "…"}],
+ "…": "…", "committed": true, "pushed": true, "push_error": null}
+```
+
+The new folder is committed as `<name>: create agent` (an agent made with `path` gets its own repository, and config.toml's new line is committed to the home). `committed` is `false` if git couldn't commit it (or `path` is inside another repository: commit it there yourself). `pushed` and `push_error` work as for a [job edit](#edit-a-job). `warning` is there if launchd couldn't take the dream job: the agent is created, and `tlon schedule` installs the job later.
+
+| Answer | When |
+| --- | --- |
+| 400 | A bad name or harness, a field of the wrong type, an unknown field, a description with a line break, a relative `path`. Nothing is written. |
+| 409 `exists` | An agent has that name already, or its folder exists and isn't empty. Nothing is written. |
+
+Two requests at once (from the app and `tlon new` too) can't both take one name or the same dream time: creations take turns.
+
 ## tlon's settings
 
-`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2}`. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
+`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2, "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
 
 ## Agent settings
 

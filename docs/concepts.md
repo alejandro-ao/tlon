@@ -28,7 +28,7 @@ Only `agent.toml` is required by the CLI. The Markdown files are a convention th
 
 Agents are meant to **edit their own files** and commit every change. Git is both the backup and the undo button: `git log` shows what an agent learned and when, and `git revert` takes it back.
 
-`tlon new` creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
+`tlon new` (or **New agent** in tlon-app, through [`POST /agents`](reference/api.md#create-an-agent)) creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
 
 ## The tlon home
 
