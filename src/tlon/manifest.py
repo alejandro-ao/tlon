@@ -9,7 +9,9 @@ from typing import Any
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs", "workspace_prompt"}
+KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs", "workspace_prompt",
+        "subagents"}
+SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 
 
@@ -26,6 +28,9 @@ class Agent:
     # tlon's own instruction on where to put files (prompts/workspace.md), added after the
     # context files unless `workspace_prompt = false`.
     workspace_prompt: bool = True
+    # `[subagents]`: whether the harness may hand tasks to subagents, and how deep they
+    # nest. Unset keys fall back to tlon's defaults (`subagents.resolved`).
+    subagents: dict[str, Any] = field(default_factory=dict)
 
     @property
     def loaded(self) -> tuple[Path, ...]:
@@ -126,5 +131,17 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
     if not isinstance(workspace_prompt, bool):
         raise AgentError(f"{file}: `workspace_prompt` must be true or false")
 
+    subagents = data.get("subagents", {})
+    if not isinstance(subagents, dict):
+        raise AgentError(f"{file}: `subagents` must be a table")
+    if set(subagents) - SUBAGENT_KEYS:
+        unknown_keys = ", ".join(sorted(set(subagents) - SUBAGENT_KEYS))
+        raise AgentError(f"{file}: subagents: unknown keys: {unknown_keys}")
+    if "enabled" in subagents and not isinstance(subagents["enabled"], bool):
+        raise AgentError(f"{file}: `subagents.enabled` must be true or false")
+    depth = subagents.get("max_depth", 2)
+    if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 3:
+        raise AgentError(f"{file}: `subagents.max_depth` must be a whole number from 1 to 3")
+
     return Agent(name, root, description, harness, paths, skills, models, jobs,
-                 workspace_prompt=workspace_prompt)
+                 workspace_prompt=workspace_prompt, subagents=dict(subagents))

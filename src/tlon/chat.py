@@ -28,6 +28,7 @@ from tlon import (
     registry,
     runs,
     search,
+    subagents,
     titles,
 )
 
@@ -197,6 +198,12 @@ class Chat:
         self._stderr = ""
         self._write = threading.Lock()
         self._calls: dict[str, tuple[dict, float]] = {}  # running tool calls by call id
+        # Subagents this chat's agent started (their latest summary, by id), and whether it
+        # may start more: the agent's setting until the chat changes it (`set_subagents`).
+        self.subagents: dict[str, dict] = {}
+        # Whether its agent may start subagents, as Tau says (None: a harness without them).
+        self.subagents_enabled: bool | None = None
+        self._subagents_chosen: bool | None = None
         self._context_files: tuple[object, context.ContextFiles] | None = None  # per agent
         # Requests share the process; a command that needs the agent idle (compact, export,
         # reload, ...) holds it alone: `_holder` names it, `_users` counts requests in flight.
@@ -221,6 +228,7 @@ class Chat:
             state = self._call("get_state", timeout=START_TIMEOUT)
             self.session_id = state.get("sessionId") or session_id
             self._state(state)
+            self._read_subagents()
             self._context = fingerprints.snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
@@ -251,9 +259,12 @@ class Chat:
     def _spawn(self, cmd: list[str], log_mode: str) -> None:
         harnesses.prepare(self.agent)
         try:
+            env = subagents.environ(self.agent, self.harness.name)
+            if self._subagents_chosen is not None and self.harness.name == "tau":
+                env[subagents.ENABLED_ENV] = "1" if self._subagents_chosen else "0"
             proc = subprocess.Popen(
                 cmd, cwd=self.agent.path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, bufsize=1)
+                stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
         except FileNotFoundError:
             raise AgentError(f"{Path(cmd[0]).name} not found on PATH") from None
         except OSError as exc:  # not executable, too many processes, ...
@@ -286,6 +297,20 @@ class Chat:
         name = state.get("sessionName")
         if self._naming and isinstance(name, str) and name.strip():
             self._take_name(name)
+
+    def _read_subagents(self) -> None:
+        """Whether its new process lets the agent start subagents: Tau's own settings, with
+        tlon's environment (and a switch from the app) on top. None for a harness, or an
+        older Tau, without them."""
+        self.subagents_enabled = None
+        if self.harness.name != "tau":
+            return
+        try:
+            data = self._call("get_subagents", timeout=START_TIMEOUT)
+        except AgentError:
+            return
+        if isinstance(data.get("enabled"), bool):
+            self.subagents_enabled = data["enabled"]
 
     # Talking to the harness
 
@@ -390,8 +415,9 @@ class Chat:
 
     @property
     def working(self) -> bool:
-        """Replying, or running a command."""
-        return self.busy or self._holder is not None
+        """Replying, running a command, or with subagents still going (a background one
+        outlives the turn that started it: the chat isn't idle)."""
+        return self.busy or self._holder is not None or bool(self.running_subagents())
 
     def request(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
         """Send a command and wait for its response; returns the response's `data`."""
@@ -433,7 +459,10 @@ class Chat:
             raise AgentError("empty message")
         self.activity = time.monotonic()
         kind = "steer" if self.busy else "prompt"
-        self.request(kind, message=text)
+        # A prompt says to steer if the agent turns out to be working: a background subagent
+        # reporting back starts a turn of its own, which `busy` may not show yet.
+        extra = {"streamingBehavior": "steer"} if kind == "prompt" else {}
+        self.request(kind, message=text, **extra)
         with self._cond:
             first, self._untitled = self._untitled, False
         if first and self.session_id and self.harness.name == "tau":
@@ -632,6 +661,8 @@ class Chat:
         """Restart the harness process on the same session, so it reads its context files
         and skills again. Same chat (id, events), model and thinking level."""
         with self._alone("reload"):
+            if self.running_subagents():  # a new process would end them
+                raise Busy("/reload waits until its subagents finish")
             started = time.monotonic()
             try:
                 agent = self._agent(self.agent.name, self.session_id)  # agent.toml again
@@ -658,6 +689,7 @@ class Chat:
             self._end()  # the chat can't go on
             raise
         self._state(state)
+        self._read_subagents()
         self._context = fingerprints.snapshot(agent)  # never fails
 
     def _retire(self) -> None:
@@ -672,7 +704,11 @@ class Chat:
         with self._cond:
             self._replies.clear()
             self._calls.clear()
+            ended = [s for s in self.subagents.values() if s["status"] in subagents.ACTIVE]
         self.busy = False
+        for summary in ended:  # they ended with the process
+            self._emit(self._track({"type": "subagent",
+                                    "subagent": {**summary, "status": "stopped"}}))
 
     # Reading the harness
 
@@ -721,6 +757,11 @@ class Chat:
     def _track(self, event: dict) -> dict:
         """Tool calls: a call's end carries what its start said (arguments, title) and how
         long it ran; the start carries when it began."""
+        if event["type"] == "subagent":
+            with self._cond:
+                self.subagents[event["subagent"]["id"]] = event["subagent"]
+        elif event["type"] == "subagents_settings":
+            self.subagents_enabled = event["enabled"]
         call = event.get("call")
         if call and call.get("path") and call.get("kind") in ("write", "edit"):
             call["context"] = call["path"] in self._context_of()
@@ -801,7 +842,35 @@ class Chat:
                 "last_seq": self._seq, "commands": list(self.commands),
                 "started_at": self.started_at,
                 "context_changed": fingerprints.changed(self.agent, before, now),
-                "context_read": fingerprints.read(before, now)}
+                "context_read": fingerprints.read(before, now),
+                "subagents_enabled": self.subagents_enabled,
+                "subagents": self.running_subagents()}
+
+    def running_subagents(self) -> list[dict]:
+        """The subagents still queued or running, oldest first."""
+        with self._cond:
+            found = [s for s in self.subagents.values() if s["status"] in subagents.ACTIVE]
+        return sorted(found, key=lambda s: s.get("created_at") or "")
+
+    def set_subagents(self, enabled: bool) -> dict:
+        """Let this chat's agent start subagents, or not, from its next turn (and after a
+        reload). Subagents already running keep going."""
+        if not isinstance(enabled, bool):
+            raise ValueError("`enabled` must be true or false")
+        data = self.request("set_subagents", enabled=enabled)  # Tau sends the event
+        self._subagents_chosen = self.subagents_enabled = bool(data.get("enabled", enabled))
+        return {"enabled": self.subagents_enabled, "max_depth": data.get("maxDepth")}
+
+    def steer_subagent(self, subagent_id: str, text: str) -> dict:
+        """Send a running subagent a message it reads before its next step."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("`text` must be a message")
+        return subagents.plain(self.request("steer_subagent", subagentId=subagent_id,
+                                            message=text))
+
+    def stop_subagent(self, subagent_id: str) -> dict:
+        """Stop a subagent (and the ones it started)."""
+        return subagents.plain(self.request("stop_subagent", subagentId=subagent_id))
 
 
 def _stop(proc: subprocess.Popen) -> int:

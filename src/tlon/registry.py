@@ -2,7 +2,9 @@
 the [agents] table of config.toml."""
 
 import json
+import os
 import shutil
+import threading
 import tomllib
 from pathlib import Path
 
@@ -30,6 +32,14 @@ def external() -> dict[str, Path]:
 def save_external(agents: dict[str, Path], message: str = "config: update agents") -> None:
     """Rewrite only the [agents] table of config.toml, keeping everything else as written,
     and commit that file to the home repository."""
+    from tlon import jobs  # (jobs imports this)
+
+    with jobs._locked("config"):  # one writer at a time, as `subagents.set_default`
+        _save_agents(agents)
+    home.commit(message, paths.config_file().name)
+
+
+def _save_agents(agents: dict[str, Path]) -> None:
     file = paths.config_file()
     lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
     start = next((i for i, line in enumerate(lines) if line.strip() == "[agents]"), None)
@@ -40,10 +50,9 @@ def save_external(agents: dict[str, Path], message: str = "config: update agents
                len(lines))
     table = [f"{name} = {json.dumps(str(path))}" for name, path in sorted(agents.items())]
     lines[start + 1:end] = table + ([""] if end < len(lines) else [])
-    tmp = file.with_suffix(".tmp")
+    tmp = file.with_name(f".{file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     tmp.replace(file)
-    home.commit(message, file.name)
 
 
 def home_agents() -> dict[str, Path]:

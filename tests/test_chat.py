@@ -22,6 +22,15 @@ args = sys.argv[1:]
 session = args[args.index("--session") + 1] if "--session" in args else "fake-sess"
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
 import os, time
+open(sys.argv[0] + ".env", "w").write(json.dumps(
+    {k: os.environ.get(k) for k in ("TAU_SUBAGENTS", "TAU_SUBAGENTS_MAX_DEPTH")}))
+# Like Tau's subagents extension: summaries by id, and its settings.
+subs = {}
+sub_settings = {"enabled": os.environ.get("TAU_SUBAGENTS") != "0",
+                "maxDepth": int(os.environ.get("TAU_SUBAGENTS_MAX_DEPTH") or 2),
+                "maxConcurrent": 4}
+def ext(event, data):
+    out({"type": "extension_event", "extension": "subagents", "event": event, "data": data})
 open(sys.argv[0] + ".pids", "a").write(f"{os.getpid()}\n")
 time.sleep(float(os.environ.get("FAKE_TAU_START_DELAY") or 0))  # a slow start
 def out(obj): print(json.dumps(obj), flush=True)
@@ -119,8 +128,12 @@ for line in sys.stdin:
         save_settings(default_provider=model["provider"], default_model=model["id"])
         reply(cmd, model)
     elif kind == "prompt":
-        if busy:
+        if busy and not cmd.get("streamingBehavior"):
             reply(cmd, ok=False, error="already streaming")
+            continue
+        if busy:  # Like Tau: with streamingBehavior, a prompt mid-run steers.
+            reply(cmd)
+            out({"type": "message_end", "message": {"role": "user", "content": cmd["message"]}})
             continue
         reply(cmd)
         busy = True
@@ -156,6 +169,16 @@ for line in sys.stdin:
             out({"type": "agent_settled"})
             busy = False
             continue
+        if cmd["message"] == "delegate":
+            sub = {"id": "sub1", "title": "Read payments", "task": "Read it", "depth": 1,
+                   "parentId": None, "background": True, "status": "running",
+                   "createdAt": 1765620000.0, "turns": 0, "toolCalls": 0,
+                   "usage": {"input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 0,
+                             "cost": 0.002}}
+            subs["sub1"] = sub
+            ext("subagent_start", sub)
+            ext("subagent_event", {"id": "sub1", "event": {"type": "message_end"}})
+            ext("subagent_update", {**sub, "turns": 1})
         if cmd["message"] == "lag":
             lag = time.time() + 0.4
         out({"type": "message_update", "message": assistant("Hel")})
@@ -168,6 +191,26 @@ for line in sys.stdin:
         out({"type": "message_end", "message": assistant("Steered.")})
         out({"type": "agent_settled"})
         busy = False
+    elif kind in ("steer_subagent", "stop_subagent"):
+        sub = subs.get(cmd.get("subagentId"))
+        if sub is None:
+            reply(cmd, ok=False, error=f"Unknown subagent: {cmd.get('subagentId')}")
+        elif kind == "stop_subagent":  # as Tau: the summary now; the end follows
+            reply(cmd, dict(sub))
+            if sub["status"] == "running":
+                sub["status"] = "stopped"
+                ext("subagent_end", sub)
+        elif sub["status"] != "running":
+            reply(cmd, ok=False, error=f"Subagent {sub['id']} already finished ({sub['status']})")
+        else:
+            reply(cmd, sub)
+    elif kind == "get_subagents":
+        reply(cmd, {**sub_settings, "subagents": list(subs.values())})
+    elif kind == "set_subagents":
+        if "enabled" in cmd:
+            sub_settings["enabled"] = cmd["enabled"]
+        ext("subagents_settings", sub_settings)
+        reply(cmd, sub_settings)
     elif kind == "abort":
         reply(cmd)
         out({"type": "agent_settled"})
