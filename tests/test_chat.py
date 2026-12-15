@@ -503,6 +503,57 @@ def test_switching_a_chats_model_stays_in_that_chat(tmp_path, monkeypatch, api):
     assert args[args.index("--model") + 1] == "gpt-test"
 
 
+def test_a_chat_starts_on_the_model_and_thinking_picked_for_it(tmp_path, monkeypatch, api):
+    argv = fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    settings = tmp_path / "user" / ".tau" / "providers.json"
+    code, chat = api("POST", "/api/v1/agents/demo/chats",
+                     {"model": "hf/qwen-test"})
+    assert code == 201, chat
+    args = json.loads(argv.read_text())
+    assert args[args.index("--provider") + 1] == "hf"
+    assert args[args.index("--model") + 1] == "qwen-test"
+    assert chat["model"]["id"] == "qwen-test"
+    assert runs.history()[-1]["model_choice"] == "hf/qwen-test"  # reopening keeps it
+    api("DELETE", f"/api/v1/chats/{chat['chat_id']}")
+
+    code, chat = api("POST", "/api/v1/agents/demo/chats",
+                     {"model": "openai/gpt-test", "thinking": "high"})
+    assert code == 201, chat
+    assert (chat["model"]["id"], chat["thinking"]) == ("gpt-test", "high")
+    assert not settings.exists()  # Tau's defaults stay as they were
+    api("DELETE", f"/api/v1/chats/{chat['chat_id']}")
+
+    # A level the model doesn't have: refused, and no chat (nor run) left behind.
+    before = len(runs.history())
+    code, data = api("POST", "/api/v1/agents/demo/chats",
+                     {"model": "hf/qwen-test", "thinking": "high"})
+    assert code == 400 and data["reason"] == "bad_args" and "no thinking levels" in data["error"]
+    assert api("GET", "/api/v1/chats")[1] == [] and len(runs.history()) == before
+    for body in ({"model": "qwen-test"}, {"model": "hf/a b"}, {"thinking": ""},
+                 {"thinking": 3}, {"nope": 1}):
+        assert api("POST", "/api/v1/agents/demo/chats", body)[0] == 400, body
+
+
+def test_continuing_a_conversation_on_another_model(tmp_path, monkeypatch, api):
+    argv = fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+    api("DELETE", f"/api/v1/chats/{cid}")
+    # Ended: it starts again on the model picked now.
+    code, chat = api("POST", "/api/v1/agents/demo/chats",
+                     {"session_id": "fake-sess", "model": "hf/qwen-test"})
+    assert code == 201 and chat["model"]["id"] == "qwen-test"
+    args = json.loads(argv.read_text())
+    assert args[args.index("--model") + 1] == "qwen-test"
+    # Still open: the same chat switches.
+    code, again = api("POST", "/api/v1/agents/demo/chats",
+                      {"session_id": "fake-sess", "model": "openai/gpt-test",
+                       "thinking": "low"})
+    assert code == 201 and again["chat_id"] == chat["chat_id"]
+    assert (again["model"]["id"], again["thinking"]) == ("gpt-test", "low")
+
+
 def test_a_retried_model_error_is_not_reported():
     events = harnesses.pi_rpc_events
     failed = {"role": "assistant", "stopReason": "error", "errorMessage": "context overflow",

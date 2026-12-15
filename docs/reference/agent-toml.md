@@ -19,7 +19,7 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau`, `scoped_models` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `work
 | `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |
 | `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
 | `models` | table | no | Model to use for each harness. |
+| `scoped_models` | list of strings | no | Tau models (`provider/id`) tlon-app offers first for this agent, and steps through with Ctrl+P. Without it, `scoped_models` in config.toml's `[defaults]`. tlon's own list: Tau's `/scoped-models` is separate. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |

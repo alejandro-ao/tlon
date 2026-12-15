@@ -175,8 +175,11 @@ def _home_short(text: str) -> str:
 
 
 class Chat:
-    def __init__(self, agent_name: str, session_id: str | None = None):
-        self.agent = self._agent(agent_name, session_id)
+    def __init__(self, agent_name: str, session_id: str | None = None,
+                 model: str | None = None, thinking: str | None = None):
+        """`model` (`provider/id`) and `thinking` start it on that model and level, for this
+        conversation only, as `set_model` and `set_thinking` would."""
+        self.agent = self._agent(agent_name, session_id, model)
         self.harness = harnesses.get(self.agent.harness)
         cmd = self.harness.rpc(self.agent, session_id)
         if cmd is None:
@@ -232,7 +235,11 @@ class Chat:
             self._context = fingerprints.snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
+            if thinking and thinking != self.thinking:  # before it's recorded: may refuse
+                self.set_thinking(thinking)
             record = {"resumed_from_session": session_id} if session_id else {}
+            if model:  # opening the conversation again starts it on this model too
+                record["model_choice"] = model
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
                        **record)
@@ -246,11 +253,11 @@ class Chat:
         return self.harness.commands
 
     @staticmethod
-    def _agent(name: str, session_id: str | None):
-        """The agent as agent.toml says, with the model picked in this conversation (if
-        any) over agent.toml's."""
+    def _agent(name: str, session_id: str | None, model: str | None = None):
+        """The agent as agent.toml says, with `model`, else the model picked in this
+        conversation (if any), over agent.toml's."""
         agent = registry.get(name)
-        choice = chosen_model(session_id) if session_id else None
+        choice = model or (chosen_model(session_id) if session_id else None)
         if choice:
             harness = harnesses.get(agent.harness)
             agent = dataclasses.replace(agent, models={**agent.models, harness.name: choice})
@@ -898,9 +905,13 @@ class Chats:
         self.idle_limit = idle_limit
         threading.Thread(target=self._reap, daemon=True).start()
 
-    def open(self, agent: str, session_id: str | None = None) -> Chat:
+    def open(self, agent: str, session_id: str | None = None, model: str | None = None,
+             thinking: str | None = None) -> Chat:
+        """The chat on `session_id` (a new conversation without one), on `model`
+        (`provider/id`) and `thinking` when given: a chat already open on the session
+        switches to them."""
         if not session_id:
-            return self._add(Chat(agent))
+            return self._add(Chat(agent, model=model, thinking=thinking))
         # Two opens of one session at once: the second waits for the first's chat rather
         # than start a second harness process on the same session file. The global lock
         # isn't held while the harness starts.
@@ -908,10 +919,16 @@ class Chats:
             opening = self._opening.setdefault(session_id, threading.Lock())
         with opening:
             with self._lock:
-                for chat in self._chats.values():
-                    if chat.session_id == session_id and not chat.closed:
-                        return chat
-            return self._add(Chat(agent, session_id))
+                found = next((c for c in self._chats.values()
+                              if c.session_id == session_id and not c.closed), None)
+            if found is None:
+                return self._add(Chat(agent, session_id, model, thinking))
+        current = found.model or {}
+        if model and model != f"{current.get('provider')}/{current.get('id')}":
+            found.set_model(*model.split("/", 1))
+        if thinking and thinking != found.thinking:
+            found.set_thinking(thinking)
+        return found
 
     def _add(self, chat: Chat) -> Chat:
         with self._lock:

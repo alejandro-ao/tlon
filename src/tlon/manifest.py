@@ -9,8 +9,8 @@ from typing import Any
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-KEYS = {"name", "description", "harness", "context", "skills", "models", "jobs", "workspace_prompt",
-        "subagents"}
+KEYS = {"name", "description", "harness", "context", "skills", "models", "scoped_models", "jobs",
+        "workspace_prompt", "subagents"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 
@@ -31,6 +31,9 @@ class Agent:
     # `[subagents]`: whether the harness may hand tasks to subagents, and how deep they
     # nest. Unset keys fall back to tlon's defaults (`subagents.resolved`).
     subagents: dict[str, Any] = field(default_factory=dict)
+    # `scoped_models`: Tau models (`provider/id`) for the app's short list, over the one for
+    # all agents in config.toml (`scoped.resolved`).
+    scoped_models: tuple[str, ...] = ()
 
     @property
     def loaded(self) -> tuple[Path, ...]:
@@ -143,5 +146,18 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
     if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 3:
         raise AgentError(f"{file}: `subagents.max_depth` must be a whole number from 1 to 3")
 
+    scoped = data.get("scoped_models", [])
+    if not isinstance(scoped, list) or not all(is_model(m) for m in scoped):
+        raise AgentError(f"{file}: `scoped_models` must be a list of `provider/id` models")
+
     return Agent(name, root, description, harness, paths, skills, models, jobs,
-                 workspace_prompt=workspace_prompt, subagents=dict(subagents))
+                 workspace_prompt=workspace_prompt, subagents=dict(subagents),
+                 scoped_models=tuple(scoped))
+
+
+def is_model(value) -> bool:
+    """A model as `provider/id`: both parts there, no spaces."""
+    if not isinstance(value, str):
+        return False
+    provider, _, model = value.partition("/")
+    return bool(provider and model) and not any(c.isspace() for c in value)

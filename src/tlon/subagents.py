@@ -18,10 +18,9 @@ and how deep they nest, and reads what they did from Tau's files.
 import json
 import os
 import re
-import tomllib
 from pathlib import Path
 
-from tlon import manifest, paths, threads
+from tlon import manifest, threads
 
 MIN_DEPTH, MAX_DEPTH, DEFAULT_DEPTH = 1, 3, 2
 ENABLED_ENV, DEPTH_ENV = "TAU_SUBAGENTS", "TAU_SUBAGENTS_MAX_DEPTH"
@@ -76,90 +75,14 @@ def environ(agent: manifest.Agent, harness: str, base: dict | None = None) -> di
 
 
 def set_default(enabled: bool) -> bool:
-    """Set `subagents` in config.toml's `[defaults]` table (only that line; the rest stays as
-    written, line endings too) and commit only that file, the way app edits are committed: in
-    a temporary index, without pulling. Returns the new default. Refuses (context.Refused)
-    when config.toml doesn't parse, would change in any other way, or has uncommitted
-    changes."""
-    from tlon import context, jobs
+    """Set `subagents` in config.toml's `[defaults]` table and commit it (`defaults.write`).
+    Returns the new default."""
+    from tlon import defaults
 
     if not isinstance(enabled, bool):
         raise ValueError("`subagents` must be true or false")
-    file = paths.config_file()
-    deadline = context.Deadline()
-    with context.WRITING, jobs._locked("config"):
-        before = file.read_bytes() if file.exists() else b""
-        try:
-            text = before.decode("utf-8")
-            old = tomllib.loads(text)
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-            raise context.Invalid("config.toml doesn't parse; fix it by hand",
-                                  reason="invalid") from None
-        new = _with_default(text, enabled)
-        defaults = old.get("defaults", {})
-        try:
-            same = isinstance(defaults, dict) and tomllib.loads(new) == {
-                **old, "defaults": {**defaults, KEY: enabled}}
-        except tomllib.TOMLDecodeError:
-            same = False
-        if not same:
-            raise context.Invalid("couldn't set the default in config.toml; edit it by hand",
-                                  reason="invalid")
-        if new == text:
-            return enabled
-        data = new.encode("utf-8")
-        file.parent.mkdir(parents=True, exist_ok=True)
-        repo = context._toplevel(file.parent)
-        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) \
-            else None
-        if rel is None or not before \
-                or context._run(repo, "ls-files", "--error-unmatch", "--", rel).returncode:
-            context._write(file, data)  # not in git yet: nothing to commit
-            return enabled
-        head = context._ready(repo)
-        if context._dirty(repo, rel):
-            raise context._uncommitted("config.toml")
-        mode = (context._blob(repo, head, rel) or (b"", "100644"))[1]
-        writes = {rel: (data, mode)}
-        message = f"config: subagents {'on' if enabled else 'off'} by default"
-        commit = context._commit_tree(repo, head, writes, [message, context.TRAILER])
-        if commit is not None:
-            def still() -> None:
-                if file.read_bytes() != before or context._dirty(repo, rel):
-                    raise context._uncommitted("config.toml")
-
-            context._land(repo, head, commit, writes, deadline, still)
-    if commit is not None:
-        context._push(repo)  # best effort, as other app edits
-    return enabled
-
-
-def _with_default(text: str, enabled: bool) -> str:
-    """config.toml with `subagents` set in its `[defaults]` table (added first if missing)."""
-    from tlon import jobs
-
-    newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines()
-    line = f"{KEY} = {'true' if enabled else 'false'}"
-    start = next((i for i, text in enumerate(lines) if jobs._header(text) == "defaults"), None)
-    if start is None:
-        # First, unless top-level keys come first: then after them, before the first table.
-        first = next((i for i, text in enumerate(lines) if text.lstrip().startswith("[")),
-                     len(lines))
-        lines[first:first] = ["[defaults]", line] + ([""] if first < len(lines) else [])
-    else:
-        end = next((i for i in range(start + 1, len(lines))
-                    if lines[i].lstrip().startswith("[")), len(lines))
-        found = next((i for i in range(start + 1, end)
-                      if re.match(rf"\s*{KEY}\s*=", lines[i])), None)
-        if found is not None:
-            lines[found] = line
-        else:
-            last = max((i for i in range(start, end)
-                        if lines[i].strip() and not lines[i].lstrip().startswith("#")),
-                       default=start)
-            lines.insert(last + 1, line)
-    return newline.join(lines) + newline
+    return defaults.write(KEY, enabled, "true" if enabled else "false",
+                          f"config: subagents {'on' if enabled else 'off'} by default")
 
 
 # Reading what Tau saved
