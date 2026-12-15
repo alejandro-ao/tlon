@@ -63,7 +63,9 @@ with open(sys.argv[0] + ".times", "a") as out:
     out.write(f"end {time.time()}\n")
 def model(provider, id_, name=None):
     return {"provider": provider, "id": id_, "name": name or id_.upper(), "api": "x"}
-models = [model("openai-codex", "gpt-6.2-sol", "GPT 6.2 Sol"), model("openai-codex", "gpt-6.1")]
+models = [{**model("openai-codex", "gpt-6.2-sol", "GPT 6.2 Sol"),
+           "thinkingLevels": ["off", "low", "medium", "high"], "thinkingDefault": "medium"},
+          {**model("openai-codex", "gpt-6.1"), "thinkingLevels": [], "thinkingDefault": None}]
 models += [model("huggingface", f"org/model-{i}") for i in range(30)]
 models.append(model("openai-codex", "gpt-6.1"))  # listed twice: shown once
 for line in sys.stdin:
@@ -189,7 +191,12 @@ def test_models_grouped_cached_and_no_session_left(api, env, agent):
     assert data["cached"] is False
     assert [(p["name"], p["default"], len(p["models"])) for p in data["providers"]] == \
         [("openai-codex", True, 2), ("huggingface", False, 30)]
-    assert data["providers"][0]["models"][0] == {"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol"}
+    assert data["providers"][0]["models"][:2] == [
+        {"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol",
+         "thinking_levels": ["off", "low", "medium", "high"], "thinking_default": "medium"},
+        {"id": "gpt-6.1", "name": "GPT-6.1", "thinking_levels": [], "thinking_default": None}]
+    assert data["providers"][1]["models"][0] == {"id": "org/model-0", "name": "ORG/MODEL-0"}
+    assert data["scoped"] == {"models": [], "from": None}
     log = [json.loads(line) for line in env["log"].read_text().splitlines()]
     start = log[0]
     assert start["argv"] == ["--cwd", str(agent.resolve()), "--mode", "rpc"]
@@ -288,7 +295,8 @@ def test_models_fall_back_to_tau_providers(api, env, agent, monkeypatch):
                       {"name": "groq", "default": False,
                        "models": [{"id": "q/a", "name": "q/a"}, {"id": "q/b", "name": "q/b"}]}],
         "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"},
-        "partial": True, "note": data["note"], "cached": False}
+        "partial": True, "note": data["note"], "cached": False,
+        "scoped": {"models": [], "from": None}}
     assert "signed in" in data["note"]
     assert sessions(env["tau_home"]) == []
     starts = [json.loads(line) for line in env["log"].read_text().splitlines()]
@@ -360,6 +368,7 @@ def test_read_settings(api, env, agent):
     assert data == {
         "hash": data["hash"], "name": "demo", "harness": "tau", "editable": True,
         "description": "Demo agent", "model": "openai-codex/gpt-6.2-sol",
+        "scoped_models": None, "scoped_models_default": [],
         "context": ["MISSION.md", "USER.md", "MEMORY.md"],
         "context_files": [{"path": "MISSION.md", "link": False, "shared": False},
                           {"path": "USER.md", "link": True, "shared": True},
@@ -440,6 +449,49 @@ def test_save_each_field_and_defaults(api, env, agent):
     data, _ = save(description='Says "hi"')  # the same: nothing to commit
     assert data["changes"] == [] and data["sha"] is None
     assert git(paths.home(), "log", "-1", "--format=%s") == "demo: settings: description"
+
+
+def test_scoped_models_per_agent_and_for_all(api, env, agent):
+    # None anywhere.
+    assert api("GET", "/api/v1/settings")[1]["scoped_models"] == []
+    # For all agents: config.toml's [defaults], committed.
+    code, data = api("PUT", "/api/v1/settings",
+                     {"scoped_models": ["openai-codex/gpt-6.2-sol", "huggingface/org/model-1",
+                                        "openai-codex/gpt-6.2-sol"]})
+    assert code == 200, data
+    both = ["openai-codex/gpt-6.2-sol", "huggingface/org/model-1"]
+    assert data["scoped_models"] == both  # listed once
+    assert 'scoped_models = ["openai-codex/gpt-6.2-sol", "huggingface/org/model-1"]' in \
+        paths.config_file().read_text()
+    assert git(paths.home(), "log", "-1", "--format=%s") == "config: 2 scoped models"
+    assert settings(api)["scoped_models_default"] == both
+    code, models = api("GET", "/api/v1/tau/models?agent=demo")
+    assert models["scoped"] == {"models": both, "from": "all"}
+
+    # The agent's own list wins.
+    code, data = put(api, {"base": settings(api)["hash"],
+                           "scoped_models": ["openai-codex/gpt-6.1"]})
+    assert code == 200 and data["changes"] == ["scoped_models"], data
+    text = (agent / "agent.toml").read_text()
+    assert 'context = ["MISSION.md", "USER.md", "MEMORY.md"]\n' \
+           'scoped_models = ["openai-codex/gpt-6.1"]\n' in text
+    assert settings(api)["scoped_models"] == ["openai-codex/gpt-6.1"]
+    code, models = api("GET", "/api/v1/tau/models?agent=demo")
+    assert models["scoped"] == {"models": ["openai-codex/gpt-6.1"], "from": "agent"}
+    assert models["cached"] is True  # the list isn't Tau's: no need to ask it again
+    code, models = api("GET", "/api/v1/tau/models")  # no agent: the list for all
+    assert models["scoped"] == {"models": both, "from": "all"}
+
+    # Emptied: back to the list for all agents, and the line goes.
+    code, data = put(api, {"base": settings(api)["hash"], "scoped_models": []})
+    assert code == 200 and data["changes"] == ["scoped_models"]
+    assert (agent / "agent.toml").read_text() == TOML
+    assert settings(api)["scoped_models"] is None
+
+    for bad in (["gpt-6.1"], ["a/b c"], "a/b", [1]):
+        assert put(api, {"base": settings(api)["hash"], "scoped_models": bad})[0] == 400, bad
+        assert api("PUT", "/api/v1/settings", {"scoped_models": bad})[0] == 400, bad
+    assert (agent / "agent.toml").read_text() == TOML
 
 
 def test_save_adds_missing_keys_in_their_place(api, env, tmp_path):

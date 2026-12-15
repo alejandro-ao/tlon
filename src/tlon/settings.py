@@ -1,11 +1,11 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`, `context`,
-`workspace_prompt`, and `[subagents] enabled` and `max_depth`. A save rewrites just those
-lines (comments, jobs and order stay as written, as `jobs.rewrite` does for a job), checks that
-the result loads, and commits only agent.toml the way context-file saves are committed
-(`context.save`). Nothing else is written:
-never a context file, never CLAUDE.md. See docs/reference/api.md for the JSON.
+Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`,
+`scoped_models`, `context`, `workspace_prompt`, and `[subagents] enabled` and `max_depth`. A
+save rewrites just those lines (comments, jobs and order stay as written, as `jobs.rewrite`
+does for a job), checks that the result loads, and commits only agent.toml the way
+context-file saves are committed (`context.save`). Nothing else is written: never a context
+file, never CLAUDE.md. See docs/reference/api.md for the JSON.
 """
 
 import copy
@@ -16,7 +16,7 @@ import tomllib
 from collections import OrderedDict
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, manifest, paths, subagents
+from tlon import AgentError, harnesses, jobs, manifest, paths, scoped, subagents
 from tlon.context import (
     TRAILER,
     WRITING,
@@ -41,7 +41,7 @@ from tlon.context import (
     _write,
 )
 
-FIELDS = ("description", "model", "context", "workspace_prompt", "subagents",
+FIELDS = ("description", "model", "scoped_models", "context", "workspace_prompt", "subagents",
           "subagents_depth")  # in `changes` order
 # Fields kept in a table of agent.toml: field -> (table, key).
 TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
@@ -74,6 +74,7 @@ def _values(data: dict) -> dict:
     subagents = subagents if isinstance(subagents, dict) else {}
     return {"description": data.get("description", ""),
             "model": models.get("tau") if isinstance(models, dict) else None,
+            "scoped_models": data.get("scoped_models"),
             "context": data.get("context", []),
             "workspace_prompt": data.get("workspace_prompt", True),
             "subagents": subagents.get("enabled"),
@@ -168,6 +169,9 @@ def read(name: str, folder: Path) -> dict:
         "description": values["description"] if isinstance(values["description"], str)
         else "",
         "model": values["model"] if isinstance(values["model"], str) else None,
+        "scoped_models": values["scoped_models"]
+        if isinstance(values["scoped_models"], list) and values["scoped_models"] else None,
+        "scoped_models_default": scoped.for_all(),
         "context": context,
         "context_files": [_context_file(root, c) for c in context],
         "skills": _skills(root, data.get("skills")),
@@ -222,6 +226,7 @@ def _literal(value) -> str:
 
 
 FIELD_OF_KEY = {"description": "description", "context": "context", "tau": "model",
+                "scoped_models": "scoped_models",
                 "workspace_prompt": "workspace_prompt", "enabled": "subagents",
                 "max_depth": "subagents_depth"}
 
@@ -359,6 +364,12 @@ def rewrite(text: str, changes: dict) -> str:
         _set_top(lines, "description", changes["description"], ("name",))
     if "context" in changes:
         _set_top(lines, "context", changes["context"], ("harness", "description", "name"))
+    if "scoped_models" in changes:  # none, or an empty list: the one for all agents
+        if changes["scoped_models"]:
+            _set_top(lines, "scoped_models", changes["scoped_models"],
+                     ("context", "harness", "description", "name"))
+        else:
+            _drop_top(lines, "scoped_models")
     if "workspace_prompt" in changes:
         if changes["workspace_prompt"]:
             _drop_top(lines, "workspace_prompt")
@@ -372,6 +383,11 @@ def rewrite(text: str, changes: dict) -> str:
     for key in ("description", "context"):
         if key in changes:
             expected[key] = changes[key]
+    if "scoped_models" in changes:
+        if changes["scoped_models"]:
+            expected["scoped_models"] = changes["scoped_models"]
+        else:
+            expected.pop("scoped_models", None)
     if "workspace_prompt" in changes:
         if changes["workspace_prompt"]:
             expected.pop("workspace_prompt", None)
@@ -413,8 +429,9 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     """`base`, the fields sent (type-checked), `dry_run` and `push`."""
     unknown = sorted(set(body) - BODY)
     if unknown:
-        raise _bad(f"unknown field `{unknown[0]}`; send base, description, model, context, "
-                   "workspace_prompt, subagents, subagents_depth, dry_run or push")
+        raise _bad(f"unknown field `{unknown[0]}`; send base, description, model, "
+                   "scoped_models, context, workspace_prompt, subagents, subagents_depth, "
+                   "dry_run or push")
     base = body.get("base")
     if not isinstance(base, str) or not base:
         raise _bad("`base` must be the `hash` the settings were read with")
@@ -430,6 +447,13 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
         raise _bad("`description` must be a string")
     if "model" in sent and sent["model"] is not None and not isinstance(sent["model"], str):
         raise _bad("`model` must be a string, or null for Tau's default")
+    if "scoped_models" in sent:
+        models = sent["scoped_models"]
+        if models is not None and (not isinstance(models, list)
+                                   or not all(manifest.is_model(m) for m in models)):
+            raise _bad("`scoped_models` must be a list of `provider/id` models, or null for "
+                       "the list for all agents")
+        sent["scoped_models"] = list(dict.fromkeys(models)) if models else None
     if "context" in sent and (not isinstance(sent["context"], list)
                               or not all(isinstance(c, str) for c in sent["context"])):
         raise _bad("`context` must be a list of paths")
@@ -480,6 +504,7 @@ def _field_of(message: str, changed: list[str]) -> str | None:
     """Which field a loading error is about, if one of those that changed."""
     for field, marks in (("context", ("`context`", "context files")),
                          ("model", ("`models`",)), ("description", ("`description`",)),
+                         ("scoped_models", ("`scoped_models`",)),
                          ("workspace_prompt", ("`workspace_prompt`",)),
                          ("subagents", ("`subagents.enabled`", "`subagents`")),
                          ("subagents_depth", ("`subagents.max_depth`",))):

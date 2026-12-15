@@ -523,6 +523,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | --- | --- |
 | `POST /api/v1/agents/<name>/chats` `{}` | Starts a new conversation. Returns the chat (201). |
 | `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. 409 `running` while a run is working in it (see below). |
+| `POST /api/v1/agents/<name>/chats` `{"model": "hf/Qwen/Qwen3-Coder", "thinking": "high"}` | Either field, with or without `session_id`: starts (or continues) the conversation on that model (`provider/id`, from [Tau's models](#taus-models)) and thinking level, for this conversation only, as a [model switch](#chat) and [`thinking`](#thinking) would. Tau's defaults don't change, and opening the conversation again keeps the model. A chat already open on the session switches to them (409 `busy` while it's replying). 400 `bad_args` for a level the model doesn't have; no chat is left open then. |
 | `GET /api/v1/chats` | Open chats |
 | `GET /api/v1/chats/<chat_id>` | One chat |
 | `POST /api/v1/chats/<chat_id>/messages` `{"text": "…"}` | Sends a message: `{"sent": "prompt"}`, or `{"sent": "steer"}` while the agent is working, which it reads before its next step. Add `"attachments": ["attachments/2026-12-04/chart.png"]` to send [uploaded files](#attachments) with it (`text` may then be empty). The first message of a new conversation also names it, with the name Tau gives the session ([automatic titles](#automatic-titles)); send `"auto_title": false` with it to keep its first line instead. |
@@ -919,7 +920,7 @@ Two requests at once (from the app and `tlon new` too) can't both take one name 
 
 ## tlon's settings
 
-`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2, "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
+`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2, "scoped_models": ["openai-codex/gpt-6.2-sol"], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `scoped_models` is the [scoped list](#scoped-models) for all agents (`[]` when none). `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. `{"scoped_models": ["…/…"]}` sets the scoped list for all agents the same way (`provider/id` models; `[]` for none). Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
 
 ## Agent settings
 
@@ -932,6 +933,7 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```json
 {"hash": "<sha256 of agent.toml's bytes>", "name": "content-bot", "harness": "tau", "editable": true,
  "description": "Resurfaces and creates posts on X and LinkedIn", "model": "openai-codex/gpt-6.2-sol",
+ "scoped_models": null, "scoped_models_default": ["openai-codex/gpt-6.2-sol"],
  "context": ["MISSION.md", "USER.md", "MEMORY.md"],
  "context_files": [{"path": "MISSION.md", "link": false, "shared": false},
                    {"path": "USER.md", "link": true, "shared": true},
@@ -943,6 +945,7 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```
 
 - `model` is `[models] tau`, or `null` when Tau picks its own default.
+- `scoped_models` is the agent's own [scoped list](#scoped-models), `null` when it has none and uses `scoped_models_default`, the list for all agents.
 - `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
 - `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 2 levels.
@@ -958,11 +961,12 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 
 ```json
 {"base": "<hash>", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
+ "scoped_models": ["openai-codex/gpt-6.2-sol", "huggingface/moonshotai/Kimi-K2.5"],
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
  "subagents": true, "subagents_depth": 3, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 to 3, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `scoped_models` goes after `context`; `null` or `[]` removes it, so the agent uses the list for all agents. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 to 3, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
 
@@ -1012,12 +1016,23 @@ A `changed` answer:
 
 ```json
 {"providers": [{"name": "openai-codex", "default": true,
-                "models": [{"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol"}, {"id": "gpt-6.1", "name": "gpt-6.1"}]},
+                "models": [{"id": "gpt-6.2-sol", "name": "GPT 6.2 Sol",
+                            "thinking_levels": ["off", "low", "medium", "high", "xhigh"], "thinking_default": "medium"},
+                           {"id": "gpt-6.1", "name": "gpt-6.1", "thinking_levels": [], "thinking_default": null}]},
                {"name": "huggingface", "default": false, "models": [{"id": "moonshotai/Kimi-K2.5", "name": "Kimi K2.5"}]}],
- "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"}, "cached": false}
+ "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"}, "cached": false,
+ "scoped": {"models": ["openai-codex/gpt-6.2-sol"], "from": "all"}}
 ```
 
 Providers and models are in Tau's order. `default` is the model Tau uses when an agent names none (`null` if Tau didn't say), and its provider has `"default": true`.
+
+`thinking_levels` are the model's thinking levels (`[]`: none), and `thinking_default` the one a conversation started on it uses (`null` for none). A Tau from before [huggingface/tau#837](https://github.com/huggingface/tau/pull/837) doesn't say: then both are missing, and the levels are known only once a chat runs on the model ([`thinking`](#thinking)).
+
+`scoped` is the agent's [scoped list](#scoped-models): `from` is `agent` for its own, `all` for the one for all agents, `null` when neither has models (`models` is `[]`). Without `agent`, the one for all agents.
+
+#### Scoped models
+
+A short list of models the app offers first, and steps through with Ctrl+P. Each agent may have its own (`scoped_models` in [agent.toml](agent-toml.md), saved with [the agent's settings](#save-the-settings)); one without uses the list for all agents (`scoped_models` in config.toml's `[defaults]`, saved with [tlon's settings](#tlons-settings)). These are tlon's lists: Tau's own (`/scoped-models` in its terminal UI) is separate, and tlon doesn't change it.
 
 tlon starts `tau --cwd <folder> --mode rpc` in the agent's folder (without `agent`, in the tlon home), sends `get_state` and `get_available_models`, and lets it exit. It never sends `set_model`, which would change Tau's saved default. It runs Tau with `TAU_OFFLINE=1`, so Tau answers from its own caches and makes no network call: it never refreshes a sign-in. Tau's RPC mode always makes a session (an empty transcript, a lock and an index entry), so tlon also sets `TAU_HOME` to a temporary folder only you can read: copies of your Tau folder's files and its `state`, empty `sessions`, `logs` and `cache`, and links to its other folders (extensions, prompts, themes). That folder is deleted afterwards, and nothing in it goes back: tlon never writes your Tau folder. Temporary folders a killed tlon left behind are deleted after an hour.
 

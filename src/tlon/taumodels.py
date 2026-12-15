@@ -120,10 +120,25 @@ def group(state: dict, available: list) -> dict:
             continue
         listed = groups.setdefault(model["provider"], [])
         if all(m["id"] != model["id"] for m in listed):
-            listed.append({"id": model["id"], "name": model["name"]})
+            entry = {"id": model["id"], "name": model["name"]}
+            entry.update(_thinking(wire))
+            listed.append(entry)
     providers = [{"name": name, "default": bool(default) and name == default["provider"],
                   "models": listed} for name, listed in groups.items()]
     return {"providers": providers, "default": default}
+
+
+def _thinking(wire: dict) -> dict:
+    """A model's thinking levels and the level a session started on it uses, from Tau's
+    `thinkingLevels` and `thinkingDefault` (since huggingface/tau#837). Nothing from an older
+    Tau, or for a model whose levels Tau doesn't know."""
+    levels = wire.get("thinkingLevels")
+    if not isinstance(levels, list) or not all(isinstance(x, str) for x in levels):
+        return {}
+    default = wire.get("thinkingDefault")
+    return {"thinking_levels": levels,
+            "thinking_default": default if isinstance(default, str) and default in levels
+            else None}
 
 
 def providers_table(text: str) -> dict:

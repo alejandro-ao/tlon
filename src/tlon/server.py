@@ -43,9 +43,11 @@ from tlon import (
     images,
     jobs,
     launchd,
+    manifest,
     paths,
     registry,
     runs,
+    scoped,
     search,
     settings,
     status,
@@ -714,8 +716,9 @@ def _int(query: dict, key: str, default: int, low: int, high: int) -> int:
 
 
 def open_chat(chats: Chats, name: str, body: dict) -> dict:
-    """Start a chat with an agent, or continue one of its conversations (`session_id`). A
-    conversation a headless run is working in can't be opened (409 `running`): two harness
+    """Start a chat with an agent, or continue one of its conversations (`session_id`), on
+    the agent's model or on `model` (`provider/id`) and `thinking`, for this conversation only.
+    A conversation a headless run is working in can't be opened (409 `running`): two harness
     processes would write one session file."""
     try:
         agent = registry.get(name)
@@ -724,6 +727,14 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
     if harnesses.get(agent.harness).rpc(agent, None) is None:
         raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
                          "only Tau agents for now")
+    unknown = sorted(set(body) - {"session_id", "model", "thinking"})
+    if unknown:
+        raise BadRequest(f"unknown field `{unknown[0]}`; send session_id, model or thinking")
+    model, thinking = body.get("model"), body.get("thinking")
+    if model is not None and not manifest.is_model(model):
+        raise BadRequest("`model` must be `provider/id`")
+    if thinking is not None and (not isinstance(thinking, str) or not thinking.strip()):
+        raise BadRequest("`thinking` must be a thinking level, such as `high`")
     session_id = body.get("session_id")
     if session_id is not None:
         if not isinstance(session_id, str) or not any(
@@ -737,7 +748,9 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
                 _no_run_in(session_id)
             _OPENING[session_id] = _OPENING.get(session_id, 0) + 1
     try:
-        return chats.open(name, session_id).info()
+        return chats.open(name, session_id, model, thinking).info()
+    except BadArgs as exc:  # a thinking level the model doesn't have
+        raise HTTPError(400, str(exc), reason="bad_args") from None
     except AgentError as exc:  # the harness's own words may hold `/command`s: folders only
         raise AgentError(scrub(str(exc), *_folder_of(name), others=False)) from None
     finally:
@@ -811,11 +824,16 @@ def tau_models(query: dict) -> dict:
     else:
         folder = paths.home() if paths.home().is_dir() else Path.home()
     try:
-        return taumodels.models(folder.resolve(), refresh)
+        found = taumodels.models(folder.resolve(), refresh)
     except taumodels.Failed as exc:
         roots = [(folder, name), (folder.resolve(), name)] if name else []
         raise HTTPError(502, scrub(str(exc), *roots), reason="tau_failed",
                         stderr=scrub(exc.stderr, *roots)) from None
+    try:
+        agent = registry.get(name) if name else None
+    except AgentError:  # its agent.toml has a problem: the list for all agents
+        agent = None
+    return {**found, "scoped": scoped.resolved(agent)}
 
 
 # Actions: runs, pausing and editing jobs
@@ -1261,17 +1279,24 @@ def put(parts: list[str], body: dict, query: dict):
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
         case ["settings"]:
-            unknown = sorted(set(body) - {"subagents"})
+            unknown = sorted(set(body) - {"subagents", "scoped_models"})
             if unknown:
-                raise BadRequest(f"unknown field `{unknown[0]}`; send subagents")
-            if "subagents" in body:
-                if not isinstance(body["subagents"], bool):
-                    raise BadRequest("`subagents` must be true or false")
-                try:
+                raise BadRequest(f"unknown field `{unknown[0]}`; send subagents or "
+                                 "scoped_models")
+            if "subagents" in body and not isinstance(body["subagents"], bool):
+                raise BadRequest("`subagents` must be true or false")
+            models = body.get("scoped_models")
+            if "scoped_models" in body and (not isinstance(models, list) or not all(
+                    manifest.is_model(m) for m in models)):
+                raise BadRequest("`scoped_models` must be a list of `provider/id` models")
+            try:
+                if "subagents" in body:
                     subagents.set_default(body["subagents"])
-                except context.Refused as exc:
-                    raise HTTPError(exc.code, scrub(str(exc), (paths.home(), "your tlon home")),
-                                    **{"reason": "failed", **exc.extra}) from None
+                if "scoped_models" in body:
+                    scoped.set_for_all(models)
+            except context.Refused as exc:
+                raise HTTPError(exc.code, scrub(str(exc), (paths.home(), "your tlon home")),
+                                **{"reason": "failed", **exc.extra}) from None
             return app_settings()
     raise NotFound("not found")
 
@@ -1281,6 +1306,7 @@ def app_settings() -> dict:
     harness = registry.defaults().get("harness", "tau")
     return {"subagents": subagents.default_enabled(),
             "subagents_depth": subagents.DEFAULT_DEPTH,
+            "scoped_models": scoped.for_all(),
             "harness": harness if harness in harnesses.NAMES else "tau",
             "harnesses": list(harnesses.NAMES)}
 
