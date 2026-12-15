@@ -65,10 +65,11 @@ def _waiting(*args: str, cwd: Path, until: float) -> subprocess.CompletedProcess
         time.sleep(LOCK_POLL)
 
 
-def commit(message: str, *pathspecs: str, stage: bool = True, root: Path | None = None) -> bool:
+def commit(message: str, *pathspecs: str, stage: bool = True, root: Path | None = None,
+           and_push: bool = True) -> bool:
     """Commit only these paths of the home repository (or the repository at `root`), then
-    push. Agents commit to it too: if one holds index.lock, wait for it (up to LOCK_WAIT
-    seconds). False if nothing was committed."""
+    push (unless `and_push` is false). Agents commit to it too: if one holds index.lock, wait
+    for it (up to LOCK_WAIT seconds). False if nothing was committed."""
     root = root or paths.home()
     until = time.monotonic() + LOCK_WAIT
     if stage:
@@ -76,7 +77,8 @@ def commit(message: str, *pathspecs: str, stage: bool = True, root: Path | None 
     result = _waiting("commit", "-q", "-m", message, "--", *pathspecs, cwd=root, until=until)
     if not result or result.returncode != 0:
         return False
-    push(root)
+    if and_push:
+        push(root)
     return True
 
 

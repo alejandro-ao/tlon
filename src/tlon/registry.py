@@ -29,14 +29,15 @@ def external() -> dict[str, Path]:
     return {name: Path(path) for name, path in _config().get("agents", {}).items()}
 
 
-def save_external(agents: dict[str, Path], message: str = "config: update agents") -> None:
+def save_external(agents: dict[str, Path], message: str = "config: update agents",
+                  push: bool = True) -> None:
     """Rewrite only the [agents] table of config.toml, keeping everything else as written,
-    and commit that file to the home repository."""
+    and commit that file to the home repository (pushed unless `push` is false)."""
     from tlon import jobs  # (jobs imports this)
 
     with jobs._locked("config"):  # one writer at a time, as `subagents.set_default`
         _save_agents(agents)
-    home.commit(message, paths.config_file().name)
+    home.commit(message, paths.config_file().name, and_push=push)
 
 
 def _save_agents(agents: dict[str, Path]) -> None:
@@ -67,7 +68,7 @@ def load() -> dict[str, Path]:
     return {**external(), **home_agents()}
 
 
-def add(directory: str | Path) -> manifest.Agent:
+def add(directory: str | Path, push: bool = True) -> manifest.Agent:
     agent = manifest.load(directory)
     if paths.in_home(agent.path):
         return agent  # found automatically
@@ -77,7 +78,7 @@ def add(directory: str | Path) -> manifest.Agent:
         raise AgentError(f"{agent.name} already exists at {current}")
     entries = external()
     entries[agent.name] = agent.path
-    save_external(entries, f"config: add {agent.name}")
+    save_external(entries, f"config: add {agent.name}", push)
     return agent
 
 

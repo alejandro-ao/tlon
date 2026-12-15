@@ -36,11 +36,13 @@ from tlon import (
     attachments,
     changes,
     context,
+    create,
     exports,
     folders,
     harnesses,
     images,
     jobs,
+    launchd,
     paths,
     registry,
     runs,
@@ -1039,10 +1041,70 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
+NEW_FIELDS = {"name", "mission", "description", "harness", "dream", "path", "push"}
+
+
+def _optional_text(body: dict, key: str) -> str | None:
+    value = body.get(key)
+    if value is not None and not isinstance(value, str):
+        raise BadRequest(f"`{key}` must be a string")
+    return value
+
+
+def create_agent(body: dict) -> dict:
+    """POST /agents: `tlon new` from the app. `name` is required; `mission` (empty: the agent
+    asks for it in its first chat), `description` (one line), `harness` (default: config.toml's,
+    or tau), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
+    folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
+    does, plus `committed`, `pushed`, `push_error` and, if launchd couldn't take its dream
+    job, `warning`."""
+    unknown = sorted(set(body) - NEW_FIELDS)
+    if unknown:
+        raise BadRequest(f"unknown field `{unknown[0]}`")
+    name = _text(body, "name")
+    mission, description = _optional_text(body, "mission"), _optional_text(body, "description")
+    harness, path = _optional_text(body, "harness") or None, _optional_text(body, "path") or None
+    description = (description or "").strip()
+    if "\n" in description or "\r" in description:
+        raise BadRequest("`description` must be one line")
+    dream, push = body.get("dream", True), body.get("push", True)
+    for key, value in (("dream", dream), ("push", push)):
+        if not isinstance(value, bool):
+            raise BadRequest(f"`{key}` must be true or false")
+    if path and not Path(path).expanduser().is_absolute():
+        raise BadRequest("`path` must be absolute, or start with ~/")
+    home = (paths.home(), "~/.tlon")
+    try:
+        # Its commit moves HEAD on the simple path: never in the middle of a temp-index one.
+        with context.WRITING:
+            agent, note = create.create(name, mission=mission, description=description,
+                                        path=path, dream=dream, harness=harness, push=False)
+    except create.Exists as exc:
+        raise Conflict(scrub(str(exc), home), reason="exists") from None
+    except AgentError as exc:  # a bad name or harness
+        raise BadRequest(scrub(str(exc), home)) from None
+    committed = note.startswith("committed")
+    pushed, error = context._push(paths.home()) if push and committed else (False, None)
+    result = {"committed": committed, "pushed": pushed, "push_error": error}
+    if agent.jobs and (sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR")):
+        try:
+            for job in agent.jobs:
+                launchd.install(agent, job, launchd.executable(), launchd.durable_path())
+        except AgentError as exc:  # it's created; `tlon schedule` can install the job later
+            result["warning"] = str(exc)
+    roots = [(agent.path, agent.name), home]
+    result = scrub_push(result, *roots)
+    if result.get("warning"):
+        result["warning"] = scrub(result["warning"], *roots)
+    return {**agent_status(agent.name), **result}
+
+
 def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
     """The JSON for a POST under /api/v1."""
     query = query or {}
     match parts:
+        case ["agents"]:
+            return create_agent(body)
         case ["agents", name, "files", ("diff" | "merge") as action]:
             work = context.preview if action == "diff" else context.merge
             return _context(work, _agent(name), _path(query), body)
@@ -1181,9 +1243,9 @@ def run_command(chat: Chat, name: str, body: dict) -> dict:
 
 
 def post_status(parts: list[str]) -> int:
-    """201 for a new chat, 202 for a run started in the background, else 200."""
+    """201 for a new agent or chat, 202 for a run started in the background, else 200."""
     match parts:
-        case ["agents", _, "chats"]:
+        case ["agents"] | ["agents", _, "chats"]:
             return 201
         case ["agents", _, "runs"] | ["agents", _, "jobs", _, "run"] | ["runs", _, "retry"] \
                 | ["runs", _, "resume"]:
@@ -1215,9 +1277,12 @@ def put(parts: list[str], body: dict, query: dict):
 
 
 def app_settings() -> dict:
-    """GET /settings: tlon's defaults the app edits."""
+    """GET /settings: tlon's defaults the app edits, and the harness new agents get."""
+    harness = registry.defaults().get("harness", "tau")
     return {"subagents": subagents.default_enabled(),
-            "subagents_depth": subagents.DEFAULT_DEPTH}
+            "subagents_depth": subagents.DEFAULT_DEPTH,
+            "harness": harness if harness in harnesses.NAMES else "tau",
+            "harnesses": list(harnesses.NAMES)}
 
 
 def patch(parts: list[str], body: dict):
