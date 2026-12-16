@@ -50,6 +50,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
+| `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
 | `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt, subagents |
 | `/api/v1/settings` | [tlon's settings](#tlons-settings): the defaults for agents that don't set their own |
 | `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
@@ -799,6 +800,17 @@ Errors are `{"error": "…", "reason": "…"}`, and never show an absolute path 
 - `kind` is `file`, `dir` or `link`. A symbolic link is listed only if its target is inside the agent's folder and not in a `.git`; then `bytes`, `modified` and `type` describe the target, and it sorts with the folders when it points to one. Links that lead out, broken links and link loops are left out, and so is anything that's neither a file nor a folder (a socket, a FIFO).
 - `bytes` is `null` for folders (and links to them). `modified` is in UTC (`null` in the rare case it's out of range). `type` is the MIME type guessed from the name, `null` if unknown and for folders.
 - At most 1,000 entries from `offset` on, in that order. `total` counts every entry listed (after hiding `.git` and links that lead out), `truncated` is `true` when there are more after this page: ask again with `offset` + 1,000. Only the entries on the page are read in full, so a page of a huge folder stays quick.
+
+### Paths to mention
+
+`GET /api/v1/agents/<name>/paths?q=<words>&limit=<n>` finds files and folders in the agent's folder by every word of `q` (any case; `/` breaks words too), for the app's `@` completion, as Tau's own `@` completion does in its terminal UI:
+
+```json
+{"paths": [{"path": "drafts/post-notes.md", "kind": "file"}, {"path": "drafts/launch/", "kind": "dir"}],
+ "truncated": false, "partial": false}
+```
+
+Paths are relative to the agent's folder; folders end with `/`. Best first: names that start with the last word, then names that have it, then shallower and shorter paths (with no `q`, the folder's top first). `limit` is 1 to 200 (default 50); `truncated` says more matched. The folders Tau skips aren't searched (`.git`, `node_modules`, `.venv`, `build`, `dist`, caches); hidden and gitignored files are (`outputs/`, `attachments/`). Symlinks are listed but not followed. A folder with more than 20,000 entries is searched only that far: `partial` says so. The message carries `@path` as written: the agent reads the file itself.
 
 ## Actions
 

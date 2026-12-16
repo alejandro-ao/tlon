@@ -44,6 +44,7 @@ from tlon import (
     jobs,
     launchd,
     manifest,
+    mentions,
     paths,
     registry,
     runs,
@@ -1371,6 +1372,10 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return tau_models(query)
         case ["agents", name, "dir"]:
             return agent_dir(name, _path(query), _int(query, "offset", 0, 0, 10**9))
+        case ["agents", name, "paths"]:
+            return mentions.search(agent_folder(name), query.get("q", [""])[0],
+                                   _int(query, "limit", mentions.DEFAULT_LIMIT, 1,
+                                        mentions.MAX_LIMIT))
         case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):
             return context_get(name, rest, query)
         case ["runs", ref]:
