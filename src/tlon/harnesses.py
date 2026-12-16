@@ -25,6 +25,7 @@ class Harness(Protocol):
     presets_chat_session: bool
     rpc_models: bool  # its RPC mode lists models and switches a chat's model
     commands: tuple[str, ...]  # slash commands tlon runs for its chats (`Chat`)
+    driver: str | None  # how `Chat` talks to its RPC mode (`drivers.DRIVERS`); None: no chats
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
 
@@ -397,6 +398,7 @@ class Tau:
     name = "tau"
     presets_chat_session = False
     rpc_models = True
+    driver = "pi_rpc"
     commands = ("session", "compact", "thinking", "export", "reload")
 
     def session_file(self, session_id: str) -> Path | None:
@@ -499,6 +501,7 @@ class Pi:
     name = "pi"
     presets_chat_session = True
     rpc_models = False
+    driver = None  # not wired up yet: its RPC mode is Tau's, but untested
     commands = ()
 
     def model_settings(self) -> list[Path]:
@@ -572,6 +575,7 @@ class Claude:
     name = "claude"
     presets_chat_session = True
     rpc_models = False
+    driver = None
     commands = ()
 
     def model_settings(self) -> list[Path]:

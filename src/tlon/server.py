@@ -725,7 +725,7 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
         agent = registry.get(name)
     except AgentError as exc:
         raise NotFound(_scrubbed(exc, name)) from None
-    if harnesses.get(agent.harness).rpc(agent, None) is None:
+    if harnesses.get(agent.harness).driver is None:
         raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
                          "only Tau agents for now")
     unknown = sorted(set(body) - {"session_id", "model", "thinking"})
