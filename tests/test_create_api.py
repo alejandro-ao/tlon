@@ -45,6 +45,23 @@ def test_without_mission_or_dream(call, isolated):  # noqa: F811
     assert not launchd.installed() and not isolated
 
 
+def test_with_model_and_thinking(call, isolated):  # noqa: F811
+    code, data = call("POST", "/agents", {"name": "picky", "dream": False,
+                                          "model": "huggingface/moonshotai/Kimi-K3",
+                                          "thinking": "high"})
+    assert code == 201, data
+    text = (paths.agents_dir() / "picky" / "agent.toml").read_text()
+    assert 'thinking = "high"\n' in text
+    assert '[models]\ntau = "huggingface/moonshotai/Kimi-K3"\n' in text
+    agent = registry.get("picky")
+    assert (agent.models, agent.thinking) == ({"tau": "huggingface/moonshotai/Kimi-K3"}, "high")
+    # Another harness: its model, and no thinking level.
+    code, data = call("POST", "/agents", {"name": "coder", "dream": False, "harness": "claude",
+                                          "model": "claude-opus-5-5"})
+    assert code == 201, data
+    assert registry.get("coder").models == {"claude": "claude-opus-5-5"}
+
+
 @pytest.mark.parametrize("body, message", [
     ({}, "`name`"),
     ({"name": "Bad Name"}, "lowercase"),
@@ -55,6 +72,10 @@ def test_without_mission_or_dream(call, isolated):  # noqa: F811
     ({"name": "x", "description": "two\nlines"}, "one line"),
     ({"name": "x", "path": "relative/x"}, "absolute"),
     ({"name": "x", "colour": "red"}, "unknown field"),
+    ({"name": "x", "model": "a b"}, "spaces"),
+    ({"name": "x", "model": 3}, "`model`"),
+    ({"name": "x", "thinking": "loud"}, "thinking must be one of"),
+    ({"name": "x", "harness": "claude", "thinking": "high"}, "for Tau agents"),
 ])
 def test_bad_requests(call, body, message):  # noqa: F811
     code, data = call("POST", "/agents", body)

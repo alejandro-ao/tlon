@@ -4,7 +4,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 
 | Path | What | In git? |
 | --- | --- | --- |
-| `config.toml` | `[defaults]` harness and models for new agents, `subagents` (true/false), the default for agents that don't set it, and `scoped_models`, the app's short list of Tau models for agents without their own; `[agents]`, the agents kept outside the home (name → folder) | Yes |
+| `config.toml` | `[defaults]` harness and models for new agents, `subagents` (true/false), the default for agents that don't set it, and `scoped_models`, the app's short list of Tau models, one for every agent; `[agents]`, the agents kept outside the home (name → folder) | Yes |
 | `USER.md` | About you; every agent's `USER.md` links here | Yes |
 | `shared/skills/dreaming/` | The dreaming skill agents link to | Yes |
 | `agents/<name>/` | One agent each; found automatically | Yes |

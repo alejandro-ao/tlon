@@ -38,16 +38,23 @@ def dream_schedule() -> str:
     return f"daily {minute // 60:02d}:{minute % 60:02d}"
 
 
-def _manifest(name: str, description: str, dream: str | None, harness: str | None) -> str:
+def _manifest(name: str, description: str, dream: str | None, harness: str | None,
+              model: str | None = None, thinking: str | None = None) -> str:
     defaults = registry.defaults()
+    harness = harness or defaults.get("harness", "tau")
     lines = [
         f"name = {json.dumps(name)}",
         f"description = {json.dumps(description)}",
-        f"harness = {json.dumps(harness or defaults.get('harness', 'tau'))}",
+        f"harness = {json.dumps(harness)}",
         f"context = {json.dumps(CONTEXT)}",
         'skills = ".agents/skills"',
     ]
+    if thinking:
+        lines.append(f"thinking = {json.dumps(thinking)}")
     models = defaults.get("models", {})
+    models = dict(models) if isinstance(models, dict) else {}
+    if model:
+        models[harness] = model
     if models:
         lines += ["", "[models]"] + [f"{k} = {json.dumps(v)}" for k, v in models.items()]
     if dream:
@@ -71,9 +78,12 @@ def _mission(text: str | None) -> str:
 
 def create(name: str, *, mission: str | None = None, description: str = "",
            path: str | None = None, dream: bool = True, editor: str | None = None,
-           harness: str | None = None, push: bool = True) -> tuple[manifest.Agent, str]:
+           harness: str | None = None, push: bool = True, model: str | None = None,
+           thinking: str | None = None) -> tuple[manifest.Agent, str]:
     """Create the agent; returns it and a note about how it was committed. With `push` false,
-    its commits aren't pushed (`tlon serve` pushes on its own terms)."""
+    its commits aren't pushed (`tlon serve` pushes on its own terms). `model` is the harness's
+    model (`[models] <harness>`; default: config.toml's), `thinking` Tau's thinking level
+    (Tau agents only; default: Tau's own)."""
     from tlon.harnesses import NAMES  # (harnesses imports manifest, which this file uses)
 
     if not manifest.NAME.match(name):
@@ -81,17 +91,26 @@ def create(name: str, *, mission: str | None = None, description: str = "",
     harness = harness or registry.defaults().get("harness", "tau")
     if harness not in NAMES:
         raise AgentError(f"unknown harness {harness!r} (known: {', '.join(NAMES)})")
+    if model is not None and (not model.strip() or any(c.isspace() for c in model)):
+        raise AgentError("a model can't be empty or have spaces (Tau's are `provider/id`)")
+    if thinking is not None:
+        if harness != "tau":
+            raise AgentError(f"a thinking level is for Tau agents; this one runs on {harness}")
+        if thinking not in manifest.THINKING_LEVELS:
+            raise AgentError(f"thinking must be one of {', '.join(manifest.THINKING_LEVELS)}")
     # One creation at a time, across the server's threads and CLI processes: two at once
     # could both find the name free, or pick the same dream slot.
     with jobs._locked("create"):
-        agent, shared = _write(name, mission, description, path, dream, harness, push)
+        agent, shared = _write(name, mission, description, path, dream, harness, push,
+                               model, thinking)
     if editor:
         subprocess.run([*shlex.split(editor), str(agent.path / "MISSION.md")])
     return agent, _commit(agent, shared, push)
 
 
 def _write(name: str, mission: str | None, description: str, path: str | None, dream: bool,
-           harness: str, push: bool) -> tuple[manifest.Agent, bool]:
+           harness: str, push: bool, model: str | None = None,
+           thinking: str | None = None) -> tuple[manifest.Agent, bool]:
     if name in registry.load():
         raise Exists(f"an agent named {name!r} already exists")
     target = Path(path).expanduser().resolve() if path else paths.agents_dir() / name
@@ -115,7 +134,8 @@ def _write(name: str, mission: str | None, description: str, path: str | None, d
     else:  # outside the shared repository: link to the shared USER.md, copy the skill
         (target / "USER.md").symlink_to(paths.user_file())
         shutil.copytree(paths.shared_skills() / "dreaming", skills / "dreaming")
-    text = _manifest(name, description, dream_schedule() if dream else None, harness)
+    text = _manifest(name, description, dream_schedule() if dream else None, harness, model,
+                     thinking)
     (target / "agent.toml").write_text(text, encoding="utf-8")
 
     agent = manifest.load(target)

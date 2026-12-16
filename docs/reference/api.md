@@ -888,7 +888,8 @@ Steering one that has finished is a 409 `finished`; an unknown id is a 404; a Ta
 
 ```json
 {"name": "reading-buddy", "description": "Keeps my reading list",
- "mission": "Summarise what I saved this week, every Sunday.", "harness": "tau", "dream": true}
+ "mission": "Summarise what I saved this week, every Sunday.", "harness": "tau",
+ "model": "huggingface/moonshotai/Kimi-K3", "thinking": "high", "dream": true}
 ```
 
 Only `name` is required: lowercase letters, digits and hyphens. The rest:
@@ -898,6 +899,8 @@ Only `name` is required: lowercase letters, digits and hyphens. The rest:
 | `mission` | none | What goes in `MISSION.md`. Leave it out (or empty) and `MISSION.md` starts as `tlon new` writes it without `--mission`: the agent interviews you the first time you chat with it. |
 | `description` | `""` | One line, shown in listings. A line break is a 400. |
 | `harness` | config.toml's `[defaults] harness`, or `tau` | `tau`, `pi` or `claude`. [tlon's settings](#tlons-settings) say which is the default. |
+| `model` | config.toml's `[defaults] models`, else the harness's | Its model, in `[models]` for its harness (Tau: `provider/id`, from [Tau's models](#taus-models)). No spaces. |
+| `thinking` | Tau's default for the model | Tau's thinking level, `thinking` in agent.toml (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Tau agents only. |
 | `dream` | `true` | Add the daily `dream` job, at the next free 15-minute slot from 07:00, and install it in launchd. |
 | `path` | `~/.tlon/agents/<name>` | Create it in this folder instead (absolute, or starting with `~/`), in its own git repository, and list it in config.toml, as `tlon new --path` does. |
 | `push` | `true` | Push the commit, as a save does: only if the branch tracks a remote, without pulling or asking for a password. |
@@ -913,14 +916,14 @@ The new folder is committed as `<name>: create agent` (an agent made with `path`
 
 | Answer | When |
 | --- | --- |
-| 400 | A bad name or harness, a field of the wrong type, an unknown field, a description with a line break, a relative `path`. Nothing is written. |
+| 400 | A bad name, harness, model or thinking level (or a thinking level for an agent not on Tau), a field of the wrong type, an unknown field, a description with a line break, a relative `path`. Nothing is written. |
 | 409 `exists` | An agent has that name already, or its folder exists and isn't empty. Nothing is written. |
 
 Two requests at once (from the app and `tlon new` too) can't both take one name or the same dream time: creations take turns.
 
 ## tlon's settings
 
-`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 2, "scoped_models": ["openai-codex/gpt-6.2-sol"], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `scoped_models` is the [scoped list](#scoped-models) for all agents (`[]` when none). `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. `{"scoped_models": ["…/…"]}` sets the scoped list for all agents the same way (`provider/id` models; `[]` for none). Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
+`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 1, "scoped_models": ["openai-codex/gpt-6.2-sol"], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `scoped_models` is the [scoped list](#scoped-models), one for every agent (`[]` when none). `subagents_depth` is the depth agents get when theirs doesn't say. `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. `{"scoped_models": ["…/…"]}` sets the scoped list the same way (`provider/id` models; `[]` for none). Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
 
 ## Agent settings
 
@@ -933,7 +936,7 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```json
 {"hash": "<sha256 of agent.toml's bytes>", "name": "content-bot", "harness": "tau", "editable": true,
  "description": "Resurfaces and creates posts on X and LinkedIn", "model": "openai-codex/gpt-6.2-sol",
- "scoped_models": null, "scoped_models_default": ["openai-codex/gpt-6.2-sol"],
+ "thinking": null,
  "context": ["MISSION.md", "USER.md", "MEMORY.md"],
  "context_files": [{"path": "MISSION.md", "link": false, "shared": false},
                    {"path": "USER.md", "link": true, "shared": true},
@@ -945,10 +948,10 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 ```
 
 - `model` is `[models] tau`, or `null` when Tau picks its own default.
-- `scoped_models` is the agent's own [scoped list](#scoped-models), `null` when it has none and uses `scoped_models_default`, the list for all agents.
+- `thinking` is Tau's thinking level (`thinking`), or `null` for Tau's default for the model.
 - `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
-- `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 2 levels.
+- `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 1 level.
 - `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
 - `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
@@ -961,12 +964,12 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 
 ```json
 {"base": "<hash>", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
- "scoped_models": ["openai-codex/gpt-6.2-sol", "huggingface/moonshotai/Kimi-K2.5"],
+ "thinking": "high",
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
- "subagents": true, "subagents_depth": 3, "dry_run": false, "push": false}
+ "subagents": true, "subagents_depth": 2, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `scoped_models` goes after `context`; `null` or `[]` removes it, so the agent uses the list for all agents. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 to 3, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
 
@@ -978,7 +981,7 @@ With `"dry_run": true` nothing is written:
 {"toml": "<the new agent.toml>", "diff": "--- a/agent.toml\n+++ b/agent.toml\n@@ -5,7 +5,7 @@\n…", "changes": ["model"]}
 ```
 
-`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`; a field sent with its current value isn't one.
+`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`; a field sent with its current value isn't one.
 
 Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
 
@@ -992,7 +995,7 @@ Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-f
 | Answer | When |
 | --- | --- |
 | 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
-| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `context`, `workspace_prompt`, `subagents` or `subagents_depth`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
+| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents` or `subagents_depth`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
 | 400 `not_tau` | The agent doesn't run on Tau. |
 | 404 `unknown_agent` | No agent by that name is registered. |
 | 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
@@ -1021,18 +1024,18 @@ A `changed` answer:
                            {"id": "gpt-6.1", "name": "gpt-6.1", "thinking_levels": [], "thinking_default": null}]},
                {"name": "huggingface", "default": false, "models": [{"id": "moonshotai/Kimi-K2.5", "name": "Kimi K2.5"}]}],
  "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"}, "cached": false,
- "scoped": {"models": ["openai-codex/gpt-6.2-sol"], "from": "all"}}
+ "scoped": {"models": ["openai-codex/gpt-6.2-sol"]}}
 ```
 
 Providers and models are in Tau's order. `default` is the model Tau uses when an agent names none (`null` if Tau didn't say), and its provider has `"default": true`.
 
 `thinking_levels` are the model's thinking levels (`[]`: none), and `thinking_default` the one a conversation started on it uses (`null` for none). A Tau from before [huggingface/tau#837](https://github.com/huggingface/tau/pull/837) doesn't say: then both are missing, and the levels are known only once a chat runs on the model ([`thinking`](#thinking)).
 
-`scoped` is the agent's [scoped list](#scoped-models): `from` is `agent` for its own, `all` for the one for all agents, `null` when neither has models (`models` is `[]`). Without `agent`, the one for all agents.
+`scoped` is the [scoped list](#scoped-models), the same for every agent (`models` is `[]` when there's none).
 
 #### Scoped models
 
-A short list of models the app offers first, and steps through with Ctrl+P. Each agent may have its own (`scoped_models` in [agent.toml](agent-toml.md), saved with [the agent's settings](#save-the-settings)); one without uses the list for all agents (`scoped_models` in config.toml's `[defaults]`, saved with [tlon's settings](#tlons-settings)). These are tlon's lists: Tau's own (`/scoped-models` in its terminal UI) is separate, and tlon doesn't change it.
+A short list of models the app offers first, and steps through with Ctrl+P: one list for every agent, `scoped_models` in config.toml's `[defaults]`, saved with [tlon's settings](#tlons-settings). It's tlon's list: Tau's own (`/scoped-models` in its terminal UI) is separate, and tlon doesn't change it.
 
 tlon starts `tau --cwd <folder> --mode rpc` in the agent's folder (without `agent`, in the tlon home), sends `get_state` and `get_available_models`, and lets it exit. It never sends `set_model`, which would change Tau's saved default. It runs Tau with `TAU_OFFLINE=1`, so Tau answers from its own caches and makes no network call: it never refreshes a sign-in. Tau's RPC mode always makes a session (an empty transcript, a lock and an index entry), so tlon also sets `TAU_HOME` to a temporary folder only you can read: copies of your Tau folder's files and its `state`, empty `sessions`, `logs` and `cache`, and links to its other folders (extensions, prompts, themes). That folder is deleted afterwards, and nothing in it goes back: tlon never writes your Tau folder. Temporary folders a killed tlon left behind are deleted after an hour.
 

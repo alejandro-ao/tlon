@@ -34,7 +34,8 @@ def _wait(check, timeout=5.0):
 def test_settings_come_from_the_agent_then_the_default(tmp_path):
     agent = manifest.load(make_agent(tmp_path / "a", AGENT))
     # Unset: on, and Tau always loads the extension, whatever ~/.tau/settings.json says.
-    on = {"TAU_SUBAGENTS": "1", "TAU_ENABLED_EXTENSIONS": "subagents"}
+    on = {"TAU_SUBAGENTS": "1", "TAU_SUBAGENTS_MAX_DEPTH": "1",
+          "TAU_ENABLED_EXTENSIONS": "subagents"}
     assert subagents.environ(agent, "tau", {"PATH": "/bin"}) == {"PATH": "/bin", **on}
     assert subagents.default_enabled() is True
     # Names already listed stay; subagents isn't added twice.
@@ -46,15 +47,16 @@ def test_settings_come_from_the_agent_then_the_default(tmp_path):
     subagents.set_default(False)
     assert "subagents = false" in paths.config_file().read_text()
     assert subagents.environ(agent, "tau", {}) == \
-        {"TAU_SUBAGENTS": "0", "TAU_ENABLED_EXTENSIONS": "subagents"}
+        {"TAU_SUBAGENTS": "0", "TAU_SUBAGENTS_MAX_DEPTH": "1",
+         "TAU_ENABLED_EXTENSIONS": "subagents"}
     assert subagents.environ(agent, "pi", {}) == {}
     subagents.set_default(True)
     assert paths.config_file().read_text().count("subagents =") == 1
 
     own = manifest.load(make_agent(
-        tmp_path / "b", AGENT + "\n[subagents]\nenabled = false\nmax_depth = 3\n"))
+        tmp_path / "b", AGENT + "\n[subagents]\nenabled = false\nmax_depth = 2\n"))
     assert subagents.environ(own, "tau", {}) == {
-        "TAU_SUBAGENTS": "0", "TAU_SUBAGENTS_MAX_DEPTH": "3",
+        "TAU_SUBAGENTS": "0", "TAU_SUBAGENTS_MAX_DEPTH": "2",
         "TAU_ENABLED_EXTENSIONS": "subagents"}
 
 
@@ -79,7 +81,7 @@ def test_the_default_keeps_config_toml_as_written():
         subagents.set_default(True)
 
 
-@pytest.mark.parametrize("table", ["enabled = 1", "max_depth = 4", "max_depth = true",
+@pytest.mark.parametrize("table", ["enabled = 1", "max_depth = 3", "max_depth = true",
                                    "colour = \"red\""])
 def test_bad_subagent_settings_are_refused(tmp_path, table):
     with pytest.raises(AgentError, match="subagents"):
@@ -89,9 +91,9 @@ def test_bad_subagent_settings_are_refused(tmp_path, table):
 def test_app_settings_route(api):  # noqa: F811
     harness = {"scoped_models": [], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}
     assert api("GET", "/api/v1/settings") == \
-        (200, {"subagents": True, "subagents_depth": 2, **harness})
+        (200, {"subagents": True, "subagents_depth": 1, **harness})
     assert api("PUT", "/api/v1/settings", {"subagents": False}) == \
-        (200, {"subagents": False, "subagents_depth": 2, **harness})
+        (200, {"subagents": False, "subagents_depth": 1, **harness})
     assert subagents.default_enabled() is False
     assert api("PUT", "/api/v1/settings", {"subagents": "no"})[0] == 400
     assert api("PUT", "/api/v1/settings", {"other": 1})[0] == 400
@@ -106,12 +108,12 @@ def test_agent_settings_edit_the_subagents_table(tmp_path, api):  # noqa: F811
         (None, None, True)
 
     code, saved = api("PUT", "/api/v1/agents/demo/settings",
-                      {"base": data["hash"], "subagents": False, "subagents_depth": 3})
+                      {"base": data["hash"], "subagents": False, "subagents_depth": 2})
     assert code == 200, saved
     assert saved["changes"] == ["subagents", "subagents_depth"]
     toml = (folder / "agent.toml").read_text()
-    assert "[subagents]\nenabled = false\nmax_depth = 3\n" in toml
-    assert manifest.load(folder).subagents == {"enabled": False, "max_depth": 3}
+    assert "[subagents]\nenabled = false\nmax_depth = 2\n" in toml
+    assert manifest.load(folder).subagents == {"enabled": False, "max_depth": 2}
 
     code, saved = api("PUT", "/api/v1/agents/demo/settings",
                       {"base": saved["hash"], "subagents": None, "subagents_depth": None})
@@ -120,7 +122,7 @@ def test_agent_settings_edit_the_subagents_table(tmp_path, api):  # noqa: F811
 
     data = api("GET", "/api/v1/agents/demo/settings")[1]
     assert api("PUT", "/api/v1/agents/demo/settings",
-               {"base": data["hash"], "subagents_depth": 5})[0] == 400
+               {"base": data["hash"], "subagents_depth": 3})[0] == 400
 
 
 # Events
@@ -153,11 +155,11 @@ def test_rpc_events_map_subagent_records():
 
 def test_a_chat_lists_steers_and_stops_its_subagents(tmp_path, monkeypatch, api):  # noqa: F811
     fake_rpc_tau(tmp_path / "bin", monkeypatch)
-    registry.add(make_agent(tmp_path / "a", AGENT + "\n[subagents]\nmax_depth = 3\n"))
+    registry.add(make_agent(tmp_path / "a", AGENT + "\n[subagents]\nmax_depth = 2\n"))
     code, chat = api("POST", "/api/v1/agents/demo/chats", {})
     assert code == 201, chat
     env = json.loads((tmp_path / "bin" / "tau.env").read_text())
-    assert env == {"TAU_SUBAGENTS": "1", "TAU_SUBAGENTS_MAX_DEPTH": "3"}
+    assert env == {"TAU_SUBAGENTS": "1", "TAU_SUBAGENTS_MAX_DEPTH": "2"}
     assert (chat["subagents_enabled"], chat["subagents"]) == (True, [])
     cid = chat["chat_id"]
 
@@ -188,7 +190,7 @@ def test_a_chat_lists_steers_and_stops_its_subagents(tmp_path, monkeypatch, api)
 
     seq = api("GET", f"/api/v1/chats/{cid}")[1]["last_seq"]
     code, toggled = api("POST", f"/api/v1/chats/{cid}/subagents", {"enabled": False})
-    assert (code, toggled) == (200, {"enabled": False, "max_depth": 3})
+    assert (code, toggled) == (200, {"enabled": False, "max_depth": 2})
     api("POST", f"/api/v1/chats/{cid}/messages", {"text": "hi"})
     said = api.events(cid, lambda e: e["type"] == "busy" and not e["busy"], after=seq)
     assert [e["type"] for e in said].count("subagents_settings") == 1
