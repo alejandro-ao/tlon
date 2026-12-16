@@ -212,6 +212,55 @@ def claude_user_text(text: str) -> str | None:
     return text
 
 
+def claude_user(content) -> dict | None:
+    """A Claude Code user message's text and pasted images, as one plain user message; None
+    if it has neither (only tool results, or a local command's output)."""
+    if isinstance(content, str):
+        said_text = claude_user_text(content)
+        return None if said_text is None else {"role": "user", "text": said_text, "images": 0}
+    said: dict | None = None
+    for part in content or []:
+        if not isinstance(part, dict) or part.get("type") not in ("text", "image"):
+            continue
+        if said is None:
+            said = {"role": "user", "text": "", "images": 0}
+        if part["type"] == "image":
+            said["images"] += 1
+        elif part.get("text"):
+            said["text"] = "\n\n".join(t for t in (said["text"], part["text"]) if t)
+    if said is None:
+        return None
+    said_text = claude_user_text(said["text"])
+    if said_text is None and not said["images"]:
+        return None
+    said["text"] = said_text or ""
+    return said
+
+
+def claude_assistant(message: dict) -> dict:
+    """A Claude Code assistant message (or the blocks of one so far) as a plain message."""
+    parts = []
+    for part in message.get("content") or []:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind == "text":
+            parts.append({"type": "text", "text": part.get("text", "")})
+        elif kind == "thinking":
+            parts.append({"type": "thinking", "text": part.get("thinking", "")})
+        elif kind == "tool_use":
+            args = part.get("input")
+            parts.append({"type": "tool", "call_id": part.get("id"), "name": part.get("name"),
+                          "args": args if isinstance(args, dict) else {"input": args}})
+    usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+    tokens = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
+                                             "cache_read_input_tokens", "output_tokens"))
+    stop = message.get("stop_reason")
+    return {"role": "assistant", "parts": parts, "key": message.get("id"),
+            "usage": {"model": message.get("model"), "tokens": tokens, "cost_usd": 0.0},
+            "stop": CLAUDE_STOPS.get(stop) or (
+                "tool" if any(p["type"] == "tool" for p in parts) else "end"),
+            "error": None, "duration_s": None}
+
+
 def claude_messages(text: str) -> list[dict]:
     """Claude Code sessions link entries by `uuid`/`parentUuid`; subagent work (sidechains)
     and injected context (`isMeta`) are left out. One model call can span several entries
@@ -245,14 +294,9 @@ def claude_messages(text: str) -> list[dict]:
         base = {"entry": str(entry.get("uuid", "")), "at": at}
         content = message.get("content")
         if entry["type"] == "user":
-            if isinstance(content, str):
-                said_text = claude_user_text(content)
-                if said_text is not None:
-                    found.append({"role": "user", "text": said_text, "images": 0, **base})
-                continue
             extra = entry.get("toolUseResult")
-            said: dict | None = None  # the entry's text and pasted images, as one message
-            for part in content or []:
+            said = claude_user(content)  # the entry's text and pasted images, as one message
+            for part in content if isinstance(content, list) else []:
                 if not isinstance(part, dict):
                     continue
                 if part.get("type") == "tool_result":
@@ -262,41 +306,13 @@ def claude_messages(text: str) -> list[dict]:
                                   "is_error": bool(part.get("is_error")),
                                   "details": extra if isinstance(extra, dict) else {},
                                   "duration_s": None, **base})
-                elif part.get("type") in ("text", "image"):
-                    if said is None:
-                        said = {"role": "user", "text": "", "images": 0, **base}
-                        found.append(said)
-                    if part["type"] == "image":
-                        said["images"] += 1
-                    elif part.get("text"):
-                        said["text"] = "\n\n".join(t for t in (said["text"], part["text"]) if t)
-            if said is not None:
-                said_text = claude_user_text(said["text"])
-                if said_text is None and not said["images"]:
-                    found = [m for m in found if m is not said]
-                else:
-                    said["text"] = said_text or ""
+                elif part.get("type") in ("text", "image") and said:
+                    found.append({**said, **base})  # where its first part is
+                    said = None
+            if said:
+                found.append({**said, **base})
             continue
-        parts = []
-        for part in content or []:
-            kind = part.get("type") if isinstance(part, dict) else None
-            if kind == "text":
-                parts.append({"type": "text", "text": part.get("text", "")})
-            elif kind == "thinking":
-                parts.append({"type": "thinking", "text": part.get("thinking", "")})
-            elif kind == "tool_use":
-                args = part.get("input")
-                parts.append({"type": "tool", "call_id": part.get("id"), "name": part.get("name"),
-                              "args": args if isinstance(args, dict) else {"input": args}})
-        usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-        tokens = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
-                                                 "cache_read_input_tokens", "output_tokens"))
-        stop = message.get("stop_reason")
-        found.append({"role": "assistant", "parts": parts, "key": message.get("id"),
-                      "usage": {"model": message.get("model"), "tokens": tokens, "cost_usd": 0.0},
-                      "stop": CLAUDE_STOPS.get(stop) or (
-                          "tool" if any(p["type"] == "tool" for p in parts) else "end"),
-                      "error": None, "duration_s": None, **base})
+        found.append({**claude_assistant(message), **base})
     names = {p["call_id"]: p["name"] for m in found if m["role"] == "assistant"
              for p in m["parts"] if p["type"] == "tool"}
     for m in found:
