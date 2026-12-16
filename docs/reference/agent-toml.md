@@ -19,7 +19,7 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau`, `scoped_models` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -29,8 +29,10 @@ For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `work
 | `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |
 | `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
 | `models` | table | no | Model to use for each harness. |
-| `scoped_models` | list of strings | no | Tau models (`provider/id`) tlon-app offers first for this agent, and steps through with Ctrl+P. Without it, `scoped_models` in config.toml's `[defaults]`. tlon's own list: Tau's `/scoped-models` is separate. |
+| `thinking` | string | no | Tau's thinking level for chats and runs: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (passed as `tau --thinking`, for that process only; Tau picks the nearest level a model has). Without it, Tau's remembered default for the model. Other harnesses ignore it. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
+
+The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
 
@@ -54,10 +56,10 @@ Tau agents can hand a task to a subagent: a helper agent with the same model and
 ```toml
 [subagents]
 enabled = true   # default: config.toml's [defaults] subagents, else on
-max_depth = 2    # 1 to 3: how many levels of subagents; default: Tau's own (2)
+max_depth = 1    # 1 or 2: levels of subagents below the agent; default 1
 ```
 
-With `max_depth = 1` only the agent itself starts subagents; with 2, its subagents may start one more level. At most 4 run at once. Applies to chats and scheduled runs; a run ends only after its background subagents finish. Other harnesses ignore it.
+With `max_depth = 1` (the default) only the agent itself starts subagents, and they can't start their own; with 2, its subagents may start one more level. tlon always passes the depth, so Tau's own setting doesn't apply. At most 4 run at once. Applies to chats and scheduled runs; a run ends only after its background subagents finish. Other harnesses ignore it.
 
 tlon always starts Tau with its `subagents` extension loaded and with this setting, so turning subagents off in Tau's own UI (`/extensions`, or `~/.tau/settings.json`) only affects `tau` itself, not tlon's agents. That needs a Tau that knows `TAU_ENABLED_EXTENSIONS`; an older one ignores it.
 

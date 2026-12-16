@@ -829,11 +829,7 @@ def tau_models(query: dict) -> dict:
         roots = [(folder, name), (folder.resolve(), name)] if name else []
         raise HTTPError(502, scrub(str(exc), *roots), reason="tau_failed",
                         stderr=scrub(exc.stderr, *roots)) from None
-    try:
-        agent = registry.get(name) if name else None
-    except AgentError:  # its agent.toml has a problem: the list for all agents
-        agent = None
-    return {**found, "scoped": scoped.resolved(agent)}
+    return {**found, "scoped": {"models": scoped.for_all()}}
 
 
 # Actions: runs, pausing and editing jobs
@@ -1059,7 +1055,8 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
-NEW_FIELDS = {"name", "mission", "description", "harness", "dream", "path", "push"}
+NEW_FIELDS = {"name", "mission", "description", "harness", "model", "thinking", "dream", "path",
+              "push"}
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -1072,7 +1069,8 @@ def _optional_text(body: dict, key: str) -> str | None:
 def create_agent(body: dict) -> dict:
     """POST /agents: `tlon new` from the app. `name` is required; `mission` (empty: the agent
     asks for it in its first chat), `description` (one line), `harness` (default: config.toml's,
-    or tau), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
+    or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
+    Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
     folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
     does, plus `committed`, `pushed`, `push_error` and, if launchd couldn't take its dream
     job, `warning`."""
@@ -1082,6 +1080,8 @@ def create_agent(body: dict) -> dict:
     name = _text(body, "name")
     mission, description = _optional_text(body, "mission"), _optional_text(body, "description")
     harness, path = _optional_text(body, "harness") or None, _optional_text(body, "path") or None
+    model = _optional_text(body, "model") or None
+    thinking = _optional_text(body, "thinking") or None
     description = (description or "").strip()
     if "\n" in description or "\r" in description:
         raise BadRequest("`description` must be one line")
@@ -1096,10 +1096,11 @@ def create_agent(body: dict) -> dict:
         # Its commit moves HEAD on the simple path: never in the middle of a temp-index one.
         with context.WRITING:
             agent, note = create.create(name, mission=mission, description=description,
-                                        path=path, dream=dream, harness=harness, push=False)
+                                        path=path, dream=dream, harness=harness, push=False,
+                                        model=model, thinking=thinking)
     except create.Exists as exc:
         raise Conflict(scrub(str(exc), home), reason="exists") from None
-    except AgentError as exc:  # a bad name or harness
+    except AgentError as exc:  # a bad name, harness, model or thinking level
         raise BadRequest(scrub(str(exc), home)) from None
     committed = note.startswith("committed")
     pushed, error = context._push(paths.home()) if push and committed else (False, None)

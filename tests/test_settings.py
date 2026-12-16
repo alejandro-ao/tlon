@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_cli import make_agent
-from tlon import create, paths, registry, server, taumodels
+from tlon import AgentError, create, harnesses, manifest, paths, registry, server, taumodels
 
 TOKEN = "secret-token"
 
@@ -196,7 +196,7 @@ def test_models_grouped_cached_and_no_session_left(api, env, agent):
          "thinking_levels": ["off", "low", "medium", "high"], "thinking_default": "medium"},
         {"id": "gpt-6.1", "name": "GPT-6.1", "thinking_levels": [], "thinking_default": None}]
     assert data["providers"][1]["models"][0] == {"id": "org/model-0", "name": "ORG/MODEL-0"}
-    assert data["scoped"] == {"models": [], "from": None}
+    assert data["scoped"] == {"models": []}
     log = [json.loads(line) for line in env["log"].read_text().splitlines()]
     start = log[0]
     assert start["argv"] == ["--cwd", str(agent.resolve()), "--mode", "rpc"]
@@ -296,7 +296,7 @@ def test_models_fall_back_to_tau_providers(api, env, agent, monkeypatch):
                        "models": [{"id": "q/a", "name": "q/a"}, {"id": "q/b", "name": "q/b"}]}],
         "default": {"provider": "openai-codex", "id": "gpt-6.2-sol"},
         "partial": True, "note": data["note"], "cached": False,
-        "scoped": {"models": [], "from": None}}
+        "scoped": {"models": []}}
     assert "signed in" in data["note"]
     assert sessions(env["tau_home"]) == []
     starts = [json.loads(line) for line in env["log"].read_text().splitlines()]
@@ -368,7 +368,7 @@ def test_read_settings(api, env, agent):
     assert data == {
         "hash": data["hash"], "name": "demo", "harness": "tau", "editable": True,
         "description": "Demo agent", "model": "openai-codex/gpt-6.2-sol",
-        "scoped_models": None, "scoped_models_default": [],
+        "thinking": None,
         "context": ["MISSION.md", "USER.md", "MEMORY.md"],
         "context_files": [{"path": "MISSION.md", "link": False, "shared": False},
                           {"path": "USER.md", "link": True, "shared": True},
@@ -451,10 +451,10 @@ def test_save_each_field_and_defaults(api, env, agent):
     assert git(paths.home(), "log", "-1", "--format=%s") == "demo: settings: description"
 
 
-def test_scoped_models_per_agent_and_for_all(api, env, agent):
-    # None anywhere.
+def test_scoped_models_are_one_list_for_every_agent(api, env, agent):
+    # None yet.
     assert api("GET", "/api/v1/settings")[1]["scoped_models"] == []
-    # For all agents: config.toml's [defaults], committed.
+    # config.toml's [defaults], committed.
     code, data = api("PUT", "/api/v1/settings",
                      {"scoped_models": ["openai-codex/gpt-6.2-sol", "huggingface/org/model-1",
                                         "openai-codex/gpt-6.2-sol"]})
@@ -464,34 +464,44 @@ def test_scoped_models_per_agent_and_for_all(api, env, agent):
     assert 'scoped_models = ["openai-codex/gpt-6.2-sol", "huggingface/org/model-1"]' in \
         paths.config_file().read_text()
     assert git(paths.home(), "log", "-1", "--format=%s") == "config: 2 scoped models"
-    assert settings(api)["scoped_models_default"] == both
     code, models = api("GET", "/api/v1/tau/models?agent=demo")
-    assert models["scoped"] == {"models": both, "from": "all"}
+    assert models["scoped"] == {"models": both}
+    code, models = api("GET", "/api/v1/tau/models")  # no agent: the same list
+    assert models["scoped"] == {"models": both}
 
-    # The agent's own list wins.
-    code, data = put(api, {"base": settings(api)["hash"],
-                           "scoped_models": ["openai-codex/gpt-6.1"]})
-    assert code == 200 and data["changes"] == ["scoped_models"], data
-    text = (agent / "agent.toml").read_text()
-    assert 'context = ["MISSION.md", "USER.md", "MEMORY.md"]\n' \
-           'scoped_models = ["openai-codex/gpt-6.1"]\n' in text
-    assert settings(api)["scoped_models"] == ["openai-codex/gpt-6.1"]
-    code, models = api("GET", "/api/v1/tau/models?agent=demo")
-    assert models["scoped"] == {"models": ["openai-codex/gpt-6.1"], "from": "agent"}
-    assert models["cached"] is True  # the list isn't Tau's: no need to ask it again
-    code, models = api("GET", "/api/v1/tau/models")  # no agent: the list for all
-    assert models["scoped"] == {"models": both, "from": "all"}
-
-    # Emptied: back to the list for all agents, and the line goes.
-    code, data = put(api, {"base": settings(api)["hash"], "scoped_models": []})
-    assert code == 200 and data["changes"] == ["scoped_models"]
-    assert (agent / "agent.toml").read_text() == TOML
-    assert settings(api)["scoped_models"] is None
+    # An agent can't have its own any more: settings refuse the field, loading says where to go.
+    assert put(api, {"base": settings(api)["hash"], "scoped_models": both})[0] == 400
+    (agent / "agent.toml").write_text('scoped_models = ["a/b"]\n' + TOML)
+    with pytest.raises(AgentError, match="config.toml"):
+        manifest.load(agent)
+    (agent / "agent.toml").write_text(TOML)
 
     for bad in (["gpt-6.1"], ["a/b c"], "a/b", [1]):
-        assert put(api, {"base": settings(api)["hash"], "scoped_models": bad})[0] == 400, bad
         assert api("PUT", "/api/v1/settings", {"scoped_models": bad})[0] == 400, bad
+
+
+def test_thinking_level_setting(api, env, agent):
+    code, data = put(api, {"base": settings(api)["hash"], "thinking": "high"})
+    assert code == 200 and data["changes"] == ["thinking"], data
+    text = (agent / "agent.toml").read_text()
+    assert 'context = ["MISSION.md", "USER.md", "MEMORY.md"]\nthinking = "high"\n' in text
+    assert settings(api)["thinking"] == "high"
+    loaded = manifest.load(agent)
+    assert loaded.thinking == "high"
+    cmd = harnesses.get("tau").chat(loaded, "s", [])
+    assert cmd[cmd.index("--thinking") + 1] == "high"
+
+    code, data = put(api, {"base": settings(api)["hash"], "thinking": None})
+    assert code == 200 and data["changes"] == ["thinking"]
     assert (agent / "agent.toml").read_text() == TOML
+    assert "--thinking" not in harnesses.get("tau").chat(manifest.load(agent), "s", [])
+
+    for bad in ("loud", 3, ""):
+        assert put(api, {"base": settings(api)["hash"], "thinking": bad})[0] == 400, bad
+    (agent / "agent.toml").write_text('thinking = "loud"\n' + TOML)
+    with pytest.raises(AgentError, match="thinking"):
+        manifest.load(agent)
+    (agent / "agent.toml").write_text(TOML)
 
 
 def test_save_adds_missing_keys_in_their_place(api, env, tmp_path):

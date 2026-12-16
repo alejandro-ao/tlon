@@ -9,10 +9,12 @@ from typing import Any
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-KEYS = {"name", "description", "harness", "context", "skills", "models", "scoped_models", "jobs",
+KEYS = {"name", "description", "harness", "context", "skills", "models", "thinking", "jobs",
         "workspace_prompt", "subagents"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
+# Tau's thinking levels (a model offers some of them; Tau falls back to the nearest it has).
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 @dataclass(frozen=True)
@@ -31,9 +33,9 @@ class Agent:
     # `[subagents]`: whether the harness may hand tasks to subagents, and how deep they
     # nest. Unset keys fall back to tlon's defaults (`subagents.resolved`).
     subagents: dict[str, Any] = field(default_factory=dict)
-    # `scoped_models`: Tau models (`provider/id`) for the app's short list, over the one for
-    # all agents in config.toml (`scoped.resolved`).
-    scoped_models: tuple[str, ...] = ()
+    # `thinking`: Tau's thinking level for chats and runs (`tau --thinking`); unset, Tau's
+    # remembered default for the model.
+    thinking: str | None = None
 
     @property
     def loaded(self) -> tuple[Path, ...]:
@@ -79,6 +81,9 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
         raise AgentError(f"{file}: {exc}") from None
 
     unknown = set(data) - KEYS
+    if "scoped_models" in unknown:
+        raise AgentError(f"{file}: `scoped_models` is one list for every agent now: move it to "
+                         "`scoped_models` in the [defaults] table of config.toml")
     if unknown:
         raise AgentError(f"{file}: unknown keys: {', '.join(sorted(unknown))}")
 
@@ -142,17 +147,18 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
         raise AgentError(f"{file}: subagents: unknown keys: {unknown_keys}")
     if "enabled" in subagents and not isinstance(subagents["enabled"], bool):
         raise AgentError(f"{file}: `subagents.enabled` must be true or false")
-    depth = subagents.get("max_depth", 2)
-    if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 3:
-        raise AgentError(f"{file}: `subagents.max_depth` must be a whole number from 1 to 3")
+    depth = subagents.get("max_depth", 1)  # levels below the main agent (`subagents`)
+    if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 2:
+        raise AgentError(f"{file}: `subagents.max_depth` must be 1 (subagents can't start their "
+                         "own) or 2 (one more level)")
 
-    scoped = data.get("scoped_models", [])
-    if not isinstance(scoped, list) or not all(is_model(m) for m in scoped):
-        raise AgentError(f"{file}: `scoped_models` must be a list of `provider/id` models")
+    thinking = data.get("thinking")
+    if thinking is not None and thinking not in THINKING_LEVELS:
+        raise AgentError(f"{file}: `thinking` must be one of {', '.join(THINKING_LEVELS)}")
 
     return Agent(name, root, description, harness, paths, skills, models, jobs,
                  workspace_prompt=workspace_prompt, subagents=dict(subagents),
-                 scoped_models=tuple(scoped))
+                 thinking=thinking)
 
 
 def is_model(value) -> bool:

@@ -19,6 +19,8 @@ Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the h
 | `--description <text>` | One line shown in listings. |
 | `--path <folder>` | Create it in `<folder>`, in its own git repository, and register it. It gets a copy of the dreaming skill instead of a link. |
 | `--no-dream` | Don't add the daily `dream` job. |
+| `--model <model>` | Its model, written to `[models]` for its harness (Tau: `provider/id`, e.g. `huggingface/moonshotai/Kimi-K3`). Default: config.toml's `[defaults] models`, else the harness's own. |
+| `--thinking <level>` | Tau's thinking level (`thinking` in agent.toml): `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Tau agents only. |
 
 The dream time is the first free 15-minute slot from 07:00, so agents don't dream at the same moment.
 

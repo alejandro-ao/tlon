@@ -27,7 +27,7 @@ from tlon import (
     status,
     subagents,
 )
-from tlon.manifest import Agent
+from tlon.manifest import THINKING_LEVELS, Agent
 
 RETRY_DELAY_SECONDS = 30
 PROMPT_LIMIT = 4000  # characters of a headless run's prompt kept in runs.jsonl
@@ -118,7 +118,8 @@ def cmd_new(args, extra) -> int:
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
     agent, committed = create.create(
         args.name, mission=args.mission, description=args.description or "", path=args.path,
-        dream=not args.no_dream, editor=editor, harness=args.harness)
+        dream=not args.no_dream, editor=editor, harness=args.harness, model=args.model,
+        thinking=args.thinking)
     print(f"created {agent.name} in {agent.path} ({committed})")
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
@@ -538,6 +539,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--no-dream", action="store_true", help="don't add the daily dream job")
     s.add_argument("--harness", choices=harnesses.NAMES,
                    help="the harness it runs on (default: config.toml's, or tau)")
+    s.add_argument("--model", help="its model, e.g. huggingface/moonshotai/Kimi-K3 for Tau "
+                                   "(default: config.toml's, else the harness's)")
+    s.add_argument("--thinking", choices=THINKING_LEVELS,
+                   help="Tau's thinking level (default: Tau's for the model)")
     s.set_defaults(func=cmd_new)
 
     s = sub.add_parser("add", help="register an agent folder outside the home folder")

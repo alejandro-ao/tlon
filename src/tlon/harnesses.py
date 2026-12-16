@@ -426,6 +426,8 @@ class Tau:
         if model:
             provider, _, name = model.partition("/")
             cmd += ["--provider", provider, "--model", name] if name else ["--model", provider]
+        if agent.thinking:  # for this process only; Tau's remembered default stays
+            cmd += ["--thinking", agent.thinking]
         for file in (*agent.context, workspace_prompt(agent)):
             if file:
                 cmd += ["--append-system-prompt", str(file)]
