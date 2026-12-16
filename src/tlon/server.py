@@ -37,6 +37,7 @@ from tlon import (
     changes,
     context,
     create,
+    drivers,
     exports,
     folders,
     harnesses,
@@ -727,7 +728,7 @@ def open_chat(chats: Chats, name: str, body: dict) -> dict:
         raise NotFound(_scrubbed(exc, name)) from None
     if harnesses.get(agent.harness).driver is None:
         raise BadRequest(f"chatting from apps doesn't support {agent.harness} yet; "
-                         "only Tau agents for now")
+                         "only Tau and Claude Code agents for now")
     unknown = sorted(set(body) - {"session_id", "model", "thinking"})
     if unknown:
         raise BadRequest(f"unknown field `{unknown[0]}`; send session_id, model or thinking")
@@ -1155,14 +1156,20 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             if not isinstance(auto_title, bool):
                 raise BadRequest("`auto_title` must be true or false")
             chat = _chat(chats, chat_id)
-            if files:
-                text = threads.attach(text, _message_files(chat.agent.path, files))
-            return {"sent": chat.say(text, auto_title=auto_title)}
+            paths = _message_files(chat.agent.path, files) if files else []
+            if paths:
+                text = threads.attach(text, paths)
+            images = [chat.agent.path / p for p in paths
+                      if Path(p).suffix.lower() in threads.IMAGE_TYPES]
+            return {"sent": chat.say(text, auto_title=auto_title, images=images)}
         case ["chats", chat_id, "abort"]:
             return _chat(chats, chat_id).abort()
         case ["chats", chat_id, "model"]:
             chat = _model_chat(chats, chat_id)
-            return chat.set_model(_text(body, "provider"), _text(body, "model"))
+            try:
+                return chat.set_model(_text(body, "provider"), _text(body, "model"))
+            except drivers.BadModel as exc:
+                raise BadRequest(str(exc)) from None
         case ["chats", chat_id, "commands", name]:
             return run_command(_chat(chats, chat_id), name, body)
         case ["chats", chat_id, "subagents"]:

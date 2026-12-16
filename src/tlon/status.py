@@ -67,6 +67,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "path": str(agent.path),
         "description": agent.description,
         "harness": agent.harness,
+        "chat": harnesses.get(agent.harness).driver is not None,
         "model": agent.models.get(agent.harness),
         "last_model": next((r["usage"]["model"] for r in recent
                             if r.get("usage", {}).get("model")), None),

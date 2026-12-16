@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -100,6 +101,13 @@ def chosen_model(session_id: str) -> str | None:
                  if r.get("session_id") == session_id and r.get("model_choice")), None)
 
 
+def chosen_thinking(session_id: str) -> str | None:
+    """The thinking level last picked in a chat of this session, for harnesses whose session
+    doesn't keep it (Claude Code's effort)."""
+    return next((r["thinking_choice"] for r in reversed(runs.history())
+                 if r.get("session_id") == session_id and r.get("thinking_choice")), None)
+
+
 _model = drivers.wire_model
 
 
@@ -177,18 +185,23 @@ class Chat:
         self.agent = self._agent(agent_name, session_id, model)
         self.harness = harnesses.get(self.agent.harness)
         self.driver = drivers.get(self)
-        cmd = self.harness.rpc(self.agent, session_id)
+        # A harness that takes the id of a new session gets one now (Claude Code).
+        preset = session_id or (str(uuid.uuid4()) if self.harness.presets_chat_session
+                                else None)
+        cmd = self.harness.rpc(self.agent, preset)
         if cmd is None:
             raise AgentError(f"{self.harness.name} can't chat from apps")
         self.id = runs.new_id()
         self.resumed = session_id
-        self.session_id: str | None = session_id
+        self.session_id: str | None = preset
         self.busy = False
         self.closed = False
         self.activity = time.monotonic()
         self.events: list[dict] = []  # {"seq": n, "type": ..., ...}
         self.model: dict | None = None
         self.thinking: str | None = None
+        self.levels: list[str] = []  # the model's thinking levels, as last asked
+        self._recorded = False  # the run's start is in runs.jsonl
         self._seq = 0
         self._cond = threading.Condition()
         self._replies: dict[str, dict] = {}
@@ -224,20 +237,31 @@ class Chat:
         self._spawn(cmd, log_mode="w")
         try:
             state = self.driver.start(START_TIMEOUT)
-            self.session_id = state.get("session_id") or session_id
+            self.session_id = state.get("session_id") or preset
             self._state(state)
             self._read_subagents()
+            self._read_levels()
             self._context = fingerprints.snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
+            recalled = None  # the level picked in this conversation, if its session forgets
+            if thinking is None and session_id and not self.driver.keeps_thinking:
+                thinking = recalled = chosen_thinking(session_id)
             if thinking and thinking != self.thinking:  # before it's recorded: may refuse
-                self.set_thinking(thinking)
+                try:
+                    self.set_thinking(thinking)
+                except BadArgs:
+                    if not recalled:
+                        raise  # (one picked for another model: its own level stays)
             record = {"resumed_from_session": session_id} if session_id else {}
             if model:  # opening the conversation again starts it on this model too
                 record["model_choice"] = model
+            if thinking and thinking == self.thinking and not self.driver.keeps_thinking:
+                record["thinking_choice"] = thinking
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
                        **record)
+            self._recorded = True
         except BaseException:
             self.close(record=False)
             raise
@@ -299,6 +323,13 @@ class Chat:
         name = state.get("name")
         if self._naming and isinstance(name, str) and name.strip():
             self._take_name(name)
+
+    def _read_levels(self) -> None:
+        """The current model's thinking levels, kept for `info`."""
+        try:
+            self.levels = self.driver.thinking_levels()
+        except AgentError:
+            self.levels = []
 
     def _read_subagents(self) -> None:
         """Whether its new process lets the agent start subagents: Tau's own settings, with
@@ -549,6 +580,7 @@ class Chat:
         try:  # the new model may not have the thinking level: the harness picks another
             with self._shared(REPLY_TIMEOUT):
                 self._state(self.driver.state())
+                self._read_levels()
         except (AgentError, Busy):
             pass
         return {"current": self.model}
@@ -605,7 +637,7 @@ class Chat:
     def thinking_levels(self) -> dict:
         """The thinking levels the chat's model has, and the one it uses now."""
         with self._shared(REPLY_TIMEOUT):
-            levels = self.driver.thinking_levels()
+            levels = self.levels = self.driver.thinking_levels()
             self._state(self.driver.state())
         return {"current": self.thinking, "levels": levels}
 
@@ -622,6 +654,8 @@ class Chat:
             with _SWITCH, _kept(self.harness.model_settings()):
                 self.driver.set_thinking(level)
             self.thinking = level
+        if self._recorded and not self.driver.keeps_thinking:  # opening it again sets it
+            runs.note(self.id, thinking_choice=level)
         return {"current": level}
 
     def export(self, name: str) -> dict:
@@ -675,6 +709,7 @@ class Chat:
             raise
         self._state(state)
         self._read_subagents()
+        self._read_levels()
         self._context = fingerprints.snapshot(agent)  # never fails
 
     def _retire(self) -> None:
@@ -836,7 +871,14 @@ class Chat:
                 "context_changed": fingerprints.changed(self.agent, before, now),
                 "context_read": fingerprints.read(before, now),
                 "subagents_enabled": self.subagents_enabled,
-                "subagents": self.running_subagents()}
+                "subagents": self.running_subagents(),
+                "capabilities": self.capabilities(), "account": self.driver.account}
+
+    def capabilities(self) -> dict:
+        """What the chat offers, for apps to show only what works."""
+        return {"commands": list(self.commands), "attachments": True,
+                "images": self.driver.images, "subagents": self.harness.name == "tau",
+                "thinking": {"label": self.driver.thinking_label, "levels": list(self.levels)}}
 
     def running_subagents(self) -> list[dict]:
         """The subagents still queued or running, oldest first."""
