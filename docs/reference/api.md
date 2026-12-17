@@ -1,6 +1,6 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, [act](#actions) (run a job now, retry or resume a run, pause and edit jobs), and show, edit and undo changes to [context files](#context-files).
+`tlon serve` runs a JSON API on your Mac, or on a [server](../guides/server.md), for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, [act](#actions) (run a job now, retry or resume a run, pause and edit jobs), and show, edit and undo changes to [context files](#context-files).
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
@@ -20,13 +20,15 @@ An app can start `tlon serve --port 0` itself and read that line, or attach to a
 
 Set `TLON_SERVE_TOKEN` to choose the token instead of getting a random one.
 
+On a Linux server, [`tlon service install`](cli.md#tlon-service-action) keeps `tlon serve` running in the background; an app reads `serve.json` over SSH and reaches the API through an SSH tunnel (`ssh -N -L`). See [Run on a server](../guides/server.md).
+
 ## Access
 
 | Rule | Why |
 | --- | --- |
 | Listens on `127.0.0.1` only | Nothing else on the network can reach it. |
 | Every request needs the token: `Authorization: Bearer <token>`, or `?token=<token>` where headers can't be set (EventSource) | Other programs and websites can't read your agents. |
-| Requests must be addressed to `127.0.0.1:<port>` or `localhost:<port>` | Blocks DNS rebinding. |
+| Requests must be addressed to `127.0.0.1` or `localhost` (the `Host` header), with any port | Blocks DNS rebinding. Any port, because a client may reach the server through an SSH tunnel from another local port. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
 Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
@@ -38,6 +40,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | Route | Returns |
 | --- | --- |
 | `/api/v1` | `{"name": "tlon", "api": "v1", "version": "0.1.0", "max_upload_bytes": 104857600, "home": "/Users/you/.tlon", "idle_limit_s": 1800}` (`home` is the tlon home folder this server reads; `idle_limit_s` is `--idle-limit` in seconds, 0 for never) |
+| `/api/v1/server` | Which machine this is: `{"hostname": "myserver", "os": "linux", "home": "/home/alice", "version": "0.1.0"}`. `os` is `linux` or `darwin` (Python's `platform.system()`, lowercased); `home` is the home folder of the user running `tlon serve`, for showing paths as `~/…`; `version` is tlon's |
 | `/api/v1/status` | Every agent, the same as `tlon status --json` |
 | `/api/v1/agents/<name>` | One agent's status |
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
@@ -48,6 +51,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/commits?limit=20&by=dream&context=0` | [Commits that touch its files](#commits) (or, with `context=1`, its context files and skills), newest first |
 | `/api/v1/agents/<name>/commits/<sha>` | [One commit's changes](#one-commit) to its files, with diffs |
 | `/api/v1/agents/<name>/raw?path=attachments/2026-12-04/chart.png` | Any file in its folder, as bytes: see [Fetching files](#fetching-files) |
+| `/api/v1/files/download?path=~/.tlon/agents/content-bot/outputs/report.pdf` | A file in any agent's folder, as a download: see [Downloading files](#downloading-files) |
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
@@ -769,6 +773,21 @@ A message's `attachments` must be files in the agent's folder (relative paths, o
 - Errors are `{"error": "…", "reason": "…"}`: 403 `outside` or `linked` (above), 404 `missing` (no such file, a folder, a link loop) or `unknown_agent`, 500 `unreadable` or `failed` (a bug in tlon). A missing or wrong token gets the usual 401 `{"error": "…"}`.
 - HTML, SVG and other active types come with `Content-Security-Policy: sandbox`, so they never run as a page; every file has `X-Content-Type-Options: nosniff`.
 - A file that's still being written is sent as it was when the request arrived: the body is never longer than its `Content-Length`. If the file shrinks meanwhile, the body is shorter and the connection closes.
+
+### Downloading files
+
+`GET /api/v1/files/download?path=<path>` sends a file from any agent's folder, to save it on the app's machine: the bytes, its `Content-Type`, and `Content-Disposition: attachment; filename="…"; filename*=UTF-8''…` (the plain `filename` has non-ASCII characters and quotes replaced with `_`; `filename*` is the exact name). The app needs no agent name, so it can download a path it found anywhere, such as a file a thread links to.
+
+```bash
+curl -OJ -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:7777/api/v1/files/download?path=~/.tlon/agents/content-bot/outputs/report.pdf"
+```
+
+- `path` is absolute, starts with `~/` (the home folder of the user running `tlon serve`), or is relative to the tlon home (`agents/content-bot/outputs/report.pdf`). Encode it once in the query.
+- The file must be in a registered agent's folder (the innermost, if one agent's folder is inside another's). Then the [`/raw`](#fetching-files) rules apply in that folder: 403 `outside` for a path outside every agent's folder, through `..` or a link, or in `.git`; 403 `linked`; 404 `missing`; 500 `unreadable`. A missing `path` is 400 `bad_args`. Errors name the path as you sent it.
+- `Content-Disposition` is readable from JavaScript (`Access-Control-Expose-Headers`).
+
+To send a file the other way, upload it as an [attachment](#attachments).
 
 ### Images from your home folder
 
