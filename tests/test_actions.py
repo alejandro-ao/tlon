@@ -618,7 +618,7 @@ def test_edit_job_warning_names_no_paths(tmp_path, monkeypatch, call):
     def fail(agent, job):
         raise server.AgentError(f"launchctl couldn't load {demo.path}/x.plist: {tmp_path}/y")
 
-    monkeypatch.setattr(jobs.launchd, "reinstall", fail)
+    monkeypatch.setattr(jobs.scheduler.launchd, "reinstall", fail)
     code, data = call("PATCH", "/agents/demo/jobs/dream", {"retries": 2})
     assert code == 200 and data["changed"]
     assert data["warning"].startswith("launchctl couldn't load demo/x.plist")

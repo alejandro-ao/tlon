@@ -1,4 +1,8 @@
-"""Generate, install and remove the launchd jobs that run agents on a schedule (macOS)."""
+"""Generate, install and remove the launchd jobs that run agents on a schedule (macOS).
+
+One of the two scheduler backends (`scheduler`); `systemd` is the other. Both offer `NAME`,
+`entry`, `install`, `reinstall`, `installed`, `remove`, `state`, `arguments`, `check` and
+`note`."""
 
 import os
 import plistlib
@@ -10,6 +14,7 @@ from pathlib import Path
 from tlon import AgentError, paths, schedule
 from tlon.manifest import Agent
 
+NAME = "launchd"
 PREFIX = "com.alejandro.tlon."
 # Fields that decide what a job does; other fields (PATH, log paths) may differ harmlessly.
 DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval")
@@ -25,6 +30,9 @@ def label(agent: str, job: str) -> str:
 
 def plist_path(agent: str, job: str) -> Path:
     return directory() / f"{label(agent, job)}.plist"
+
+
+entry = plist_path  # the file that says a job is installed
 
 
 def job_log(agent: str, job: str, stream: str) -> Path:
@@ -46,10 +54,17 @@ def durable_path() -> str:
 
 
 def executable() -> str:
+    """The `tlon` a scheduler (or a service) should run: the one on PATH, else the one running
+    now (a non-interactive SSH shell often has no ~/.local/bin on PATH), else uv's usual
+    place for it."""
     exe = shutil.which("tlon")
-    if not exe:
-        raise AgentError("`tlon` isn't on PATH; install it with `uv tool install`")
-    return exe
+    if exe:
+        return exe
+    for candidate in (sys.argv[0] if Path(sys.argv[0]).name == "tlon" else "",
+                      str(Path.home() / ".local/bin/tlon")):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return os.path.abspath(candidate)
+    raise AgentError("`tlon` isn't on PATH; install it with `uv tool install`")
 
 
 def plist(agent: Agent, job: str, exe: str, path_env: str) -> dict:
@@ -137,6 +152,33 @@ def unload(path: Path) -> None:
     _launchctl("bootout", _domain(), str(path))
 
 
-def require_macos() -> None:
-    if sys.platform != "darwin" and not os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
-        raise AgentError("scheduling uses launchd, so it only works on macOS for now")
+def remove(path: Path) -> None:
+    """Unload an installed job and delete its plist."""
+    unload(path)
+    path.unlink(missing_ok=True)
+
+
+def state(agent: Agent, job: str, exe: str | None) -> str:
+    """`scheduled`, `not scheduled`, `out of date` (manifest changed since `tlon schedule`),
+    or `unknown` when `tlon` isn't on PATH to compare against."""
+    path = plist_path(agent.name, job)
+    if not path.exists():
+        return "not scheduled"
+    if exe is None:
+        return "unknown"
+    return "scheduled" if same_job(read(path), plist(agent, job, exe, "")) else "out of date"
+
+
+def arguments(agent: str, job: str) -> list[str] | None:
+    """The command an installed job runs; None if it isn't installed."""
+    installed_job = read(plist_path(agent, job))
+    return None if installed_job is None else list(installed_job.get("ProgramArguments") or [])
+
+
+def check() -> None:
+    """Nothing to check: launchd is always there on macOS."""
+
+
+def note() -> str | None:
+    """Nothing to add after `tlon schedule`: launchd runs jobs whenever the Mac is on."""
+    return None

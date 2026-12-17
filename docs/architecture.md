@@ -126,7 +126,7 @@ sequenceDiagram
     C->>R: end (exit 0, usage)
 ```
 
-The prompt and retries are read from `agent.toml` when the job runs, so editing them needs no reschedule; changing the schedule does (`jobs.edit` calls `launchd.reinstall` for you). `--scheduled` makes a paused job exit 0 without running. The commit is the agent's own, following its `AGENTS.md`; tlon doesn't commit for it. See [What happens at the scheduled time](guides/jobs.md#what-happens-at-the-scheduled-time).
+The prompt and retries are read from `agent.toml` when the job runs, so editing them needs no reschedule; changing the schedule does (`jobs.edit` calls `scheduler.reinstall` for you). `--scheduled` makes a paused job exit 0 without running. The commit is the agent's own, following its `AGENTS.md`; tlon doesn't commit for it. See [What happens at the scheduled time](guides/jobs.md#what-happens-at-the-scheduled-time).
 
 ### When a run fails: retries and resumes
 
@@ -235,7 +235,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `create` | `tlon new` and `POST /agents`: writes an agent from `templates/`, picks a free dream slot (`dream_schedule`), commits; one creation at a time (`jobs._locked("create")`). Uses `home`, `jobs`, `manifest`, `paths`, `registry`, `schedule`, and `harnesses.NAMES` (imported inside `create`). |
 | `__init__` | `AgentError` (a user-facing error, printed without a traceback) and `__version__`. |
 | **Server and API** | |
-| `server` | The HTTP handler, every route (`route`, `post`, `put`, `patch`), auth and host checks, error mapping (`Handler._answer`, `_send`), path scrubbing (`scrub`, `scrub_push`), starting runs as CLI processes (`start_run`), creating agents (`create_agent`, through `create`, then installing the dream job with `launchd.install`), and `serve.json`. Uses most modules. |
+| `server` | The HTTP handler, every route (`route`, `post`, `put`, `patch`), auth and host checks, error mapping (`Handler._answer`, `_send`), path scrubbing (`scrub`, `scrub_push`), starting runs as CLI processes (`start_run`), creating agents (`create_agent`, through `create`, then installing the dream job with the scheduler's `install`), and `serve.json`. Uses most modules. |
 | `attachments` | Uploads saved under `attachments/<date>/`, and `/raw` reads; every path is checked against the agent's real folder. Uses `threads` (image types). |
 | `folders` | `/dir` listings, with the same rules as `/raw`. Uses `attachments`. |
 | `images` | `/image`: images from anywhere in your home folder, recognised by their bytes. Uses `attachments`. |
@@ -257,7 +257,8 @@ One row per module: what it owns, then what it uses from tlon.
 | `home` | Creates the tlon home (`ensure`) and has the CLI's simple git helpers (`git`, `commit`, `push`). Uses `paths`. |
 | **Jobs** | |
 | `schedule` | Parses `daily 07:00`-style strings, computes `next_run`, maps to launchd's calendar. No tlon imports but `AgentError`. |
-| `launchd` | Generates and installs plists (`install`, `reinstall`), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which unloads and deletes plists whose job is no longer in any manifest. Uses `schedule`, `paths`. |
+| `scheduler` | Picks the scheduler backend for this machine (`backend`, `require`): `launchd` on macOS. Callers use it instead of checking the platform. Uses `launchd`. |
+| `launchd` | Generates and installs plists (`install`, `reinstall`), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which removes (`remove`) plists whose job is no longer in any manifest. Uses `schedule`, `paths`. |
 | `jobs` | Pausing (`paused.json`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `context`, `launchd`, `manifest`, `paths`, `schedule`. |
 | **Agents and settings** | |
 | `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` (imported inside `load`). |
@@ -410,7 +411,7 @@ The full tables are in the API reference: [chat commands](reference/api.md#chat-
 | Variable | Read by | Effect |
 | --- | --- | --- |
 | `TLON_HOME` | `paths.home` | The tlon home (default `~/.tlon`). |
-| `TLON_LAUNCH_AGENTS_DIR` | `launchd.directory` | Where plists go (default `~/Library/LaunchAgents`). Also lets scheduling run off macOS (`launchd.require_macos`, `cli._sync_jobs`). |
+| `TLON_LAUNCH_AGENTS_DIR` | `launchd.directory` | Where plists go (default `~/Library/LaunchAgents`). Also picks launchd as the scheduler on any system (`scheduler.backend`). |
 | `TLON_SERVE_TOKEN` | `server.serve` | The API token, instead of a random one. |
 | `TLON_IMAGE_HOME` | `images.user_home` | Replaces the home folder `/image` serves from (for tests); by default it comes from the user database, not `HOME`. |
 | `TAU_HOME` | `harnesses.tau_home` | Tau's folder (default `~/.tau`): session files and `providers.json`. |

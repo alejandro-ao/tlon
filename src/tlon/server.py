@@ -43,12 +43,12 @@ from tlon import (
     harnesses,
     images,
     jobs,
-    launchd,
     manifest,
     mentions,
     paths,
     registry,
     runs,
+    scheduler,
     scoped,
     search,
     settings,
@@ -1107,10 +1107,11 @@ def create_agent(body: dict) -> dict:
     committed = note.startswith("committed")
     pushed, error = context._push(paths.home()) if push and committed else (False, None)
     result = {"committed": committed, "pushed": pushed, "push_error": error}
-    if agent.jobs and (sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR")):
+    if agent.jobs and scheduler.available():
         try:
+            backend = scheduler.require()
             for job in agent.jobs:
-                launchd.install(agent, job, launchd.executable(), launchd.durable_path())
+                backend.install(agent, job, scheduler.executable(), scheduler.durable_path())
         except AgentError as exc:  # it's created; `tlon schedule` can install the job later
             result["warning"] = str(exc)
     roots = [(agent.path, agent.name), home]

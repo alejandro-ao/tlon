@@ -17,11 +17,11 @@ from tlon import (
     harnesses,
     home,
     jobs,
-    launchd,
     paths,
     registry,
     runs,
     schedule,
+    scheduler,
     search,
     server,
     status,
@@ -123,10 +123,10 @@ def cmd_new(args, extra) -> int:
     print(f"created {agent.name} in {agent.path} ({committed})")
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
-        if sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
+        if scheduler.available():
             _sync_jobs()
         else:
-            print("jobs need launchd (macOS); skipped scheduling")
+            print(f"{scheduler.UNSUPPORTED}; skipped scheduling")
     hint = "it will ask what it's for" if not args.mission and not args.edit else "say hi"
     print(f"\nnext: `tlon chat {agent.name}`; {hint}")
     return 0
@@ -139,7 +139,7 @@ def cmd_add(args, extra) -> int:
 
 
 def _sync_jobs() -> None:
-    if sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
+    if scheduler.available():
         cmd_schedule(argparse.Namespace(dry_run=False), [])
 
 
@@ -405,23 +405,22 @@ def _all_jobs() -> list[tuple[Agent, str]]:
 
 
 def cmd_schedule(args, extra) -> int:
-    launchd.require_macos()
-    exe, path_env = launchd.executable(), launchd.durable_path()
+    backend = scheduler.require()
+    exe, path_env = scheduler.executable(), scheduler.durable_path()
     wanted = set()
     changes = 0
     for agent, job in _all_jobs():
-        wanted.add(launchd.plist_path(agent.name, job))
-        change = launchd.install(agent, job, exe, path_env, args.dry_run)
+        wanted.add(backend.entry(agent.name, job))
+        change = backend.install(agent, job, exe, path_env, args.dry_run)
         if change:
             changes += 1
             print(f"{change}: {agent.name} {job} ({agent.jobs[job]['schedule']})")
-    for path in launchd.installed():
+    for path in backend.installed():
         if path not in wanted:
             changes += 1
             print(f"remove: {path.stem}")
             if not args.dry_run:
-                launchd.unload(path)
-                path.unlink()
+                backend.remove(path)
     if not changes:
         print(f"{len(wanted)} job(s) scheduled; nothing to change")
     return 0
@@ -433,7 +432,7 @@ def cmd_jobs(args, extra) -> int:
         print("no jobs; add [jobs.<name>] to an agent.toml, then run `tlon schedule`")
         return 0
     history = runs.history()
-    exe, now = launchd.executable(), datetime.now()
+    exe, now = scheduler.executable(), datetime.now()
     rows = [["AGENT", "JOB", "SCHEDULE", "NEXT", "LAST RUN", "EXIT", "STATE"]]
     for agent, job in listed:
         spec = agent.jobs[job]
@@ -590,7 +589,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--harness", choices=harnesses.NAMES)
     s.add_argument("--job", help="run this job of the agent, or record the run under this name")
     s.add_argument("--scheduled", action="store_true",
-                   help="skip the run if the job is paused (launchd jobs pass this)")
+                   help="skip the run if the job is paused (scheduled jobs pass this)")
     s.add_argument("--retries", type=int, choices=range(6), metavar="N",
                    help="if it fails, resume the session up to N times "
                         "(default: the job's `retries`, 1; 0 without --job)")
@@ -621,7 +620,7 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_jobs)
 
     s = sub.add_parser("pause", help="skip an agent's scheduled runs (all its jobs, or these) "
-                       "until `tlon unpause`; launchd keeps them")
+                       "until `tlon unpause`; the scheduler keeps them")
     s.add_argument("name")
     s.add_argument("jobs", nargs="*", metavar="job")
     s.set_defaults(func=cmd_pause)
@@ -631,7 +630,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("jobs", nargs="*", metavar="job")
     s.set_defaults(func=cmd_unpause)
 
-    s = sub.add_parser("schedule", help="install, update or remove launchd jobs from manifests")
+    s = sub.add_parser("schedule", help="install, update or remove scheduled jobs from manifests")
     s.add_argument("--dry-run", action="store_true", help="show changes without making them")
     s.set_defaults(func=cmd_schedule)
 

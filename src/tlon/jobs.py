@@ -19,7 +19,7 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from tlon import AgentError, context, launchd, manifest, paths, schedule
+from tlon import AgentError, context, manifest, paths, schedule, scheduler
 from tlon.manifest import Agent
 
 MAX_RETRIES = 5
@@ -88,8 +88,8 @@ def pause_warning(agent: Agent, names: list[str]) -> str | None:
     None if every installed one checks it (or none is installed)."""
     old = []
     for job in names:
-        installed = launchd.read(launchd.plist_path(agent.name, job))
-        if installed and "--scheduled" not in (installed.get("ProgramArguments") or []):
+        installed = scheduler.arguments(agent.name, job)
+        if installed and "--scheduled" not in installed:
             old.append(job)
     if not old:
         return None
@@ -167,7 +167,7 @@ def _write_edit(agent: Agent, job: str, changes: dict) -> tuple[dict, Path | Non
         _replace(file, new)
     result = {"changed": True, "committed": repo is not None, "reinstalled": False}
     try:
-        result["reinstalled"] = launchd.reinstall(updated, job)
+        result["reinstalled"] = scheduler.reinstall(updated, job)
     except AgentError as exc:  # agent.toml is saved; `tlon schedule` can install it later
         result["warning"] = str(exc)
     return result, repo
