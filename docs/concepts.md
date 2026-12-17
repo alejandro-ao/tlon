@@ -89,10 +89,13 @@ Each harness loads an agent a little differently:
 | Skills | Found in the folder (trusted folders) | `--skill <folder>` | A plugin named after the agent (`<agent>:<skill>`), built in `~/.tlon/.cache/` |
 | Permissions | None | None | `--permission-mode bypassPermissions`: full permissions, nothing asks for approval |
 | Session id | Picked by tlon for headless runs; found afterwards for chats | Picked by tlon | Picked by tlon |
+| Chat from apps | `tau --mode rpc` | Not yet | `claude -p` with stream-json in and out ([Claude Code chats](reference/api.md#claude-code-chats)) |
 
 pi reads its own `APPEND_SYSTEM.md` only when no `--append-system-prompt` is passed, so with the note on, a pi agent never gets it; Tau always reads its own. Claude Code keeps a session's system prompt from its first request (`--system-prompt-snapshot`), so a resumed session doesn't see a change to the note, or to the context files, until it's compacted.
 
 Claude Code also loads your own Claude setup (your `~/.claude/CLAUDE.md`, plugins and hooks), as it does in any folder.
+
+Claude Code runs on whatever account `claude` is signed into (your subscription, or an API key you set up for it), with the environment tlon has. tlon never reads, stores or passes Claude credentials, and never sets `ANTHROPIC_API_KEY`. In a chat from an app, Claude Code's ask-the-user tool is off (`--disallowedTools AskUserQuestion`), so it never waits for an answer the app can't give; its own subagents (the `Task` tool) show as plain tool calls.
 
 To see exactly what the CLI would launch, add `--dry-run`:
 

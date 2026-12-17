@@ -68,7 +68,7 @@ Cost is shown only when the harness reports a price (Claude Code does; subscript
 
 ### `tlon serve`
 
-Serve the local JSON API that apps such as tlon-app use: status, runs, threads (full conversations from the harness's session files), context files, and chat with Tau agents. It listens on `127.0.0.1` and every request needs the token it prints at startup. See the [API reference](api.md).
+Serve the local JSON API that apps such as tlon-app use: status, runs, threads (full conversations from the harness's session files), context files, and chat with Tau and Claude Code agents. It listens on `127.0.0.1` and every request needs the token it prints at startup. See the [API reference](api.md).
 
 | Option | |
 | --- | --- |

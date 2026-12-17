@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ from pathlib import Path
 from tlon import (
     AgentError,
     context,
+    drivers,
     exports,
     fingerprints,
     harnesses,
@@ -99,13 +101,14 @@ def chosen_model(session_id: str) -> str | None:
                  if r.get("session_id") == session_id and r.get("model_choice")), None)
 
 
-def _model(wire) -> dict | None:
-    """A model as the harness's RPC describes it (Tau: `provider`, `id`, `name`, ...),
-    reduced to what apps show."""
-    if not isinstance(wire, dict) or not wire.get("id"):
-        return None
-    return {"provider": str(wire.get("provider") or ""), "id": str(wire["id"]),
-            "name": str(wire.get("name") or wire["id"])}
+def chosen_thinking(session_id: str) -> str | None:
+    """The thinking level last picked in a chat of this session, for harnesses whose session
+    doesn't keep it (Claude Code's effort)."""
+    return next((r["thinking_choice"] for r in reversed(runs.history())
+                 if r.get("session_id") == session_id and r.get("thinking_choice")), None)
+
+
+_model = drivers.wire_model
 
 
 class Busy(Exception):
@@ -181,19 +184,24 @@ class Chat:
         conversation only, as `set_model` and `set_thinking` would."""
         self.agent = self._agent(agent_name, session_id, model)
         self.harness = harnesses.get(self.agent.harness)
-        cmd = self.harness.rpc(self.agent, session_id)
+        self.driver = drivers.get(self)
+        # A harness that takes the id of a new session gets one now (Claude Code).
+        preset = session_id or (str(uuid.uuid4()) if self.harness.presets_chat_session
+                                else None)
+        cmd = self.harness.rpc(self.agent, preset)
         if cmd is None:
-            raise AgentError(f"chatting from apps doesn't support {self.harness.name} yet; "
-                             "only Tau agents for now")
+            raise AgentError(f"{self.harness.name} can't chat from apps")
         self.id = runs.new_id()
         self.resumed = session_id
-        self.session_id: str | None = session_id
+        self.session_id: str | None = preset
         self.busy = False
         self.closed = False
         self.activity = time.monotonic()
         self.events: list[dict] = []  # {"seq": n, "type": ..., ...}
         self.model: dict | None = None
         self.thinking: str | None = None
+        self.levels: list[str] = []  # the model's thinking levels, as last asked
+        self._recorded = False  # the run's start is in runs.jsonl
         self._seq = 0
         self._cond = threading.Condition()
         self._replies: dict[str, dict] = {}
@@ -228,21 +236,32 @@ class Chat:
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self._spawn(cmd, log_mode="w")
         try:
-            state = self._call("get_state", timeout=START_TIMEOUT)
-            self.session_id = state.get("sessionId") or session_id
+            state = self.driver.start(START_TIMEOUT)
+            self.session_id = state.get("session_id") or preset
             self._state(state)
             self._read_subagents()
+            self._read_levels()
             self._context = fingerprints.snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
+            recalled = None  # the level picked in this conversation, if its session forgets
+            if thinking is None and session_id and not self.driver.keeps_thinking:
+                thinking = recalled = chosen_thinking(session_id)
             if thinking and thinking != self.thinking:  # before it's recorded: may refuse
-                self.set_thinking(thinking)
+                try:
+                    self.set_thinking(thinking)
+                except BadArgs:
+                    if not recalled:
+                        raise  # (one picked for another model: its own level stays)
             record = {"resumed_from_session": session_id} if session_id else {}
             if model:  # opening the conversation again starts it on this model too
                 record["model_choice"] = model
+            if thinking and thinking == self.thinking and not self.driver.keeps_thinking:
+                record["thinking_choice"] = thinking
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
                        **record)
+            self._recorded = True
         except BaseException:
             self.close(record=False)
             raise
@@ -285,6 +304,7 @@ class Chat:
                 self.proc = proc
                 self.started_at = _now()
                 self._stderr = ""
+                self.driver.reset()
         if closed:
             _stop(proc)
             raise AgentError("the chat was closed")
@@ -296,14 +316,20 @@ class Chat:
         self._stderr_reader.start()
 
     def _state(self, state: dict) -> None:
-        """Take the model, thinking level and (while waiting for it) the session's name from a
-        `get_state` answer."""
-        self.model = _model(state.get("model")) or self.model
-        level = state.get("thinkingLevel")
-        self.thinking = level if isinstance(level, str) and level else None
-        name = state.get("sessionName")
+        """Take the model, thinking level and (while waiting for it) the session's name from
+        the driver's `state`."""
+        self.model = state.get("model") or self.model
+        self.thinking = state.get("thinking")
+        name = state.get("name")
         if self._naming and isinstance(name, str) and name.strip():
             self._take_name(name)
+
+    def _read_levels(self) -> None:
+        """The current model's thinking levels, kept for `info`."""
+        try:
+            self.levels = self.driver.thinking_levels()
+        except AgentError:
+            self.levels = []
 
     def _read_subagents(self) -> None:
         """Whether its new process lets the agent start subagents: Tau's own settings, with
@@ -394,7 +420,7 @@ class Chat:
         while True:
             if self.busy:
                 raise Busy(f"/{name} waits until the agent is done replying")
-            if not self._call("get_state").get("isStreaming"):
+            if not self.driver.state()["streaming"]:
                 return
             if time.monotonic() > deadline:
                 raise Busy(f"/{name} waits until the agent is done replying")
@@ -432,11 +458,13 @@ class Chat:
             return self._call(kind, timeout, **fields)
 
     def _call(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
+        """Send the harness a request (encoded by the driver) and wait for its reply:
+        `{"success", "data", "error"}`. Returns `data`."""
         with self._cond:
             self._next_request += 1
             request_id = f"tlon-{self._next_request}"
             proc = self.proc
-        self._send({"id": request_id, "type": kind, **fields})
+        self._send(self.driver.request(request_id, kind, fields))
         deadline = time.monotonic() + timeout
         with self._cond:
             while request_id not in self._replies:
@@ -453,7 +481,7 @@ class Chat:
             raise AgentError(_home_short(str(reply.get("error") or f"`{kind}` failed")))
         return reply.get("data") or {}
 
-    def say(self, text: str, auto_title: bool = True) -> str:
+    def say(self, text: str, auto_title: bool = True, images: list[Path] | None = None) -> str:
         """Send a message: a new prompt, or, while the agent is working, a steer that it
         reads before its next step. Returns which one it was.
 
@@ -461,18 +489,16 @@ class Chat:
         reply. After the first message of a conversation with no earlier turns, tlon waits for
         that name (`sessionName` in `get_state`) and keeps it as the conversation's automatic
         title (never over one you set), with a `title` event. With `auto_title` false, tlon
-        ignores the name for this conversation (Tau still names its own session)."""
+        ignores the name for this conversation (Tau still names its own session). `images`
+        (files in the agent's folder) go along as images where the harness takes them."""
         if not text.strip():
             raise AgentError("empty message")
         self.activity = time.monotonic()
-        kind = "steer" if self.busy else "prompt"
-        # A prompt says to steer if the agent turns out to be working: a background subagent
-        # reporting back starts a turn of its own, which `busy` may not show yet.
-        extra = {"streamingBehavior": "steer"} if kind == "prompt" else {}
-        self.request(kind, message=text, **extra)
+        with self._shared(REPLY_TIMEOUT):
+            kind = self.driver.say(text, images or [])
         with self._cond:
             first, self._untitled = self._untitled, False
-        if first and self.session_id and self.harness.name == "tau":
+        if first and self.session_id and self.driver.names_sessions:
             if not auto_title:
                 titles.decline(self.session_id)
             elif self.session_id not in titles.custom():
@@ -499,7 +525,8 @@ class Chat:
             now = time.monotonic()
             idle_since = idle_since or now
             try:
-                self._state(self.request("get_state"))
+                with self._shared(REPLY_TIMEOUT):
+                    self._state(self.driver.state())
             except Exception:  # (a restart, a slow answer: ask again next time)
                 pass
             if not self._naming:
@@ -535,8 +562,8 @@ class Chat:
 
     def models(self) -> dict:
         """The models the harness offers this chat, and the one it uses now."""
-        data = self.request("get_available_models")
-        models = [m for m in map(_model, data.get("models") or []) if m]
+        with self._shared(REPLY_TIMEOUT):
+            models = self.driver.models()
         return {"current": self.model, "models": models}
 
     def set_model(self, provider: str, model: str) -> dict:
@@ -546,12 +573,14 @@ class Chat:
         self.activity = time.monotonic()
         # The chat first, then the switch lock: a command holding the chat takes it too.
         with self._shared(REPLY_TIMEOUT), _SWITCH, _kept(self.harness.model_settings()):
-            reply = self._call("set_model", provider=provider, modelId=model)
-        self.model = _model(reply) or {"provider": provider, "id": model, "name": model}
+            found = self.driver.set_model(provider, model)
+        self.model = found or {"provider": provider, "id": model, "name": model}
         runs.note(self.id, model_choice=f"{self.model['provider'] or provider}/"
                                        f"{self.model['id']}")
         try:  # the new model may not have the thinking level: the harness picks another
-            self._state(self.request("get_state"))
+            with self._shared(REPLY_TIMEOUT):
+                self._state(self.driver.state())
+                self._read_levels()
         except (AgentError, Busy):
             pass
         return {"current": self.model}
@@ -571,7 +600,8 @@ class Chat:
                     self._gen += 1  # its reader mustn't end the chat
                     proc = self.proc
         if not compacting:
-            self.request("abort")
+            with self._shared(REPLY_TIMEOUT):
+                self.driver.abort()
             return {}
         proc.kill()
         with self._gate:  # until /compact has ended and the process is back
@@ -585,65 +615,47 @@ class Chat:
     def session(self) -> dict:
         """The conversation's context use, tokens, cost and messages (any time, also while
         the agent replies)."""
-        stats = self.request("get_session_stats")
-        self._state(self.request("get_state"))
-        usage = stats.get("contextUsage") or {}
-        tokens = stats.get("tokens") or {}
-        percent = usage.get("percent")
-        return {
-            "context": {"tokens": usage.get("tokens"), "window": usage.get("contextWindow"),
-                        "percent": round(percent, 1) if isinstance(percent, int | float)
-                        else None},
-            "tokens": {"input": tokens.get("input", 0), "output": tokens.get("output", 0),
-                       "cache_read": tokens.get("cacheRead", 0),
-                       "cache_write": tokens.get("cacheWrite", 0),
-                       "total": tokens.get("total", 0)},
-            "cost": stats.get("cost", 0.0),
-            "messages": {"user": stats.get("userMessages", 0),
-                         "assistant": stats.get("assistantMessages", 0),
-                         "tool_calls": stats.get("toolCalls", 0),
-                         "total": stats.get("totalMessages", 0)},
-            "model": self.model,
-            "thinking": self.thinking,
-            "session_id": stats.get("sessionId") or self.session_id,
-            "session_file": stats.get("sessionFile") or None,
-        }
+        with self._shared(REPLY_TIMEOUT):
+            stats = self.driver.session()
+            self._state(self.driver.state())
+        return {**stats, "model": self.model, "thinking": self.thinking,
+                "session_id": stats.get("session_id") or self.session_id,
+                "session_file": stats.get("session_file")}
 
     def compact(self, instructions: str | None = None) -> dict:
         """Summarize the conversation so far for the model (the harness saves it in the
         session). `instructions` says what to keep. Aborted if Stop ends it."""
         aborts = self._aborts
-        fields = {"customInstructions": instructions} if instructions else {}
         try:
             with self._alone("compact"):
-                data = self._call("compact", COMPACT_TIMEOUT, **fields)
+                return self.driver.compact(instructions, COMPACT_TIMEOUT)
         except AgentError:
             if self._aborts != aborts:  # the process is back by now
                 raise Aborted("stopped: the conversation wasn't compacted") from None
             raise
-        return {"summary": str(data.get("summary") or ""),
-                "tokens_before": data.get("tokensBefore"),
-                "tokens_after": data.get("estimatedTokensAfter")}
 
     def thinking_levels(self) -> dict:
         """The thinking levels the chat's model has, and the one it uses now."""
-        data = self.request("get_available_thinking_levels")
-        self._state(self.request("get_state"))
-        return {"current": self.thinking, "levels": [str(x) for x in data.get("levels") or []]}
+        with self._shared(REPLY_TIMEOUT):
+            levels = self.levels = self.driver.thinking_levels()
+            self._state(self.driver.state())
+        return {"current": self.thinking, "levels": levels}
 
     def set_thinking(self, level: str) -> dict:
         """Switch the thinking level for this conversation only, like `set_model`: Tau also
         saves it as the model's default, which tlon puts back. Tau keeps the level in the
         session, so reopening the conversation (or reloading it) starts with it."""
         with self._alone("thinking"):
-            levels = self._call("get_available_thinking_levels").get("levels") or []
+            levels = self.driver.thinking_levels()
             if level not in levels:
                 raise BadArgs(f"{level!r} isn't a thinking level of this model; it has: "
                               f"{', '.join(levels)}" if levels else
                               "this model has no thinking levels")
             with _SWITCH, _kept(self.harness.model_settings()):
-                self._call("set_thinking_level", level=level)
+                self.driver.set_thinking(level)
             self.thinking = level
+        if self._recorded and not self.driver.keeps_thinking:  # opening it again sets it
+            runs.note(self.id, thinking_choice=level)
         return {"current": level}
 
     def export(self, name: str) -> dict:
@@ -652,14 +664,14 @@ class Chat:
         with self._alone("export"):
             path = exports.reserve(name)
             try:
-                data = self._call("export_html", EXPORT_TIMEOUT, outputPath=str(path))
+                written = self.driver.export(path, EXPORT_TIMEOUT)
             except Timeout:  # it may still write the file: leave it
                 raise AgentError(f"{self.harness.name} is still exporting; "
                                  f"~/Downloads/{path.name} may still finish") from None
             except BaseException:
                 exports.discard(path)
                 raise
-            if not exports.same(data.get("path"), path):
+            if not exports.same(written, path):
                 exports.discard(path)
                 raise AgentError(f"{self.harness.name} saved the export somewhere else")
         return {"path": str(path)}
@@ -691,12 +703,13 @@ class Chat:
         self.agent = agent
         try:
             self._spawn(cmd, log_mode="a")
-            state = self._call("get_state", timeout=START_TIMEOUT)
+            state = self.driver.start(START_TIMEOUT)
         except AgentError:
             self._end()  # the chat can't go on
             raise
         self._state(state)
         self._read_subagents()
+        self._read_levels()
         self._context = fingerprints.snapshot(agent)  # never fails
 
     def _retire(self) -> None:
@@ -735,23 +748,30 @@ class Chat:
                     continue
                 if not isinstance(event, dict):
                     continue
-                if event.get("type") == "response" and str(event.get("id", "")).startswith(
-                        "tlon-"):
+                answer = self.driver.reply(event)
+                if answer is not None:
                     with self._cond:
-                        self._replies[event["id"]] = event
+                        self._replies[answer[0]] = answer[1]
                         self._cond.notify_all()
                     continue
-                for out in self.harness.rpc_events(event, self.agent.path):
-                    with self._cond:
-                        if not self._current(gen):
-                            break
-                        if out["type"] == "busy":
-                            self.busy = out["busy"]
-                    self._emit(self._track(out))
+                for out in self.driver.events(event, self.agent.path):
+                    if not self._event(out, gen):
+                        break
         with self._cond:
             if not self._current(gen):  # a reload or Stop replaced it: the chat goes on
                 return
         self._end()
+
+    def _event(self, out: dict, gen: int | None = None) -> bool:
+        """Emit an app event from the harness (`busy` also sets `busy`). False if the
+        process it came from has been replaced (`gen`): nothing is emitted."""
+        with self._cond:
+            if gen is not None and not self._current(gen):
+                return False
+            if out["type"] == "busy":
+                self.busy = out["busy"]
+        self._emit(self._track(out))
+        return True
 
     def _end(self) -> None:
         """The process ended (or never started again): say so once, and close."""
@@ -851,7 +871,14 @@ class Chat:
                 "context_changed": fingerprints.changed(self.agent, before, now),
                 "context_read": fingerprints.read(before, now),
                 "subagents_enabled": self.subagents_enabled,
-                "subagents": self.running_subagents()}
+                "subagents": self.running_subagents(),
+                "capabilities": self.capabilities(), "account": self.driver.account}
+
+    def capabilities(self) -> dict:
+        """What the chat offers, for apps to show only what works."""
+        return {"commands": list(self.commands), "attachments": True,
+                "images": self.driver.images, "subagents": self.harness.name == "tau",
+                "thinking": {"label": self.driver.thinking_label, "levels": list(self.levels)}}
 
     def running_subagents(self) -> list[dict]:
         """The subagents still queued or running, oldest first."""

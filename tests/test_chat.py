@@ -364,11 +364,11 @@ def test_a_conversation_a_run_is_working_in_cant_be_opened(tmp_path, monkeypatch
 def test_chat_errors(tmp_path, monkeypatch, api):
     fake_rpc_tau(tmp_path / "bin", monkeypatch)
     registry.add(make_agent(tmp_path / "a"))
-    registry.add(make_agent(tmp_path / "c", 'name = "claudy"\nharness = "claude"\n'
+    registry.add(make_agent(tmp_path / "p", 'name = "pie"\nharness = "pi"\n'
                                            'context = ["MISSION.md"]\n'))
     assert api("POST", "/api/v1/agents/ghost/chats", {})[0] == 404
-    code, data = api("POST", "/api/v1/agents/claudy/chats", {})
-    assert code == 400 and "Tau" in data["error"]
+    code, data = api("POST", "/api/v1/agents/pie/chats", {})
+    assert code == 400 and "Tau and Claude Code" in data["error"]
     assert api("POST", "/api/v1/agents/demo/chats", b"{", )[0] == 400
     assert api("POST", "/api/v1/agents/demo/chats", {}, content_type="text/plain")[0] == 400
     assert api("POST", "/api/v1/agents/demo/chats", [1])[0] == 400

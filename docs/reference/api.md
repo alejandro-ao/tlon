@@ -65,7 +65,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
 
 `paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
 
@@ -518,7 +518,7 @@ The title is trimmed and kept on one line (line breaks become spaces); over 200 
 
 ## Chat
 
-An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (`tau --mode rpc`) and keeps it running between messages. Only Tau agents for now; pi and Claude Code agents get a 400.
+An app can chat with an agent: `tlon serve` starts the harness in its RPC mode and keeps it running between messages. Tau and Claude Code agents can chat (an agent's `chat` says so); pi agents get a 400. Tau runs as `tau --mode rpc`; Claude Code as `claude -p` with stream-json in and out (see [Claude Code chats](#claude-code-chats) for what differs). Gate the app on a chat's [`capabilities`](#capabilities), not on its harness.
 
 | Route | Does |
 | --- | --- |
@@ -531,7 +531,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode (
 | `POST /api/v1/chats/<chat_id>/abort` `{}` | Stops what the agent is doing: `{}`. During a [`/compact`](#compact) it stops that: `{"stopped": "compact"}` |
 | `DELETE /api/v1/chats/<chat_id>` | Ends the chat and its harness process |
 | `GET /api/v1/chats/<chat_id>/events?after=0` | Its live events, as Server-Sent Events |
-| `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`) |
+| `GET /api/v1/chats/<chat_id>/models` | The models the harness offers: `{"current": {…}, "models": [{"provider": "hf", "id": "Qwen/Qwen3-Coder", "name": "Qwen3 Coder"}, …]}` (Tau's `get_available_models`; Claude Code's list, each with `provider: "anthropic"`) |
 | `POST /api/v1/chats/<chat_id>/model` `{"provider": "hf", "model": "Qwen/Qwen3-Coder"}` | Switches the chat's model (Tau's `set_model`); its next model call uses it. Only this conversation changes: Tau's switch also saves the model as its default for every session, so tlon puts Tau's `providers.json` back as it was (other agents' runs and your own `tau` keep their model). tlon remembers the choice, so when the conversation is opened again (say after the [idle limit](#chat)) it starts with this model, even over the one in the agent's `[models]`. Returns `{"current": {…}}`; 502 if the harness refuses it. |
 | `POST /api/v1/chats/<chat_id>/commands/<name>` `{…}` | Runs a [chat command](#chat-commands): `session`, `compact`, `thinking`, `export` or `reload` |
 | `POST /api/v1/chats/<chat_id>/subagents` `{"enabled": false}` | Lets the chat's agent start [subagents](#subagents), or not, from its next turn. Running ones keep going. Returns `{"enabled", "max_depth"}`. |
@@ -550,6 +550,10 @@ A chat:
  "commands": ["session", "compact", "thinking", "export", "reload"],
  "started_at": "2026-12-10T10:02:11.402+00:00",
  "subagents_enabled": true, "subagents": [],
+ "capabilities": {"commands": ["session", "compact", "thinking", "export", "reload"],
+                  "attachments": true, "images": false, "subagents": true,
+                  "thinking": {"label": "Thinking", "levels": ["off", "low", "medium", "high"]}},
+ "account": null,
  "context_changed": ["AGENTS.md"],
  "context_read": [{"path": "AGENTS.md", "changed": true},
                   {"path": "MISSION.md", "changed": false},
@@ -564,6 +568,20 @@ A chat:
 
 Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 
+#### Capabilities
+
+What the chat offers, so an app shows only what works (instead of checking `harness`):
+
+| Field | Means |
+| --- | --- |
+| `commands` | The [chat commands](#chat-commands) tlon runs for it (the same list as the chat's `commands`) |
+| `attachments` | Messages may carry [uploaded files](#attachments) |
+| `images` | Images among them also reach the model as images (Claude Code). `false`: the agent gets their paths and opens them itself (Tau). |
+| `subagents` | The [subagent](#subagents) routes and events work. `false` for Claude Code: its own subagents (the `Task` tool) show as plain tool calls. |
+| `thinking` | The model's reasoning setting: `label` (`"Thinking"` for Tau, `"Effort"` for Claude Code) and `levels`, the current model's. Empty `levels`: show no picker. Refreshed when the model changes. |
+
+`account` is whose plan a Claude Code chat runs on, as Claude Code says: `{"plan": "Claude Team", "provider": "firstParty"}` (`plan` is `null` with an API key, `provider` is `firstParty`, `bedrock`, `vertex`, …). `null` for Tau. tlon never reads, stores or passes Claude credentials, and never shows the account's email.
+
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 
 ### Events
@@ -572,7 +590,7 @@ Two windows opening the same conversation at once get the same chat: the second 
 
 | `type` | Means |
 | --- | --- |
-| `busy` | `busy: true` when the agent starts working, `false` when it's done and waiting for you |
+| `busy` | `busy: true` when the agent starts working, `false` when it's done and waiting for you. Claude Code says nothing when it starts, so tlon sends `busy: true` when you send a message. |
 | `partial` | The message being written, so far; `steps` as in a thread. Each one replaces the last. |
 | `step` | A finished message (yours, the agent's, or a tool result); `steps` as in a thread |
 | `tool_start` | A tool call started: `call` as in a turn's work, with `status: "running"`, `title`, `args` and `started_at`; a write or edit also has `context` (`true` when it changes one of the agent's context files or skills, as in a turn's `files`) |
@@ -587,6 +605,21 @@ Two windows opening the same conversation at once get the same chat: the second 
 | `closed` | The harness process ended; the chat is over |
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
+
+### Claude Code chats
+
+A Claude Code agent's chat is one `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages` process, with the agent's usual flags (`--permission-mode bypassPermissions`, `--model`, `--append-system-prompt`, `--plugin-dir`), plus `--disallowedTools AskUserQuestion` and `--permission-prompts none`, so it never waits for an answer nobody gives. A new conversation gets `--session-id <uuid>` (so `session_id` is known at once); continuing one gets `--resume <id>` (or `--session-id` again if Claude Code never saved it). It runs on whatever account `claude` is signed into, with the environment tlon itself has, like jobs.
+
+It works like a Tau chat, with these differences:
+
+- **Steering.** A message sent while it works (`{"sent": "steer"}`) is read once its running tool calls end, before its next model call, in the same turn. Sent while the model is writing its final answer, it's read after that answer, as the next turn (no `busy: false` in between when Claude Code already has it queued).
+- **Stop** interrupts the turn: a running tool call ends with `status: "stopped"`; no `error` event.
+- **Models** have `provider: "anthropic"` and Claude Code's ids (`sonnet`, `opus`, `claude-haiku-4-5-20251001`, …), `name` its display name. Switching changes only this process; Claude Code's own settings stay as they are. Send `"model": "anthropic/sonnet"` to open a chat on one. Claude Code saves a switch in the session as a `/model <id>` line, so the thread shows it as a message of yours.
+- **Effort.** `thinking` is Claude Code's effort level (`capabilities.thinking.label` is `"Effort"`), for the current model; a model without effort levels has none (`thinking: null`). Claude Code doesn't keep it in the session, so tlon remembers the level picked in a conversation and sets it again when the conversation is opened again (like the model).
+- **Commands**: `session`, `compact` and `thinking`. No `export` or `reload`.
+- **Events**: no `tool_output`, `queue`, `title` or subagent events. A Claude Code session isn't named: its title is its first message.
+- **Images** in a message's attachments go to the model as images (PNG, JPEG, GIF and WebP up to 3.75 MB), besides the `Attached files:` list.
+- **Usage**: each turn's `result` carries its tokens and Claude Code's cost estimate; the run records their sum when the chat ends.
 
 A chat ends when you `DELETE` it, when `tlon serve` stops, or after 30 minutes without activity while the agent is idle (`tlon serve --idle-limit`). Ending it records the run's end; the conversation stays in the harness's session, so you can continue it later.
 
@@ -604,7 +637,7 @@ Conversations tlon didn't hear named (older chats, or chats from Tau itself) tak
 
 ### Chat commands
 
-Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the work with the harness's RPC commands; nothing goes to the agent as a message, and they add nothing to the event stream. Tau chats have them all; a chat's `commands` lists them.
+Slash commands an app runs for you (`/session`, `/compact`, …): tlon does the work with the harness's RPC commands; nothing goes to the agent as a message, and they add nothing to the event stream (Claude Code's `/compact` adds an `activity` and a `busy: false`). Tau chats have them all; Claude Code chats have `session`, `compact` and `thinking`. A chat's `commands` lists them.
 
 `POST /api/v1/chats/<chat_id>/commands/<name>` with a JSON object body (`{}` when it takes nothing). Errors are the usual `{"error": "…"}`, some with a `reason`:
 
@@ -647,7 +680,7 @@ Any time, also while the agent replies. Tau's `get_session_stats` and `get_state
  "session_id": "dda63b6c…", "session_file": "/Users/you/.tau/sessions/…/dda63b6c….jsonl"}
 ```
 
-`context` is how full the model's context is now (Tau's estimate); `tokens` and `cost` add up the conversation's model calls (`input` without cached tokens). `session_file` is `null` if the harness keeps no file. A reloaded chat's process counts its `messages` from the session it reads again.
+`context` is how full the model's context is now (Tau's estimate); `tokens` and `cost` add up the conversation's model calls (`input` without cached tokens). For Claude Code, `context` is its `get_context_usage`; `tokens` and `messages` come from its session file, and `cost` adds the cost recorded for the conversation's earlier runs to this chat's so far (Claude Code's estimate; on a subscription it's what the calls would have cost, not a bill). `session_file` is `null` if the harness keeps no file. A reloaded chat's process counts its `messages` from the session it reads again.
 
 #### compact
 
@@ -657,13 +690,15 @@ Any time, also while the agent replies. Tau's `get_session_stats` and `get_state
 {"summary": "## Goal\n…", "tokens_before": 118000, "tokens_after": 14000}
 ```
 
-`tokens_after` is Tau's estimate of the context after compacting.
+`tokens_after` is Tau's estimate of the context after compacting. A Claude Code chat sends Claude Code its own `/compact` (with the instructions after it); `summary` is the summary Claude Code continues from, and the tokens are its count before and after.
 
 To stop it, abort the chat (`POST /chats/<chat_id>/abort`): Tau can't stop a compaction, so tlon ends its process and starts it again on the same session, like [reload](#reload) (same chat, events and model). Tau saves the compaction only when it's done, so nothing is half saved. The abort returns `{"stopped": "compact"}` once the process is back; the compact request gets a 409 with `reason: "aborted"`. If the process doesn't start again, the chat ends (a `closed` event).
 
 #### thinking
 
 `{}` lists the levels of the chat's model: `{"current": "medium", "levels": ["off", "low", "medium", "high"]}` (`levels` is empty for a model without thinking). `{"level": "high"}` switches it: `{"current": "high"}`; its next model call uses it. Like a [model switch](#chat), only this conversation changes: Tau also saves the level as the model's default, so tlon puts Tau's `providers.json` back. Tau keeps the level in the session, so opening the conversation again, or reloading it, starts with it (or with whatever it was last set to in that session, in Tau's own UI say). Switching to a model without that level lets Tau pick one.
+
+For Claude Code, the levels are the model's effort levels (`low`, `medium`, `high`, `xhigh`, `max`, as the model has them), switched with Claude Code's flag settings for this process only. tlon remembers the level and sets it again when the conversation is opened again.
 
 #### export
 

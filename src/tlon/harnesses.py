@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Protocol
 
@@ -25,6 +26,7 @@ class Harness(Protocol):
     presets_chat_session: bool
     rpc_models: bool  # its RPC mode lists models and switches a chat's model
     commands: tuple[str, ...]  # slash commands tlon runs for its chats (`Chat`)
+    driver: str | None  # how `Chat` talks to its RPC mode (`drivers.DRIVERS`); None: no chats
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]: ...
 
@@ -75,9 +77,9 @@ class Harness(Protocol):
         ...
 
     def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
-        """A long-running process that takes JSONL commands on stdin (`prompt`, `steer`,
-        `abort`, `get_state`) and streams events on stdout, continuing `session_id` if given.
-        None if this adapter can't chat that way yet."""
+        """A long-running process that takes JSONL commands on stdin and streams events on
+        stdout (its `driver` speaks the protocol), continuing `session_id` if given (a new
+        session's id for adapters that preset it). None if this adapter can't chat that way."""
         ...
 
     def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
@@ -397,6 +399,7 @@ class Tau:
     name = "tau"
     presets_chat_session = False
     rpc_models = True
+    driver = "pi_rpc"
     commands = ("session", "compact", "thinking", "export", "reload")
 
     def session_file(self, session_id: str) -> Path | None:
@@ -499,6 +502,7 @@ class Pi:
     name = "pi"
     presets_chat_session = True
     rpc_models = False
+    driver = None  # not wired up yet: its RPC mode is Tau's, but untested
     commands = ()
 
     def model_settings(self) -> list[Path]:
@@ -571,12 +575,19 @@ class Claude:
 
     name = "claude"
     presets_chat_session = True
-    rpc_models = False
-    commands = ()
+    rpc_models = True
+    driver = "claude_stream"
+    commands = ("session", "compact", "thinking")
+    permission_mode = "bypassPermissions"
+    # A chat's process: messages and requests as JSON lines in, events out, each message
+    # echoed when taken, and never waiting for an answer nobody gives (the ask-the-user
+    # tool, a permission prompt).
+    STREAM = ("-p", "--input-format", "stream-json", "--output-format", "stream-json",
+              "--verbose", "--include-partial-messages", "--replay-user-messages",
+              "--permission-prompts", "none", "--disallowedTools", "AskUserQuestion")
 
     def model_settings(self) -> list[Path]:
-        return []
-    permission_mode = "bypassPermissions"
+        return []  # a chat's model switch stays in its process
 
     def _context(self, agent: Agent) -> str:
         files = list(agent.context)
@@ -608,8 +619,8 @@ class Claude:
     def _base(self, agent: Agent) -> list[str]:
         cmd = ["claude", "--permission-mode", self.permission_mode]
         model = agent.models.get(self.name)
-        if model:
-            cmd += ["--model", model]
+        if model:  # (a model picked in a chat is `anthropic/<id>`)
+            cmd += ["--model", model.removeprefix("anthropic/")]
         context = self._context(agent)
         if context:
             cmd += ["--append-system-prompt", context]
@@ -625,10 +636,15 @@ class Claude:
         return []
 
     def rpc(self, agent: Agent, session_id: str | None) -> list[str] | None:
-        return None  # not wired up yet: chat from apps is Tau-only for now
+        """Print mode with stream-json in and out (`drivers.ClaudeStream`): `--resume` for a
+        session Claude Code saved, else `--session-id` (tlon picks the id of a new one)."""
+        session_id = session_id or str(uuid.uuid4())
+        saved = self.session_file(session_id) is not None
+        return [*self._base(agent), *self.STREAM,
+                "--resume" if saved else "--session-id", session_id]
 
     def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
-        return []
+        return []  # the driver turns them into events: it keeps the message being written
 
     def _print(self) -> list[str]:
         return ["-p", "--output-format", "stream-json", "--verbose"]
@@ -667,20 +683,24 @@ class Claude:
 
 
     def usage(self, output: str) -> dict:
-        """The model from the first assistant message; tokens and cost from the result event,
-        which covers the whole run."""
-        model, tokens, cost = None, 0, 0.0
+        """The model from the first assistant message; tokens and cost from the result
+        events: one per turn (a chat has many), each with that turn's tokens and the
+        process's running cost, which starts again when a chat's process does."""
+        model, tokens, cost, running = None, 0, 0.0, 0.0
         for event in _events(output):
             message = event.get("message")
             if event.get("type") == "assistant" and isinstance(message, dict) and not model:
                 model = message.get("model")
             if event.get("type") == "result":
                 usage = event.get("usage") or {}
-                tokens = sum(usage.get(key) or 0 for key in (
+                tokens += sum(usage.get(key) or 0 for key in (
                     "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                     "output_tokens"))
-                cost = event.get("total_cost_usd") or 0.0
-        return _usage(model, tokens, cost)
+                total = event.get("total_cost_usd") or 0.0
+                if total < running:  # a new process
+                    cost += running
+                running = total
+        return _usage(model, tokens, cost + running)
 
     @staticmethod
     def _steps(kind: str, message: dict, names: dict) -> list[dict | None]:
