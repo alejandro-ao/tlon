@@ -20,6 +20,7 @@ from pathlib import Path
 from tlon import AgentError, runs, threads
 
 BUILTIN = "Built in"  # the group of a harness's own tools
+TOOLS_TIMEOUT = 10  # seconds for the tools to be listed: a chat starts without them after
 
 
 def tool(name: str, description, group: str, kind: str, key: str | None = None) -> dict:
@@ -61,7 +62,7 @@ class PiRpc:
         """Ask for the agent's tools (`get_tools`); None from a Tau without it. Whether they
         changed."""
         try:
-            data = self.chat._call("get_tools")
+            data = self.chat._call("get_tools", TOOLS_TIMEOUT)
         except AgentError:  # an older Tau: "Unknown command: get_tools"
             found = None
         else:
@@ -250,7 +251,7 @@ class ClaudeStream:
         """Ask for the MCP servers (`mcp_status`) and list the tools again. Whether they
         changed."""
         try:
-            servers = self.chat._call("mcp_status").get("mcpServers")
+            servers = self.chat._call("mcp_status", TOOLS_TIMEOUT).get("mcpServers")
         except AgentError:
             servers = None
         servers = [s for s in servers or [] if isinstance(s, dict)
