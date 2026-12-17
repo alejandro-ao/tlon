@@ -39,6 +39,7 @@ nav:
   - Guides:
       - Everyday use: guides/everyday.md
       - Scheduled jobs: guides/jobs.md
+      - Run on a server: guides/server.md
   - Reference:
       - Commands: reference/cli.md
       - agent.toml: reference/agent-toml.md

@@ -17,6 +17,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), and `search.db` (the [search](api.md#the-index) index) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs on macOS (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon.<agent>.<job>.service`, `.timer` | Generated systemd jobs on Linux (outside the home) | Let `tlon schedule` manage them |
+| `~/.config/systemd/user/tlon-serve.service` | `tlon serve` as a background service on Linux (outside the home) | Let `tlon service` manage it |
 
 `config.toml` is yours to edit. `tlon add` and `tlon remove` only rewrite its `[agents]` table, and commit the file. If an agent is committing at that moment, tlon waits for it (up to 10 seconds) rather than leave the change uncommitted; it never deletes git's lock.
 

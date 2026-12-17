@@ -39,11 +39,11 @@ def job_log(agent: str, job: str, stream: str) -> Path:
     return paths.logs_dir() / agent / f"{job}.{stream}.log"
 
 
-def durable_path() -> str:
-    """The current PATH with symlinks resolved (e.g. per-shell fnm dirs) and missing dirs dropped,
-    so tools found now are still found when launchd runs the job."""
+def durable_path(path: str | None = None) -> str:
+    """The current PATH (or `path`) with symlinks resolved (e.g. per-shell fnm dirs) and
+    missing dirs dropped, so tools found now are still found when launchd runs the job."""
     seen: list[str] = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
+    for entry in (os.environ.get("PATH", "") if path is None else path).split(os.pathsep):
         real = os.path.realpath(entry) if entry else ""
         if real and os.path.isdir(real) and real not in seen:
             seen.append(real)

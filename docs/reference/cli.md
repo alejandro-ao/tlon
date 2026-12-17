@@ -76,6 +76,56 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 | `--max-upload MB` | Largest file apps can attach to a message (default 100). |
 | `--idle-limit MIN` | Ends a chat's harness process after this many idle minutes (default 30; `0` never). Writing in the conversation again reopens it on the same session. |
 
+### `tlon service <action>`
+
+Run `tlon serve` in the background as a systemd user service, on Linux, so it keeps running after you disconnect and starts again at boot. tlon-app uses it to connect to a server over SSH; see [Run on a server](../guides/server.md).
+
+```bash
+tlon service install
+```
+
+```console
+tlon serve: active (installed and started)
+unit: ~/.config/systemd/user/tlon-serve.service (enabled)
+url: http://127.0.0.1:7777/api/v1 (token in ~/.tlon/.cache/serve.json)
+```
+
+| Action | |
+| --- | --- |
+| `install` | Write the unit `tlon-serve.service`, enable it and start it. Run again, it only reports (`changed: null`); with a new `--port` or `tlon` path, it rewrites the unit and restarts. It also turns lingering on if you're allowed to, else it warns with the command to run. |
+| `start`, `stop`, `restart` | Start, stop or restart the installed service. |
+| `status` | Show whether it's installed, enabled and running, and its URL. |
+| `uninstall` | Stop and disable it, and delete the unit. Nothing happens if it isn't installed. |
+
+| Option | |
+| --- | --- |
+| `--port N` | With `install`: the port on `127.0.0.1` (default 7777). |
+| `--json` | Print the result as one JSON object, and errors as `{"error": "…"}`. |
+
+`--json` prints:
+
+```json
+{
+  "unit": "tlon-serve.service",
+  "file": "~/.config/systemd/user/tlon-serve.service",
+  "installed": true,
+  "enabled": true,
+  "running": true,
+  "state": "active",
+  "changed": null,
+  "port": 7777,
+  "pid": 41234,
+  "url": "http://127.0.0.1:7777/api/v1",
+  "serve_json": "~/.tlon/.cache/serve.json",
+  "linger": true,
+  "warnings": []
+}
+```
+
+`changed` is `installed`, `updated` or `removed` when the command changed something, else `null`. `url` and `pid` are set once the service's `tlon serve` has written `serve.json`; read the token from that file. `linger` is `null` when `loginctl` can't tell. `install`, `start` and `restart` exit with 1 if the server isn't running afterwards (a warning says where to look); other failures exit with 1 too.
+
+The service runs with the `PATH` of your login shell, so the harnesses you installed are found; run `tlon service install` again after installing one somewhere new. It never prompts, so apps can run it over SSH. Not on macOS: there, tlon-app starts `tlon serve` itself.
+
 ## Conversations
 
 ### `tlon chat <name>`

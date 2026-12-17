@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from tlon import (
     AgentError,
+    __version__,
     create,
     harnesses,
     home,
@@ -24,6 +25,7 @@ from tlon import (
     scheduler,
     search,
     server,
+    service,
     status,
     subagents,
 )
@@ -462,6 +464,22 @@ def cmd_status(args, extra) -> int:
     return 0
 
 
+def cmd_service(args, extra) -> int:
+    try:
+        if args.action == "install":
+            data = service.install(args.port)
+        else:
+            data = getattr(service, args.action)()
+    except AgentError as exc:
+        if not args.json:
+            raise
+        print(json.dumps({"error": str(exc)}))
+        return 1
+    print(json.dumps(data, indent=2) if args.json else service.describe(data))
+    wanted = {"install": True, "start": True, "restart": True}.get(args.action)
+    return 1 if wanted and not data["running"] else 0
+
+
 def cmd_serve(args, extra) -> int:
     if args.max_upload <= 0:
         raise AgentError("--max-upload must be at least 1 (MB)")
@@ -529,6 +547,7 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="tlon", description=__doc__,
         epilog="Arguments after `--` go to the harness unchanged.")
+    p.add_argument("--version", action="version", version=f"tlon {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("new", help="create an agent from the template")
@@ -575,6 +594,18 @@ def parser() -> argparse.ArgumentParser:
                    help="end a chat's harness process after this many idle minutes "
                         "(default 30; 0 never)")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("service", help="run tlon serve in the background as a systemd user "
+                       "service (Linux), for apps that connect over SSH")
+    s.add_argument("action", choices=("install", "start", "stop", "restart", "status",
+                                      "uninstall"),
+                   help="install (or update) and start it; start, stop or restart it; show "
+                        "its status; or remove it. Each is safe to repeat")
+    s.add_argument("--port", type=int, default=service.DEFAULT_PORT,
+                   help="with install: the port on 127.0.0.1 (default 7777)")
+    s.add_argument("--json", action="store_true",
+                   help="print the result as JSON (for apps), errors too")
+    s.set_defaults(func=cmd_service)
 
     s = sub.add_parser("ls", help="list registered agents")
     s.set_defaults(func=cmd_ls)

@@ -67,6 +67,7 @@ How the code is organised (modules, run and chat lifecycles, locks, git and safe
 | `tlon remove <name>` | Delete an agent in the home (asks first; history stays in git), or forget an outside one. Drops its jobs. |
 | `tlon status [name]` | Each agent's health, last run, next job and problems; one agent in detail. |
 | `tlon serve` | Serve the local API that apps such as tlon-app use. |
+| `tlon service install` | Keep `tlon serve` running in the background on a Linux server (systemd). |
 | `tlon ls` | List your agents. |
 | `tlon chat <name>` | Open an interactive conversation. |
 | `tlon run <name> -p "task"` | Run a task headless and print the answer. |
