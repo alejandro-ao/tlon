@@ -13,7 +13,7 @@ What tlon does for its users is in [Concepts](concepts.md), the guides and the r
 tlon runs AI agents that live as folders of plain files. It's a small Python package that uses only the standard library, with two entry points:
 
 - **The `tlon` CLI** (`cli.main`), which you type in a terminal, and which launchd calls for scheduled jobs.
-- **The local API** (`server.serve`), started with `tlon serve`. Apps such as tlon-app are clients of this API and never touch the files themselves.
+- **The local API** (`server.serve`), started with `tlon serve`. Apps such as tlon-app are clients of this API and never touch the files themselves. On a Linux server, `tlon service` keeps it running as a systemd user service, and the app reaches it through an SSH tunnel.
 
 What tlon **isn't**: it isn't the agent, and it doesn't talk to a model. The work is done by a **harness** (Tau, pi or Claude Code). tlon builds the harness's command line, starts it in the agent's folder, records the run in the tlon home, and reads the harness's own session files back to show conversations. There's no database server: the state is files, mostly in git (search keeps a rebuildable SQLite cache).
 
@@ -428,7 +428,7 @@ pi's session folder is hardcoded to `~/.pi/agent/sessions` (`Pi.session_file`).
 
 ### Testing
 
-`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture yields its calls), and runs `home.ensure`. After the test, it waits for chats still waiting for a session's name (`chat.wait_for_names`), so no naming thread writes to a home that is gone. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
+`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture yields its calls), and runs `home.ensure`. `TLON_LAUNCH_AGENTS_DIR` makes launchd the scheduler on any system, Linux CI included; systemd tests (`test_systemd.py`, `test_service.py`) unset it, point `TLON_SYSTEMD_DIR` at the test's folder and replace `systemd._systemctl` with a fake, so no test runs `systemctl` or `loginctl`. After the test, it waits for chats still waiting for a session's name (`chat.wait_for_names`), so no naming thread writes to a home that is gone. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
 
 No test runs a real harness. They put a fake one first on `PATH`:
 

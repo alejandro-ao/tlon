@@ -4,7 +4,7 @@ This guide takes you from nothing to a working agent that you can chat with, giv
 
 ## What you need
 
-- **macOS.** Scheduled jobs use launchd, the macOS service manager. Everything else works on any Unix, but only macOS is tested.
+- **macOS or Linux.** Scheduled jobs use launchd on macOS and systemd on Linux. To keep agents on a Linux server and use them from your Mac, see [Run on a server](guides/server.md).
 - **[uv](https://docs.astral.sh/uv/)**, the Python package manager. Check with `uv --version`.
 - A harness set up with at least one model provider: **[Tau](https://github.com/huggingface/tau)** (the default; check that `tau -p "say hi"` answers), **[pi](https://pi.dev)** or **[Claude Code](https://claude.com/claude-code)**. Use `tlon new <name> --harness pi` or `--harness claude` for the other two.
 - **git.**
@@ -108,7 +108,7 @@ schedule = "weekdays 08:30"
 prompt = "Pick one item from READING.md for today and say why, in two sentences."
 ```
 
-Then tell macOS about it and check:
+Then tell the scheduler (launchd or systemd) about it and check:
 
 ```bash
 tlon schedule

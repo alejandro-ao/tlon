@@ -15,7 +15,7 @@ The rest of this page explains each step, and how the app (or you) connects.
 ## What you need
 
 - **A Linux server with systemd** (Ubuntu, Debian, Fedora and most others) and an account you can `ssh` into with a key. Nothing needs root, except possibly turning on lingering (below).
-- **git** on the server.
+- **git** on the server, with your name and email set (`git config --global user.name "…"` and `user.email`): tlon and the agents commit, and git refuses to without them. Set them before the first `tlon` command, which creates the tlon home with a first commit.
 - **A harness on the server**, signed in there: [Tau](https://github.com/huggingface/tau), [pi](https://pi.dev) or [Claude Code](https://claude.com/claude-code). tlon never copies your sign-ins from the Mac; sign in on the server itself, for example with `ssh -t myserver claude`, then `/login`.
 
 ## 1. Install tlon
