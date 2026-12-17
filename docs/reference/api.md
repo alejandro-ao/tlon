@@ -35,7 +35,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) and [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -69,7 +69,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name`, `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name` (the id: it never changes), `title` (the name to show: `title` in agent.toml, else `name`; see [renaming](#save-the-settings)), `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
 
 `paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
 
@@ -953,21 +953,22 @@ Steering one that has finished is a 409 `finished`; an unknown id is a 404; a Ta
 `POST /api/v1/agents` does what [`tlon new`](cli.md#tlon-new-name) does, for apps:
 
 ```json
-{"name": "reading-buddy", "description": "Keeps my reading list",
+{"name": "reading-buddy", "title": "Reading Buddy", "description": "Keeps my reading list",
  "mission": "Summarise what I saved this week, every Sunday.", "harness": "tau",
  "model": "huggingface/moonshotai/Kimi-K3", "thinking": "high", "dream": true}
 ```
 
-Only `name` is required: lowercase letters, digits and hyphens. The rest:
+Only `name` is required: lowercase letters, digits and hyphens. It's the agent's id and folder name, and never changes. The rest:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `mission` | none | What goes in `MISSION.md`. Leave it out (or empty) and `MISSION.md` starts as `tlon new` writes it without `--mission`: the agent interviews you the first time you chat with it. |
+| `title` | the name | The name apps show, any text on one line (up to 200 characters). Rename it later through [the settings](#save-the-settings). A line break is a 400. |
 | `description` | `""` | One line, shown in listings. A line break is a 400. |
 | `harness` | config.toml's `[defaults] harness`, or `tau` | `tau`, `pi` or `claude`. [tlon's settings](#tlons-settings) say which is the default. |
 | `model` | config.toml's `[defaults] models`, else the harness's | Its model, in `[models]` for its harness (Tau: `provider/id`, from [Tau's models](#taus-models)). No spaces. |
 | `thinking` | Tau's default for the model | Tau's thinking level, `thinking` in agent.toml (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Tau agents only. |
-| `dream` | `true` | Add the daily `dream` job, at the next free 15-minute slot from 07:00, and install it in launchd. |
+| `dream` | `true` | Add the daily `dream` job, at the next free 15-minute slot from 07:00, and install it with the scheduler (launchd or systemd). |
 | `path` | `~/.tlon/agents/<name>` | Create it in this folder instead (absolute, or starting with `~/`), in its own git repository, and list it in config.toml, as `tlon new --path` does. |
 | `push` | `true` | Push the commit, as a save does: only if the branch tracks a remote, without pulling or asking for a password. |
 
@@ -993,7 +994,7 @@ Two requests at once (from the app and `tlon new` too) can't both take one name 
 
 ## Agent settings
 
-The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `description`, `[models] tau`, `context`, `workspace_prompt` and `[subagents]`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
+The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title` (the name it shows; renaming) and `description` for any agent, and for Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt` and `[subagents]`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
 
 ### Read the settings
 
@@ -1001,6 +1002,7 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 
 ```json
 {"hash": "<sha256 of agent.toml's bytes>", "name": "content-bot", "harness": "tau", "editable": true,
+ "title": "Content Bot",
  "description": "Resurfaces and creates posts on X and LinkedIn", "model": "openai-codex/gpt-6.2-sol",
  "thinking": null,
  "context": ["MISSION.md", "USER.md", "MEMORY.md"],
@@ -1013,6 +1015,7 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
  "folder": "~/.tlon/agents/content-bot", "in_home": true, "git": true, "toml": "<agent.toml>"}
 ```
 
+- `title` is the name to show: `title`, or the `name` when agent.toml has none.
 - `model` is `[models] tau`, or `null` when Tau picks its own default.
 - `thinking` is Tau's thinking level (`thinking`), or `null` for Tau's default for the model.
 - `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
@@ -1026,16 +1029,16 @@ The Settings tab of tlon-app edits a few keys of a Tau agent's `agent.toml`: `de
 
 ### Save the settings
 
-`PUT /api/v1/agents/<name>/settings` with `base` (the `hash` you read) and only the fields that changed:
+`PUT /api/v1/agents/<name>/settings` (or `PATCH`, the same) with `base` (the `hash` you read) and only the fields that changed:
 
 ```json
-{"base": "<hash>", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
+{"base": "<hash>", "title": "Content Bot ✨", "description": "…", "model": "huggingface/moonshotai/Kimi-K2.5",
  "thinking": "high",
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
  "subagents": true, "subagents_depth": 2, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`title` and `description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `title` is trimmed; `null`, blank or the agent's `name` removes the line, so the title is the name again. Renaming never changes `name` or the folder. `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`.
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`).
 
@@ -1047,7 +1050,7 @@ With `"dry_run": true` nothing is written:
 {"toml": "<the new agent.toml>", "diff": "--- a/agent.toml\n+++ b/agent.toml\n@@ -5,7 +5,7 @@\n…", "changes": ["model"]}
 ```
 
-`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`; a field sent with its current value isn't one.
+`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `title`, `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`; a field sent with its current value isn't one.
 
 Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
 
@@ -1061,8 +1064,8 @@ Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-f
 | Answer | When |
 | --- | --- |
 | 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
-| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents` or `subagents_depth`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
-| 400 `not_tau` | The agent doesn't run on Tau. |
+| 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `title` (two lines, a control character, or over 200 characters), `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents` or `subagents_depth`, or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
+| 400 `not_tau` | The agent doesn't run on Tau, and you sent a field other than `title` and `description` (those two save for any agent). |
 | 404 `unknown_agent` | No agent by that name is registered. |
 | 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
 | 409 `symlink` | `agent.toml` is a symlink (on disk, or in git's last commit): edit the file it points to by hand. |

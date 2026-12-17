@@ -42,7 +42,8 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     try:
         agent = registry.get(name)
     except AgentError as exc:
-        return {"name": name, "path": str(path), "health": "invalid", "problems": [str(exc)]}
+        return {"name": name, "title": name, "path": str(path), "health": "invalid",
+                "problems": [str(exc)]}
     mine = [r for r in history if r.get("agent") == name]
     recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
     jobs = [_job(agent, job, mine, now, exe, job in paused) for job in sorted(agent.jobs)]
@@ -64,6 +65,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         health = "ok"
     return {
         "name": name,
+        "title": agent.title,
         "path": str(agent.path),
         "description": agent.description,
         "harness": agent.harness,

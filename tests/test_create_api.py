@@ -150,3 +150,16 @@ def test_settings_name_the_default_harness(call):  # noqa: F811
     config = paths.config_file()
     config.write_text(config.read_text().replace('harness = "tau"', 'harness = "claude"'))
     assert call("GET", "/settings")[1]["harness"] == "claude"
+
+
+def test_create_with_title(call, isolated):  # noqa: F811
+    code, data = call("POST", "/agents", {"name": "reader", "title": "Reading Buddy 📚",
+                                          "dream": False})
+    assert code == 201 and data["name"] == "reader" and data["title"] == "Reading Buddy 📚"
+    toml = (paths.agents_dir() / "reader" / "agent.toml").read_text()
+    assert 'title = "Reading Buddy 📚"' in toml
+    code, data = call("POST", "/agents", {"name": "plain", "dream": False})
+    assert data["title"] == "plain"
+    assert "title" not in (paths.agents_dir() / "plain" / "agent.toml").read_text()
+    code, data = call("POST", "/agents", {"name": "bad", "title": "two\nlines", "dream": False})
+    assert code == 400 and "one line" in data["error"]

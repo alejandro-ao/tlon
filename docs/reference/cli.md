@@ -17,6 +17,7 @@ Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the h
 | `--mission <text>` | What the agent is for. Without it (or `--edit`), the agent asks you on the first chat. |
 | `--edit` | Open `MISSION.md` in `$VISUAL` or `$EDITOR` before finishing. |
 | `--description <text>` | One line shown in listings. |
+| `--title <text>` | The name apps show (`title` in agent.toml), any text. Default: the name, which stays the agent's id and folder. |
 | `--path <folder>` | Create it in `<folder>`, in its own git repository, and register it. It gets a copy of the dreaming skill instead of a link. |
 | `--no-dream` | Don't add the daily `dream` job. |
 | `--model <model>` | Its model, written to `[models]` for its harness (Tau: `provider/id`, e.g. `huggingface/moonshotai/Kimi-K3`). Default: config.toml's `[defaults] models`, else the harness's own. |

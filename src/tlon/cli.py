@@ -121,7 +121,7 @@ def cmd_new(args, extra) -> int:
     agent, committed = create.create(
         args.name, mission=args.mission, description=args.description or "", path=args.path,
         dream=not args.no_dream, editor=editor, harness=args.harness, model=args.model,
-        thinking=args.thinking)
+        thinking=args.thinking, title=args.title or "")
     print(f"created {agent.name} in {agent.path} ({committed})")
     if agent.jobs:
         print(f"dream job: {agent.jobs['dream']['schedule']}")
@@ -556,6 +556,8 @@ def parser() -> argparse.ArgumentParser:
     mission.add_argument("--mission", help="what the agent is for (default: it asks you)")
     mission.add_argument("--edit", action="store_true", help="write MISSION.md in $EDITOR first")
     s.add_argument("--description", help="one line shown in listings")
+    s.add_argument("--title", help="the name apps show, any text (default: the name); the "
+                                   "name stays the agent's id and folder")
     s.add_argument("--path", help="create it here instead of the home's agents/ folder")
     s.add_argument("--no-dream", action="store_true", help="don't add the daily dream job")
     s.add_argument("--harness", choices=harnesses.NAMES,

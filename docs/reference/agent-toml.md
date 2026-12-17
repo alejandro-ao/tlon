@@ -4,6 +4,7 @@ The manifest sits at the root of the agent's folder. Unknown keys are rejected, 
 
 ```toml
 name = "content-bot"                                  # required
+title = "Content Bot"                                 # default: the name
 description = "Resurfaces and creates posts on X and LinkedIn"
 harness = "tau"                                       # default: tau
 context = ["MISSION.md", "USER.md", "MEMORY.md"]
@@ -19,11 +20,12 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-For Tau agents, tlon-app's Settings tab can edit `description`, `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+tlon-app can rename any agent (`title`) and edit its `description`; for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | The name used in every command. Lowercase letters, digits and hyphens; must start with a letter or digit. |
+| `title` | string | no | The name apps show, any text on one line (up to 200 characters), such as `Content Bot ✨`. Default: `name`. Renaming changes only this: `name` and the folder stay, so commands, jobs and history keep working. |
 | `description` | string | no | One line about what the agent does. |
 | `harness` | string | no | `tau` (default), `pi` or `claude`. See [how each loads an agent](../concepts.md#harness). |
 | `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |

@@ -367,6 +367,7 @@ def test_read_settings(api, env, agent):
     toml = (agent / "agent.toml").read_text()
     assert data == {
         "hash": data["hash"], "name": "demo", "harness": "tau", "editable": True,
+        "title": "demo",
         "description": "Demo agent", "model": "openai-codex/gpt-6.2-sol",
         "thinking": None,
         "context": ["MISSION.md", "USER.md", "MEMORY.md"],
@@ -617,7 +618,7 @@ def test_conflict_rebuilds_the_base_from_git(api, env, agent):
 def test_save_refusals(api, env, agent, tmp_path):
     pi = make_agent(tmp_path / "pi-agent", 'name = "pia"\nharness = "pi"\n')
     registry.add(pi)
-    code, data = put(api, {"base": settings(api, "pia")["hash"], "description": "x"}, "pia")
+    code, data = put(api, {"base": settings(api, "pia")["hash"], "model": "a/b"}, "pia")
     assert (code, data["reason"]) == (400, "not_tau")
     code, data = put(api, {"base": "x"}, "nope")
     assert (code, data["reason"]) == (404, "unknown_agent")
@@ -800,3 +801,34 @@ def test_tau_s_boxed_errors_read_as_one_line():
            "╰──────────────────────╯\n")
     assert _tidy(err) == ("Invalid value: Missing provider API key. Set OPENAI_API_KEY or "
                           "run /login openai.")
+
+
+def test_title(api, env, agent, tmp_path):
+    """The name apps show: any one line, saved as `title` after `name`; the id and folder stay."""
+    assert settings(api)["title"] == "demo"
+    code, data = put(api, {"base": settings(api)["hash"], "title": "  Content Bot ✨ "})
+    assert code == 200 and data["changes"] == ["title"], data
+    text = (agent / "agent.toml").read_text()
+    assert text.splitlines()[1:3] == ['name = "demo"', 'title = "Content Bot ✨"']
+    assert git(paths.home(), "log", "-1", "--format=%s") == "demo: settings: title"
+    assert settings(api)["title"] == "Content Bot ✨"
+    assert api("GET", "/api/v1/agents/demo")[1]["title"] == "Content Bot ✨"
+    assert [a["title"] for a in api("GET", "/api/v1/status")[1]["agents"]] == ["Content Bot ✨"]
+    assert agent.name == "demo" and (paths.agents_dir() / "demo").is_dir()
+    # PATCH does the same as PUT; the name itself, or blank, removes the line.
+    code, data = api("PATCH", "/api/v1/agents/demo/settings",
+                     {"base": settings(api)["hash"], "title": "demo"})
+    assert code == 200 and data["changes"] == ["title"]
+    assert "title" not in (agent / "agent.toml").read_text()
+    code, data = put(api, {"base": settings(api)["hash"], "title": "a\nb"})
+    assert (code, data["reason"], data["field"]) == (400, "invalid", "title")
+    code, data = put(api, {"base": settings(api)["hash"], "title": 3})
+    assert (code, data["reason"]) == (400, "bad_args")
+
+
+def test_title_for_any_harness(api, env, tmp_path):
+    pi = make_agent(tmp_path / "pi-agent", 'name = "pia"\nharness = "pi"\n')
+    registry.add(pi)
+    code, data = put(api, {"base": settings(api, "pia")["hash"], "title": "Pi helper"}, "pia")
+    assert code == 200, data
+    assert settings(api, "pia")["title"] == "Pi helper"

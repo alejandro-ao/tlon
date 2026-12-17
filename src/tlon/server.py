@@ -1087,8 +1087,8 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
-NEW_FIELDS = {"name", "mission", "description", "harness", "model", "thinking", "dream", "path",
-              "push"}
+NEW_FIELDS = {"name", "title", "mission", "description", "harness", "model", "thinking", "dream",
+              "path", "push"}
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -1100,7 +1100,8 @@ def _optional_text(body: dict, key: str) -> str | None:
 
 def create_agent(body: dict) -> dict:
     """POST /agents: `tlon new` from the app. `name` is required; `mission` (empty: the agent
-    asks for it in its first chat), `description` (one line), `harness` (default: config.toml's,
+    asks for it in its first chat), `title` (the name apps show; default the name),
+    `description` (one line), `harness` (default: config.toml's,
     or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
     Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
     folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
@@ -1111,6 +1112,7 @@ def create_agent(body: dict) -> dict:
         raise BadRequest(f"unknown field `{unknown[0]}`")
     name = _text(body, "name")
     mission, description = _optional_text(body, "mission"), _optional_text(body, "description")
+    title = _optional_text(body, "title") or ""
     harness, path = _optional_text(body, "harness") or None, _optional_text(body, "path") or None
     model = _optional_text(body, "model") or None
     thinking = _optional_text(body, "thinking") or None
@@ -1129,7 +1131,7 @@ def create_agent(body: dict) -> dict:
         with context.WRITING:
             agent, note = create.create(name, mission=mission, description=description,
                                         path=path, dream=dream, harness=harness, push=False,
-                                        model=model, thinking=thinking)
+                                        model=model, thinking=thinking, title=title)
     except create.Exists as exc:
         raise Conflict(scrub(str(exc), home), reason="exists") from None
     except AgentError as exc:  # a bad name, harness, model or thinking level
@@ -1354,6 +1356,8 @@ def app_settings() -> dict:
 def patch(parts: list[str], body: dict):
     """The JSON for a PATCH under /api/v1."""
     match parts:
+        case ["agents", name, "settings"]:  # the same as PUT: only the fields sent change
+            return _settings(name, settings.save, body)
         case ["agents", name, "jobs", job]:
             return edit_job(name, job, body)
         case ["threads", session_id]:
