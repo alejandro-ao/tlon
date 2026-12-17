@@ -1029,6 +1029,12 @@ def save(agent: Agent, path: str, body: dict) -> dict:
         if entry.link:
             raise Invalid(f"{path} is linked from {entry.link}; edit it there")
         raise Invalid(f"{path} isn't UTF-8 text, so it can't be edited here; use an editor")
+    return save_file(agent, path, entry.real, entry.repo, body)
+
+
+def save_file(agent: Agent, path: str, real: Path, repo: Path | None, body: dict) -> dict:
+    """Write `real` (named `path` in answers) and commit only it in `repo` (the repository
+    it's in, if any), if it hasn't changed since `base`."""
     text = _text(body, "text")
     message = body.get("message")
     if not isinstance(message, str) or not message.strip():
@@ -1041,20 +1047,22 @@ def save(agent: Agent, path: str, body: dict) -> dict:
     message = message.strip()
     if not message.startswith(f"{agent.name}: "):
         message = f"{agent.name}: {message}"
+    rel = real.relative_to(repo).as_posix() if repo else None
     deadline = Deadline()
     with WRITING:
-        current = entry.real.read_bytes()
+        current = real.read_bytes()
         now = _hash(current)
         if now != base:
+            last = _log(repo, "-n1", "--follow", specs=[rel]) if repo and rel else []
             raise Conflict(f"{path} changed since you opened it", reason="changed", hash=now,
-                           changed_by=_last(entry, agent.name))
+                           changed_by=_commit(last[0], name=agent.name) if last else None)
         done = {"path": path, "hash": _hash(data), "commit": None, "pushed": False,
                 "push_error": None}
         if data == current:
             return done
-        repo, rel = entry.repo, entry.rel()
-        if repo is None or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0:
-            _write(entry.real, data)  # not in git: nothing to commit
+        if repo is None or rel is None \
+                or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0:
+            _write(real, data)  # not in git: nothing to commit
             return done
         head = _ready(repo)
         if _dirty(repo, rel):
@@ -1069,7 +1077,7 @@ def save(agent: Agent, path: str, body: dict) -> dict:
             return done
 
         def still() -> None:
-            if entry.real.read_bytes() != current or _dirty(repo, rel):
+            if real.read_bytes() != current or _dirty(repo, rel):
                 raise _uncommitted(path)
 
         _land(repo, head, new, writes, deadline, still)

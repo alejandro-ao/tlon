@@ -12,10 +12,23 @@ each time it starts a process.
 """
 
 import base64
+import json
+import re
 import time
 from pathlib import Path
 
 from tlon import AgentError, runs, threads
+
+BUILTIN = "Built in"  # the group of a harness's own tools
+TOOLS_TIMEOUT = 10  # seconds for the tools to be listed: a chat starts without them after
+
+
+def tool(name: str, description, group: str, kind: str, key: str | None = None) -> dict:
+    """A tool as apps list it (without `used`, which `Chat` counts). `key` is the name the
+    agent calls it by, when it isn't `name` (Claude Code's MCP tools)."""
+    return {"name": name, "description": description if isinstance(description, str)
+            and description else None, "group": group, "group_kind": kind,
+            "key": key or name}
 
 
 def wire_model(wire) -> dict | None:
@@ -36,12 +49,31 @@ class PiRpc:
     keeps_thinking = True  # the session keeps its thinking level: reopening starts with it
     images = False  # attached images go by path: the agent opens them itself
     account = None
+    mcp_servers = None  # Claude Code's only
 
     def __init__(self, chat):
         self.chat = chat
+        self.toolbox: list[dict] | None = None  # the agent's tools (`tool`), if known
 
     def reset(self) -> None:
         pass
+
+    def read_tools(self) -> bool:
+        """Ask for the agent's tools (`get_tools`); None from a Tau without it. Whether they
+        changed."""
+        try:
+            data = self.chat._call("get_tools", TOOLS_TIMEOUT)
+        except AgentError:  # an older Tau: "Unknown command: get_tools"
+            found = None
+        else:
+            found = [tool(str(t["name"]), t.get("description"),
+                          str(t.get("extension") or "extension")
+                          if t.get("source") == "extension" else BUILTIN,
+                          "extension" if t.get("source") == "extension" else "builtin")
+                     for t in data.get("tools") or []
+                     if isinstance(t, dict) and isinstance(t.get("name"), str)]
+        changed, self.toolbox = found != self.toolbox, found
+        return changed
 
     # The wire
 
@@ -172,6 +204,12 @@ class ClaudeStream:
         self.tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         self.results = 0  # turns ended, so `compact` can wait for its own
         self.started = False
+        # Tools: Claude Code lists them (names only) in the `system`/`init` event each turn
+        # starts with. Until this chat's first, those of the agent's last chat (from its log),
+        # with the MCP servers and their tools as `mcp_status` says now.
+        self.init: dict | None = None
+        self.toolbox: list[dict] | None = None
+        self.mcp_servers: list[dict] | None = None
         self.reset()
 
     def reset(self) -> None:
@@ -206,6 +244,60 @@ class ClaudeStream:
 
     def _user(self, content) -> None:
         self.chat._send({"type": "user", "message": {"role": "user", "content": content}})
+
+    # Tools
+
+    def read_tools(self) -> bool:
+        """Ask for the MCP servers (`mcp_status`) and list the tools again. Whether they
+        changed."""
+        try:
+            servers = self.chat._call("mcp_status", TOOLS_TIMEOUT).get("mcpServers")
+        except AgentError:
+            servers = None
+        servers = [s for s in servers or [] if isinstance(s, dict)
+                   and isinstance(s.get("name"), str)] if servers is not None else None
+        if self.init is not None:  # this chat's own list is newer: keep its MCP tools
+            return self._take(self.init, servers)
+        last = _last_init(self.chat.agent.name, self.chat.harness.name)
+        if last is None and servers is None:
+            return self._set(None, None)
+        names = [t for t in (last or {}).get("tools") or []
+                 if isinstance(t, str) and not t.startswith("mcp__")]
+        listed = [tool(n, None, BUILTIN, "builtin") for n in names]
+        for server in servers or []:
+            for found in server.get("tools") or []:
+                name = found.get("name") if isinstance(found, dict) else None
+                if isinstance(name, str):
+                    listed.append(tool(name, None, server["name"], "mcp",
+                                       f"mcp__{_mcp_name(server['name'])}__{name}"))
+        return self._set(listed if last is not None or listed else None,
+                         _servers(servers))
+
+    def _take(self, init: dict, servers: list[dict] | None = None) -> bool:
+        """The tools an `init` event lists, grouped by MCP server."""
+        known = servers if servers is not None else [
+            s for s in init.get("mcp_servers") or [] if isinstance(s, dict)
+            and isinstance(s.get("name"), str)]
+        prefixes = sorted(((f"mcp__{_mcp_name(s['name'])}__", s["name"]) for s in known),
+                          key=lambda p: -len(p[0]))
+        listed = []
+        for name in init.get("tools") or []:
+            if not isinstance(name, str):
+                continue
+            server = next((p for p in prefixes if name.startswith(p[0])), None)
+            if server:
+                listed.append(tool(name[len(server[0]):], None, server[1], "mcp", name))
+            elif name.startswith("mcp__") and "__" in name[5:]:
+                group, short = name[5:].split("__", 1)
+                listed.append(tool(short, None, group, "mcp", name))
+            else:
+                listed.append(tool(name, None, BUILTIN, "builtin"))
+        return self._set(listed, _servers(known))
+
+    def _set(self, tools: list[dict] | None, servers: list[dict] | None) -> bool:
+        changed = (tools, servers) != (self.toolbox, self.mcp_servers)
+        self.toolbox, self.mcp_servers = tools, servers
+        return changed
 
     # Verbs
 
@@ -477,6 +569,9 @@ class ClaudeStream:
 
     def _system(self, event: dict) -> list[dict]:
         kind = event.get("subtype")
+        if kind == "init":  # each turn starts with one: tools and MCP servers as they are now
+            self.init = event
+            return [{"type": "tools"}] if self._take(event) else []
         if kind == "status" and event.get("status") == "compacting":
             return [{"type": "activity", "text": "compacting the conversation"}]
         if kind == "compact_boundary" and isinstance(event.get("compact_metadata"), dict):
@@ -523,6 +618,44 @@ def _result_error(event: dict) -> str:
     errors = [e for e in event.get("errors") or [] if isinstance(e, str)
               and not e.startswith("[")]
     return "; ".join(errors) or f"Claude Code failed ({event.get('subtype') or 'error'})"
+
+
+def _mcp_name(server: str) -> str:
+    """A server's name as Claude Code puts it in its tools' names (`mcp__<name>__<tool>`)."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", server)
+
+
+def _servers(servers: list[dict] | None) -> list[dict] | None:
+    """MCP servers as apps list them: name and status, in Claude Code's words."""
+    if servers is None:
+        return None
+    return [{"name": s["name"], "status": str(s.get("status") or "unknown")} for s in servers]
+
+
+INIT = '"subtype":"init"'
+INIT_RUNS = 20  # the agent's latest runs whose logs may hold an `init`
+
+
+def _last_init(agent: str, harness: str) -> dict | None:
+    """The newest `init` event in the logs of the agent's latest runs with this harness."""
+    mine = [r for r in runs.history() if r.get("agent") == agent
+            and r.get("harness") == harness and r.get("log")]
+    for run in reversed(mine[-INIT_RUNS:]):
+        try:
+            text = Path(run["log"]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(text.splitlines()):
+            if INIT not in line.replace(" ", ""):
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "system" \
+                    and event.get("subtype") == "init":
+                return event
+    return None
 
 
 def _image_blocks(images: list[Path]) -> list[dict]:

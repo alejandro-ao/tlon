@@ -215,7 +215,10 @@ for line in sys.stdin:
         reply(cmd)
         out({"type": "agent_settled"})
         busy = False
-    else:
+    elif kind == "get_tools" and os.path.exists(sys.argv[0] + ".tools"):
+        # Like Tau's get_tools (a newer Tau): the tools listed in `<script>.tools`.
+        reply(cmd, {"tools": json.loads(open(sys.argv[0] + ".tools").read())})
+    else:  # (Tau says "Unknown command: <type>")
         reply(cmd, ok=False, error=f"unknown command {kind}")
 '''
 

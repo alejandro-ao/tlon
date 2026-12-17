@@ -54,6 +54,7 @@ from tlon import (
     scoped,
     search,
     settings,
+    skills,
     status,
     subagents,
     taumodels,
@@ -291,6 +292,25 @@ def agent_dir(name: str, path: str, offset: int = 0) -> dict:
         raise NotFound(str(exc)) from None
     except OSError:  # its message may name the real path: say only what was asked
         raise HTTPError(500, f"couldn't list {path!r}") from None
+
+
+def _skill(work, name: str, skill: str, *args):
+    """Run a `skills` function on one of the agent's skills, its refusals as this module's
+    errors, without absolute paths."""
+    try:
+        return _context(work, _agent(name), skill, *args)
+    except skills.NotFound as exc:
+        raise HTTPError(404, str(exc), reason="missing") from None
+    except skills.Outside as exc:
+        raise HTTPError(403, str(exc), reason=exc.reason) from None
+    except OSError:  # its message may name the real path: say only what was asked
+        raise HTTPError(500, f"couldn't read {args[0] if args else skill!r}",
+                        reason="unreadable") from None
+
+
+def skill_raw(name: str, skill: str, path: str) -> tuple[BinaryIO, Path]:
+    """A file of one of the agent's skills, opened, for `/skills/<skill>/raw`."""
+    return _skill(skills.open_file, name, skill, path)
 
 
 def _root(agent_name: str | None) -> Path | None:
@@ -1318,6 +1338,8 @@ def put(parts: list[str], body: dict, query: dict):
     match parts:
         case ["agents", name, "files"]:
             return _context(context.save, _agent(name), _path(query), body)
+        case ["agents", name, "skills", skill, "files"]:
+            return _skill(skills.save, name, skill, _path(query), body)
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
         case ["settings"]:
@@ -1416,6 +1438,11 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return tau_models(query)
         case ["agents", name, "dir"]:
             return agent_dir(name, _path(query), _int(query, "offset", 0, 0, 10**9))
+        case ["agents", name, "skills", skill, "dir"]:
+            return _skill(skills.listing, name, skill, _path(query),
+                          _int(query, "offset", 0, 0, 10**9))
+        case ["agents", name, "skills", skill, "files"]:
+            return _skill(skills.read, name, skill, _path(query))
         case ["agents", name, "paths"]:
             return mentions.search(agent_folder(name), query.get("q", [""])[0],
                                    _int(query, "limit", mentions.DEFAULT_LIMIT, 1,
@@ -1565,6 +1592,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._raw(parts[1], query.get("path", [""])[0])
         if parts == ["files", "download"]:
             return self._download(query.get("path", [""])[0])
+        if len(parts) == 5 and parts[0] == "agents" and parts[2] == "skills" \
+                and parts[4] == "raw":
+            return self._raw(parts[1], query.get("path", [""])[0],
+                             lambda name, path: skill_raw(name, parts[3], path))
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "image":
             if not self._token_ok(None):  # a token in a URL can leak (history, logs, the DOM)
                 return self._send(401, {"error": "send the token in the Authorization header"})
@@ -1630,9 +1661,9 @@ class Handler(BaseHTTPRequestHandler):
         except attachments.Outside as exc:
             raise Forbidden(scrub(str(exc), (root, "."))) from None
 
-    def _raw(self, agent: str, path: str) -> None:
+    def _raw(self, agent: str, path: str, opener=raw_file) -> None:
         """A file's bytes, with its type, for previews and opening."""
-        self._file(lambda: raw_file(agent, path), path, "inline")
+        self._file(lambda: opener(agent, path), path, "inline")
 
     def _download(self, path: str) -> None:
         """A file's bytes as a download, found by its path alone."""

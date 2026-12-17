@@ -140,6 +140,8 @@ for line in sys.stdin:
         elif kind == "get_context_usage":
             respond(msg, {"totalTokens": 50000, "maxTokens": 200000, "percentage": 25,
                           "model": model, "categories": []})
+        elif kind == "mcp_status" and os.path.exists(here + ".mcp"):
+            respond(msg, {"mcpServers": json.loads(open(here + ".mcp").read())})
         elif kind == "interrupt":
             if working:
                 tool_result(working, "The user doesn't want to proceed with this tool use.",
@@ -174,6 +176,9 @@ for line in sys.stdin:
                local_command_run={"command": "compact", "args": said[9:]})
         result("", num_turns=0)
         continue
+    if os.path.exists(here + ".init"):  # each turn starts with one (tools, MCP servers)
+        out({"type": "system", "subtype": "init", "session_id": session,
+             **json.loads(open(here + ".init").read())})
     replay(content)
     save("user", {"role": "user", "content": content})
     if working:  # a message while the tool runs: read after it, before the next step
