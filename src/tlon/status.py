@@ -9,7 +9,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, launchd, registry, runs, schedule
+from tlon import AgentError, harnesses, jobs, registry, runs, schedule, scheduler
 from tlon.manifest import Agent
 
 # A run with no recorded end after this long was killed (machine slept, process lost). One
@@ -27,7 +27,7 @@ def collect(name: str | None = None, now: datetime | None = None) -> dict:
         raise AgentError(f"unknown agent {name!r}; see `tlon ls`")
     history = runs.history()
     try:
-        exe = launchd.executable()
+        exe = scheduler.executable()
     except AgentError:
         exe = None
     names = [name] if name else sorted(known)
@@ -42,7 +42,8 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     try:
         agent = registry.get(name)
     except AgentError as exc:
-        return {"name": name, "path": str(path), "health": "invalid", "problems": [str(exc)]}
+        return {"name": name, "title": name, "path": str(path), "health": "invalid",
+                "problems": [str(exc)]}
     mine = [r for r in history if r.get("agent") == name]
     recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
     jobs = [_job(agent, job, mine, now, exe, job in paused) for job in sorted(agent.jobs)]
@@ -64,6 +65,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         health = "ok"
     return {
         "name": name,
+        "title": agent.title,
         "path": str(agent.path),
         "description": agent.description,
         "harness": agent.harness,
@@ -147,13 +149,7 @@ def _log_usage(log: str, harness: str, mtime_ns: int, size: int) -> tuple:
 def job_state(agent: Agent, job: str, exe: str | None) -> str:
     """`scheduled`, `not scheduled`, `out of date` (manifest changed since `tlon schedule`),
     or `unknown` when `tlon` isn't on PATH to compare against."""
-    path = launchd.plist_path(agent.name, job)
-    if not path.exists():
-        return "not scheduled"
-    if exe is None:
-        return "unknown"
-    wanted = launchd.plist(agent, job, exe, "")
-    return "scheduled" if launchd.same_job(launchd.read(path), wanted) else "out of date"
+    return scheduler.state(agent, job, exe)
 
 
 def job_summary(agent: Agent, job: str, now: datetime | None = None) -> dict:
@@ -161,7 +157,7 @@ def job_summary(agent: Agent, job: str, now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
     mine = [r for r in runs.history() if r.get("agent") == agent.name]
     try:
-        exe = launchd.executable()
+        exe = scheduler.executable()
     except AgentError:
         exe = None
     return _job(agent, job, mine, now, exe, jobs.is_paused(agent.name, job))

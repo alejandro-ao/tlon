@@ -21,7 +21,7 @@ A coding agent such as Tau, pi or Claude Code can do almost anything you describ
 - **Everything is in git.** The agent can update its own memory, and every change is a commit you can read or undo.
 - **A small `agent.toml`** tells the CLI which harness and model to use, which files to load, and which jobs to run on a schedule.
 
-The CLI does the rest: it launches the harness with the right files, records every run so you can reopen it, and asks macOS to start scheduled jobs on time.
+The CLI does the rest: it launches the harness with the right files, records every run so you can reopen it, and asks the system (launchd on macOS, systemd on Linux) to start scheduled jobs on time.
 
 ```mermaid
 flowchart LR
@@ -60,4 +60,4 @@ flowchart LR
 </div>
 
 !!! note "Project status"
-    Creating agents, chat, headless runs, resume and scheduled jobs work today with **Tau**, **pi** and **Claude Code** on **macOS**. See the [roadmap](roadmap.md).
+    Creating agents, chat, headless runs, resume and scheduled jobs work today with **Tau**, **pi** and **Claude Code** on **macOS**, and on **Linux** servers that tlon-app reaches over SSH ([Run on a server](guides/server.md)). See the [roadmap](roadmap.md).

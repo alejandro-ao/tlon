@@ -31,6 +31,7 @@ def api(tmp_path, monkeypatch):
         body = res.read()
         return res.status, (json.loads(body) if body else None), res
 
+    get.port = port
     yield get
     srv.shutdown()
     srv.server_close()
@@ -305,3 +306,82 @@ def test_same_job_ignores_which_tlon(tmp_path):
     assert launchd.same_job(installed, wanted)
     dev.unlink()  # the job would fail: its tlon is gone
     assert not launchd.same_job(installed, wanted)
+
+
+def test_server_info(api):
+    code, data, _ = api("/api/v1/server")
+    assert code == 200
+    assert set(data) == {"hostname", "os", "home", "version"}
+    assert data["os"] == {"darwin": "darwin"}.get(sys.platform, "linux")
+    assert data["home"] == os.path.expanduser("~") and data["version"]
+
+
+def test_host_any_loopback_port(tmp_path, api):
+    """Through an SSH tunnel the client's port isn't the server's: any port is fine, the
+    name must be loopback."""
+    assert api("/api/v1/server", host="127.0.0.1:9000")[0] == 200
+    assert api("/api/v1/server", host="localhost:51234")[0] == 200
+    assert api("/api/v1/server", host="localhost")[0] == 200
+    assert api("/api/v1/server", host="evil.example:7777")[0] == 403
+    assert api("/api/v1/server", host="localhost.evil.example:7777")[0] == 403
+    assert api("/api/v1/server", host="127.0.0.1:x")[0] == 403
+
+
+def fetch(api, path):
+    """GET a file's bytes (the `api` helper reads JSON)."""
+    port = api.port
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}",
+                                       "Authorization": f"Bearer {TOKEN}"})
+    res = conn.getresponse()
+    return res.status, res.read(), res
+
+
+def test_download(tmp_path, api, monkeypatch):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (root / "outputs").mkdir()
+    report = root / "outputs" / "résumé \"v2\".pdf"
+    report.write_bytes(b"%PDF-1")
+    from urllib.parse import quote
+    code, body, res = fetch(api, f"/api/v1/files/download?path={quote(str(report))}")
+    assert code == 200 and body == b"%PDF-1"
+    assert res.getheader("Content-Disposition") == (
+        "attachment; filename=\"r_sum_ _v2_.pdf\"; "
+        "filename*=UTF-8''r%C3%A9sum%C3%A9%20%22v2%22.pdf")
+    assert res.getheader("Content-Type") == "application/pdf"
+    # The same file by ~/… (HOME is tmp_path/user in tests: put the agent there).
+    home_agent = make_agent(tmp_path / "user" / "b", 'name = "b"\n')
+    registry.add(home_agent)
+    (home_agent / "notes.txt").write_text("hi")
+    code, body, _ = fetch(api, "/api/v1/files/download?path=~/b/notes.txt")
+    assert code == 200 and body == b"hi"
+    # Relative to the tlon home.
+    made = cli.main(["new", "inside", "--no-dream", "--mission", "x"])
+    assert made == 0
+    code, body, _ = fetch(api, "/api/v1/files/download?path=agents/inside/agent.toml")
+    assert code == 200 and b'name = "inside"' in body
+
+
+@pytest.mark.parametrize("path, code, reason", [
+    ("", 400, "bad_args"),
+    ("/etc/passwd", 403, "outside"),
+    ("{root}/../secret.txt", 403, "outside"),
+    ("{root}/.git/config", 403, "outside"),
+    ("{root}/missing.txt", 404, "missing"),
+])
+def test_download_refuses(tmp_path, api, path, code, reason):
+    root = make_agent(tmp_path / "a")
+    registry.add(root)
+    (tmp_path / "secret.txt").write_text("no")
+    (root / ".git").mkdir(exist_ok=True)
+    (root / ".git" / "config").write_text("x")
+    from urllib.parse import quote
+    got, data, _ = api(f"/api/v1/files/download?path={quote(path.format(root=root))}")
+    assert got == code and data["reason"] == reason
+
+
+def test_download_errors_name_the_path_as_asked(tmp_path, api):
+    registry.add(make_agent(tmp_path / "user" / "a"))
+    got, data, _ = api("/api/v1/files/download?path=~/a/missing.txt")
+    assert got == 404 and data["error"] == "no file '~/a/missing.txt' in the agent's folder"

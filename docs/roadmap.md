@@ -11,6 +11,7 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 - **Step 5: `tlon status`.** Health, runs, cost, jobs, git and context per agent, as text or JSON.
 - **Step 6: `tlon serve`.** A local JSON API with a token: status, runs, context files and threads, the full conversations read from each harness's session files. It replaced a first built-in dashboard page (`tlon ui`).
 - **Step 7: chat over RPC.** `tlon serve` keeps Tau running in its RPC mode for apps: streamed replies, steering while the agent works, stop, and continuing past conversations. Claude Code agents chat too, through its stream-json mode, with its models and effort levels; chats report their capabilities so apps don't check the harness.
+- **Step 9: servers.** tlon runs on Linux: jobs as systemd timers, `tlon service` keeps `tlon serve` running for apps that connect over SSH, and the API says which machine it is and sends files as downloads. Agents get a `title` apps can rename.
 - **Step 8: search.** `tlon search` and a search route over every conversation tlon started (an SQLite FTS5 index that updates itself), and renaming conversations from apps.
 
 ## Next

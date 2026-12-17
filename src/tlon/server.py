@@ -16,9 +16,11 @@ import functools
 import hmac
 import json
 import os
+import platform
 import re
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -43,12 +45,12 @@ from tlon import (
     harnesses,
     images,
     jobs,
-    launchd,
     manifest,
     mentions,
     paths,
     registry,
     runs,
+    scheduler,
     scoped,
     search,
     settings,
@@ -216,6 +218,34 @@ def _session(session_id: str) -> tuple[list[dict], Path | None, list[dict]]:
         stat = file.stat()
         messages = _messages_of(harness_name, str(file), stat.st_mtime_ns, stat.st_size)
     return group, file, messages
+
+
+def server_info() -> dict:
+    """GET /server: which machine this is, for apps that connect to several."""
+    return {"hostname": socket.gethostname(), "os": platform.system().lower(),
+            "home": str(Path.home()), "version": __version__}
+
+
+def download_file(path: str) -> tuple[BinaryIO, Path]:
+    """A file in any agent's folder, opened, for `/files/download`. `path` is absolute,
+    `~/…` (your home folder) or relative to the tlon home; then the `/raw` rules apply in the
+    agent's folder that holds it (the innermost, if folders nest)."""
+    if not path or "\x00" in path:
+        raise HTTPError(400, "send the file's `path`", reason="bad_args")
+    full = os.path.expanduser(path) if path == "~" or path.startswith("~/") else path
+    full = os.path.normpath(full if os.path.isabs(full) else paths.home() / full)
+    found = []
+    for name, root in registry.load().items():
+        for base in {root.resolve(), Path(os.path.normpath(root.absolute()))}:
+            if Path(full).is_relative_to(base):
+                found.append((len(base.parts), name))
+    if not found:
+        raise HTTPError(403, f"{path!r} isn't in an agent's folder", reason="outside")
+    try:
+        return raw_file(max(found)[1], full)
+    except HTTPError as exc:  # its words name the path as asked, as `/raw`'s do
+        raise HTTPError(exc.code, str(exc).replace(repr(full), repr(path))
+                        .replace(full, path), **exc.extra) from None
 
 
 def agent_folder(name: str) -> Path:
@@ -1057,8 +1087,8 @@ def edit_job(name: str, job: str, body: dict) -> dict:
     return {"job": status.job_summary(registry.get(name), job), **result}
 
 
-NEW_FIELDS = {"name", "mission", "description", "harness", "model", "thinking", "dream", "path",
-              "push"}
+NEW_FIELDS = {"name", "title", "mission", "description", "harness", "model", "thinking", "dream",
+              "path", "push"}
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -1070,7 +1100,8 @@ def _optional_text(body: dict, key: str) -> str | None:
 
 def create_agent(body: dict) -> dict:
     """POST /agents: `tlon new` from the app. `name` is required; `mission` (empty: the agent
-    asks for it in its first chat), `description` (one line), `harness` (default: config.toml's,
+    asks for it in its first chat), `title` (the name apps show; default the name),
+    `description` (one line), `harness` (default: config.toml's,
     or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
     Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
     folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
@@ -1081,6 +1112,7 @@ def create_agent(body: dict) -> dict:
         raise BadRequest(f"unknown field `{unknown[0]}`")
     name = _text(body, "name")
     mission, description = _optional_text(body, "mission"), _optional_text(body, "description")
+    title = _optional_text(body, "title") or ""
     harness, path = _optional_text(body, "harness") or None, _optional_text(body, "path") or None
     model = _optional_text(body, "model") or None
     thinking = _optional_text(body, "thinking") or None
@@ -1099,7 +1131,7 @@ def create_agent(body: dict) -> dict:
         with context.WRITING:
             agent, note = create.create(name, mission=mission, description=description,
                                         path=path, dream=dream, harness=harness, push=False,
-                                        model=model, thinking=thinking)
+                                        model=model, thinking=thinking, title=title)
     except create.Exists as exc:
         raise Conflict(scrub(str(exc), home), reason="exists") from None
     except AgentError as exc:  # a bad name, harness, model or thinking level
@@ -1107,10 +1139,11 @@ def create_agent(body: dict) -> dict:
     committed = note.startswith("committed")
     pushed, error = context._push(paths.home()) if push and committed else (False, None)
     result = {"committed": committed, "pushed": pushed, "push_error": error}
-    if agent.jobs and (sys.platform == "darwin" or os.environ.get("TLON_LAUNCH_AGENTS_DIR")):
+    if agent.jobs and scheduler.available():
         try:
+            backend = scheduler.require()
             for job in agent.jobs:
-                launchd.install(agent, job, launchd.executable(), launchd.durable_path())
+                backend.install(agent, job, scheduler.executable(), scheduler.durable_path())
         except AgentError as exc:  # it's created; `tlon schedule` can install the job later
             result["warning"] = str(exc)
     roots = [(agent.path, agent.name), home]
@@ -1323,6 +1356,8 @@ def app_settings() -> dict:
 def patch(parts: list[str], body: dict):
     """The JSON for a PATCH under /api/v1."""
     match parts:
+        case ["agents", name, "settings"]:  # the same as PUT: only the fields sent change
+            return _settings(name, settings.save, body)
         case ["agents", name, "jobs", job]:
             return edit_job(name, job, body)
         case ["threads", session_id]:
@@ -1365,6 +1400,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
                     "idle_limit_s": int(chats.idle_limit) if chats else IDLE_LIMIT}
         case ["status"]:
             return status.collect()
+        case ["server"]:
+            return server_info()
         case ["agents", name]:
             return agent_status(name)
         case ["agents", name, "runs"]:
@@ -1420,6 +1457,12 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
     raise NotFound("not found")
 
 
+def _disposition(kind: str, name: str) -> str:
+    """`inline` or `attachment`, with the name as ASCII (for old clients) and as UTF-8."""
+    plain = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in name)
+    return f"{kind}; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "tlon"
     token = ""  # set by make_server
@@ -1445,8 +1488,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _host_ok(self) -> bool:
-        port = self.server.server_address[1]
-        return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+        """The Host header names this machine's loopback (against DNS rebinding). Any port:
+        a client may reach the server through an SSH tunnel from another local port."""
+        host, _, port = (self.headers.get("Host") or "").rpartition(":")
+        if not host or not port.isdigit():
+            host = self.headers.get("Host") or ""
+        return host in {"127.0.0.1", "localhost"}
 
     def _token_ok(self, query: dict | None) -> bool:
         """The token in the Authorization header, or in `?token=` unless `query` is None."""
@@ -1516,6 +1563,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._events(parts[1], query)
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
             return self._raw(parts[1], query.get("path", [""])[0])
+        if parts == ["files", "download"]:
+            return self._download(query.get("path", [""])[0])
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "image":
             if not self._token_ok(None):  # a token in a URL can leak (history, logs, the DOM)
                 return self._send(401, {"error": "send the token in the Authorization header"})
@@ -1583,8 +1632,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _raw(self, agent: str, path: str) -> None:
         """A file's bytes, with its type, for previews and opening."""
+        self._file(lambda: raw_file(agent, path), path, "inline")
+
+    def _download(self, path: str) -> None:
+        """A file's bytes as a download, found by its path alone."""
+        self._file(lambda: download_file(path), path, "attachment")
+
+    def _file(self, open_it, path: str, disposition: str) -> None:
         try:
-            stream, file = raw_file(agent, path)
+            stream, file = open_it()
         except NotFound as exc:
             return self._send(404, {"error": str(exc), "reason": "unknown_agent"})
         except HTTPError as exc:
@@ -1602,12 +1658,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(file.name)}")
+            self.send_header("Content-Disposition", _disposition(disposition, file.name))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if kind.startswith("text/html") or "xml" in kind or "javascript" in kind:
                 self.send_header("Content-Security-Policy", "sandbox")  # never runs as a page
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
             self.end_headers()
             try:
                 if attachments.copy(stream, self.wfile, size) < size:

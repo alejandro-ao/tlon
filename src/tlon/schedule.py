@@ -1,4 +1,5 @@
-"""Job schedules: parse `daily 07:00`-style strings, compute next runs, and map to launchd."""
+"""Job schedules: parse `daily 07:00`-style strings, compute next runs, and map them to
+launchd's calendar and systemd's."""
 
 import re
 from dataclasses import dataclass
@@ -23,6 +24,13 @@ class Schedule:
             return {"Hour": self.hour, "Minute": self.minute}
         return [{"Weekday": (DAYS.index(d) + 1) % 7, "Hour": self.hour, "Minute": self.minute}
                 for d in self.days]
+
+    def systemd(self) -> str:
+        """OnCalendar: `*-*-* 07:00:00`, or with weekdays first (`Mon,Thu *-*-* 18:00:00`)."""
+        when = f"*-*-* {self.hour:02d}:{self.minute:02d}:00"
+        if self.days == DAYS:
+            return when
+        return ",".join(d.capitalize() for d in self.days) + " " + when
 
     def next_run(self, after: datetime) -> datetime:
         """The next local time strictly after `after` (a naive or aware local datetime)."""

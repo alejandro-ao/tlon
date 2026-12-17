@@ -204,3 +204,12 @@ def test_job_logs_live_in_home(tmp_path):
     assert cli.main(["new", "logger"]) == 0
     job = plistlib.loads(launchd.plist_path("logger", "dream").read_bytes())
     assert job["StandardErrorPath"] == str(paths.logs_dir() / "logger" / "dream.err.log")
+
+
+def test_new_with_title(capsys):
+    from tlon import cli, registry
+    args = ["new", "scout", "--title", "Market Scout", "--no-dream", "--mission", "x"]
+    assert cli.main(args) == 0
+    agent = registry.get("scout")
+    assert agent.title == "Market Scout" and agent.name == "scout"
+    assert registry.get("scout").path.name == "scout"

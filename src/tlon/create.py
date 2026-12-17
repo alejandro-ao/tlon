@@ -39,11 +39,13 @@ def dream_schedule() -> str:
 
 
 def _manifest(name: str, description: str, dream: str | None, harness: str | None,
-              model: str | None = None, thinking: str | None = None) -> str:
+              model: str | None = None, thinking: str | None = None, title: str = "") -> str:
     defaults = registry.defaults()
     harness = harness or defaults.get("harness", "tau")
     lines = [
         f"name = {json.dumps(name)}",
+        *([f"title = {json.dumps(title, ensure_ascii=False)}"] if title and title != name
+          else []),
         f"description = {json.dumps(description)}",
         f"harness = {json.dumps(harness)}",
         f"context = {json.dumps(CONTEXT)}",
@@ -79,11 +81,11 @@ def _mission(text: str | None) -> str:
 def create(name: str, *, mission: str | None = None, description: str = "",
            path: str | None = None, dream: bool = True, editor: str | None = None,
            harness: str | None = None, push: bool = True, model: str | None = None,
-           thinking: str | None = None) -> tuple[manifest.Agent, str]:
+           thinking: str | None = None, title: str = "") -> tuple[manifest.Agent, str]:
     """Create the agent; returns it and a note about how it was committed. With `push` false,
     its commits aren't pushed (`tlon serve` pushes on its own terms). `model` is the harness's
     model (`[models] <harness>`; default: config.toml's), `thinking` Tau's thinking level
-    (Tau agents only; default: Tau's own)."""
+    (Tau agents only; default: Tau's own), `title` the name apps show (default: `name`)."""
     from tlon.harnesses import NAMES  # (harnesses imports manifest, which this file uses)
 
     if not manifest.NAME.match(name):
@@ -98,11 +100,12 @@ def create(name: str, *, mission: str | None = None, description: str = "",
             raise AgentError(f"a thinking level is for Tau agents; this one runs on {harness}")
         if thinking not in manifest.THINKING_LEVELS:
             raise AgentError(f"thinking must be one of {', '.join(manifest.THINKING_LEVELS)}")
+    title = manifest.check_title(title or "")
     # One creation at a time, across the server's threads and CLI processes: two at once
     # could both find the name free, or pick the same dream slot.
     with jobs._locked("create"):
         agent, shared = _write(name, mission, description, path, dream, harness, push,
-                               model, thinking)
+                               model, thinking, title)
     if editor:
         subprocess.run([*shlex.split(editor), str(agent.path / "MISSION.md")])
     return agent, _commit(agent, shared, push)
@@ -110,7 +113,7 @@ def create(name: str, *, mission: str | None = None, description: str = "",
 
 def _write(name: str, mission: str | None, description: str, path: str | None, dream: bool,
            harness: str, push: bool, model: str | None = None,
-           thinking: str | None = None) -> tuple[manifest.Agent, bool]:
+           thinking: str | None = None, title: str = "") -> tuple[manifest.Agent, bool]:
     if name in registry.load():
         raise Exists(f"an agent named {name!r} already exists")
     target = Path(path).expanduser().resolve() if path else paths.agents_dir() / name
@@ -135,7 +138,7 @@ def _write(name: str, mission: str | None, description: str, path: str | None, d
         (target / "USER.md").symlink_to(paths.user_file())
         shutil.copytree(paths.shared_skills() / "dreaming", skills / "dreaming")
     text = _manifest(name, description, dream_schedule() if dream else None, harness, model,
-                     thinking)
+                     thinking, title)
     (target / "agent.toml").write_text(text, encoding="utf-8")
 
     agent = manifest.load(target)

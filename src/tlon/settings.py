@@ -1,7 +1,8 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only Tau agents, and only these keys of agent.toml: `description`, `[models] tau`,
-`thinking`, `context`, `workspace_prompt`, and `[subagents] enabled` and `max_depth`. A
+Only these keys of agent.toml: `title` and `description` (any agent), and for Tau agents
+`[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents] enabled` and
+`max_depth`. A
 save rewrites just those lines (comments, jobs and order stay as written, as `jobs.rewrite`
 does for a job), checks that the result loads, and commits only agent.toml the way
 context-file saves are committed (`context.save`). Nothing else is written: never a context
@@ -41,12 +42,13 @@ from tlon.context import (
     _write,
 )
 
-FIELDS = ("description", "model", "thinking", "context", "workspace_prompt", "subagents",
+FIELDS = ("title", "description", "model", "thinking", "context", "workspace_prompt", "subagents",
           "subagents_depth")  # in `changes` order
 # Fields kept in a table of agent.toml: field -> (table, key).
 TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
           "subagents_depth": ("subagents", "max_depth")}
 BODY = {"base", "dry_run", "push", *FIELDS}
+ANY_HARNESS = {"title", "description"}  # the fields saved for agents not on Tau too
 SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
 
 _SEEN: OrderedDict[str, str] = OrderedDict()
@@ -72,7 +74,8 @@ def _values(data: dict) -> dict:
     models = data.get("models")
     subagents = data.get("subagents")
     subagents = subagents if isinstance(subagents, dict) else {}
-    return {"description": data.get("description", ""),
+    return {"title": data.get("title"),
+            "description": data.get("description", ""),
             "model": models.get("tau") if isinstance(models, dict) else None,
             "thinking": data.get("thinking"),
             "context": data.get("context", []),
@@ -166,6 +169,7 @@ def read(name: str, folder: Path) -> dict:
         "hash": None if data_bytes is None else _hash(data_bytes), "name": name,
         "harness": harness if isinstance(harness, str) else str(harness),
         "editable": error is None and harness == "tau",
+        "title": _title(values["title"], name),
         "description": values["description"] if isinstance(values["description"], str)
         else "",
         "model": values["model"] if isinstance(values["model"], str) else None,
@@ -186,6 +190,11 @@ def read(name: str, folder: Path) -> dict:
     if error is not None:
         result["error"] = error
     return result
+
+
+def _title(value, name: str) -> str:
+    """The title apps show: agent.toml's, else the name."""
+    return value.strip() if isinstance(value, str) and value.strip() else name
 
 
 # Rewriting agent.toml
@@ -223,7 +232,8 @@ def _literal(value) -> str:
     return jobs.toml_string(value)
 
 
-FIELD_OF_KEY = {"description": "description", "context": "context", "tau": "model",
+FIELD_OF_KEY = {"title": "title", "description": "description", "context": "context",
+                "tau": "model",
                 "thinking": "thinking",
                 "workspace_prompt": "workspace_prompt", "enabled": "subagents",
                 "max_depth": "subagents_depth"}
@@ -358,6 +368,11 @@ def rewrite(text: str, changes: dict) -> str:
     """agent.toml with these fields changed, all else as written. Checked by parsing the
     result: if anything else would change, it raises rather than write a surprise."""
     lines, eol = jobs.split_lines(text)
+    if "title" in changes:  # none: the name
+        if changes["title"]:
+            _set_top(lines, "title", changes["title"], ("name",))
+        else:
+            _drop_top(lines, "title")
     if "description" in changes:
         _set_top(lines, "description", changes["description"], ("name",))
     if "context" in changes:
@@ -378,6 +393,11 @@ def rewrite(text: str, changes: dict) -> str:
             _set_tabled(lines, field, changes[field])
     new = eol.join(lines)
     expected = copy.deepcopy(tomllib.loads(text))
+    if "title" in changes:
+        if changes["title"]:
+            expected["title"] = changes["title"]
+        else:
+            expected.pop("title", None)
     for key in ("description", "context"):
         if key in changes:
             expected[key] = changes[key]
@@ -427,7 +447,7 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     """`base`, the fields sent (type-checked), `dry_run` and `push`."""
     unknown = sorted(set(body) - BODY)
     if unknown:
-        raise _bad(f"unknown field `{unknown[0]}`; send base, description, model, "
+        raise _bad(f"unknown field `{unknown[0]}`; send base, title, description, model, "
                    "thinking, context, workspace_prompt, subagents, subagents_depth, "
                    "dry_run or push")
     base = body.get("base")
@@ -441,6 +461,8 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     except Invalid as exc:
         raise _bad(str(exc)) from None
     sent = {k: body[k] for k in FIELDS if k in body}
+    if "title" in sent and sent["title"] is not None and not isinstance(sent["title"], str):
+        raise _bad("`title` must be a string, or null for the name")
     if "description" in sent and not isinstance(sent["description"], str):
         raise _bad("`description` must be a string")
     if "model" in sent and sent["model"] is not None and not isinstance(sent["model"], str):
@@ -467,6 +489,11 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
 
 def _check(root: Path, sent: dict, current: dict) -> None:
     """The checks agent.toml's loading doesn't make, or makes with a less useful message."""
+    if sent.get("title"):
+        try:
+            manifest.check_title(sent["title"])
+        except AgentError as exc:
+            raise _invalid("title", str(exc)) from None
     model = sent.get("model")
     if "model" in sent and model is not None:
         if not model.strip():
@@ -497,7 +524,7 @@ def _check(root: Path, sent: dict, current: dict) -> None:
 
 def _field_of(message: str, changed: list[str]) -> str | None:
     """Which field a loading error is about, if one of those that changed."""
-    for field, marks in (("context", ("`context`", "context files")),
+    for field, marks in (("title", ("`title`",)), ("context", ("`context`", "context files")),
                          ("model", ("`models`",)), ("description", ("`description`",)),
                          ("thinking", ("`thinking`",)),
                          ("workspace_prompt", ("`workspace_prompt`",)),
@@ -578,10 +605,14 @@ def save(name: str, folder: Path, body: dict) -> dict:
         except tomllib.TOMLDecodeError as exc:
             raise _invalid(None, f"agent.toml doesn't parse ({exc}); fix it by hand") from None
         _remember(text)
-        if data.get("harness", "tau") != "tau":
-            raise Invalid(f"{name} runs on {data.get('harness')}; settings here are for Tau "
-                          "agents. Edit agent.toml", reason="not_tau")
+        if data.get("harness", "tau") != "tau" and set(sent) - ANY_HARNESS:
+            raise Invalid(f"{name} runs on {data.get('harness')}; settings here other than "
+                          "title and description are for Tau agents. Edit agent.toml",
+                          reason="not_tau")
         current = _values(data)
+        if "title" in sent:  # blank, or the name itself: no title line (the default)
+            wanted = (sent["title"] or "").strip()
+            sent = {**sent, "title": None if wanted in ("", data.get("name")) else wanted}
         if now != base:
             was = _base_values(root, base)
             overlap = was is None or any(was[k] != current[k] for k in sent)

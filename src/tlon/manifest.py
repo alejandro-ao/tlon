@@ -9,12 +9,26 @@ from typing import Any
 from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-KEYS = {"name", "description", "harness", "context", "skills", "models", "thinking", "jobs",
-        "workspace_prompt", "subagents"}
+KEYS = {"name", "title", "description", "harness", "context", "skills", "models", "thinking",
+        "jobs", "workspace_prompt", "subagents"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 # Tau's thinking levels (a model offers some of them; Tau falls back to the nearest it has).
 THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+TITLE_LIMIT = 200  # characters
+
+
+def check_title(value) -> str:
+    """A display name as agent.toml keeps it: any one line of text, trimmed; "" for none.
+    AgentError if it isn't."""
+    if not isinstance(value, str):
+        raise AgentError("`title` must be a string")
+    value = value.strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise AgentError("`title` must be one line, without control characters")
+    if len(value) > TITLE_LIMIT:
+        raise AgentError(f"`title` can be at most {TITLE_LIMIT} characters")
+    return value
 
 
 @dataclass(frozen=True)
@@ -36,6 +50,13 @@ class Agent:
     # `thinking`: Tau's thinking level for chats and runs (`tau --thinking`); unset, Tau's
     # remembered default for the model.
     thinking: str | None = None
+    # `title`: the name apps show (any text); the folder and `name` (the id) never change.
+    # Unset, the name.
+    title: str = ""
+
+    def __post_init__(self):
+        if not self.title:
+            object.__setattr__(self, "title", self.name)
 
     @property
     def loaded(self) -> tuple[Path, ...]:
@@ -93,6 +114,10 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
     harness = _string(data, "harness", str(file), "tau")
     if harness not in NAMES:
         raise AgentError(f"{file}: unknown harness {harness!r} (known: {', '.join(NAMES)})")
+    try:
+        title = check_title(data.get("title", ""))
+    except AgentError as exc:
+        raise AgentError(f"{file}: {exc}") from None
     description = data.get("description", "")
     if not isinstance(description, str):
         raise AgentError(f"{file}: `description` must be a string")
@@ -158,7 +183,7 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
 
     return Agent(name, root, description, harness, paths, skills, models, jobs,
                  workspace_prompt=workspace_prompt, subagents=dict(subagents),
-                 thinking=thinking)
+                 thinking=thinking, title=title)
 
 
 def is_model(value) -> bool:

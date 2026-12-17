@@ -10,13 +10,14 @@ Every command accepts `--help`. On `chat`, `run`, `resume` and `retry`, anything
 
 ### `tlon new <name>`
 
-Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the home repository, and schedule its daily dream (macOS). Names use lowercase letters, digits and hyphens.
+Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the home repository, and schedule its daily dream (launchd on macOS, systemd on Linux). Names use lowercase letters, digits and hyphens.
 
 | Option | |
 | --- | --- |
 | `--mission <text>` | What the agent is for. Without it (or `--edit`), the agent asks you on the first chat. |
 | `--edit` | Open `MISSION.md` in `$VISUAL` or `$EDITOR` before finishing. |
 | `--description <text>` | One line shown in listings. |
+| `--title <text>` | The name apps show (`title` in agent.toml), any text. Default: the name, which stays the agent's id and folder. |
 | `--path <folder>` | Create it in `<folder>`, in its own git repository, and register it. It gets a copy of the dreaming skill instead of a link. |
 | `--no-dream` | Don't add the daily `dream` job. |
 | `--model <model>` | Its model, written to `[models]` for its harness (Tau: `provider/id`, e.g. `huggingface/moonshotai/Kimi-K3`). Default: config.toml's `[defaults] models`, else the harness's own. |
@@ -76,6 +77,56 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 | `--max-upload MB` | Largest file apps can attach to a message (default 100). |
 | `--idle-limit MIN` | Ends a chat's harness process after this many idle minutes (default 30; `0` never). Writing in the conversation again reopens it on the same session. |
 
+### `tlon service <action>`
+
+Run `tlon serve` in the background as a systemd user service, on Linux, so it keeps running after you disconnect and starts again at boot. tlon-app uses it to connect to a server over SSH; see [Run on a server](../guides/server.md).
+
+```bash
+tlon service install
+```
+
+```console
+tlon serve: active (installed and started)
+unit: ~/.config/systemd/user/tlon-serve.service (enabled)
+url: http://127.0.0.1:7777/api/v1 (token in ~/.tlon/.cache/serve.json)
+```
+
+| Action | |
+| --- | --- |
+| `install` | Write the unit `tlon-serve.service`, enable it and start it. Run again, it only reports (`changed: null`); with a new `--port` or `tlon` path, it rewrites the unit and restarts. It also turns lingering on if you're allowed to, else it warns with the command to run. |
+| `start`, `stop`, `restart` | Start, stop or restart the installed service. |
+| `status` | Show whether it's installed, enabled and running, and its URL. |
+| `uninstall` | Stop and disable it, and delete the unit. Nothing happens if it isn't installed. |
+
+| Option | |
+| --- | --- |
+| `--port N` | With `install`: the port on `127.0.0.1` (default 7777). |
+| `--json` | Print the result as one JSON object, and errors as `{"error": "…"}`. |
+
+`--json` prints:
+
+```json
+{
+  "unit": "tlon-serve.service",
+  "file": "~/.config/systemd/user/tlon-serve.service",
+  "installed": true,
+  "enabled": true,
+  "running": true,
+  "state": "active",
+  "changed": null,
+  "port": 7777,
+  "pid": 41234,
+  "url": "http://127.0.0.1:7777/api/v1",
+  "serve_json": "~/.tlon/.cache/serve.json",
+  "linger": true,
+  "warnings": []
+}
+```
+
+`changed` is `installed`, `updated` or `removed` when the command changed something, else `null`. `url` and `pid` are set once the service's `tlon serve` has written `serve.json`; read the token from that file. `linger` is `null` when `loginctl` can't tell. `install`, `start` and `restart` exit with 1 if the server isn't running afterwards (a warning says where to look); other failures exit with 1 too.
+
+The service runs with the `PATH` of your login shell, so the harnesses you installed are found; run `tlon service install` again after installing one somewhere new. It never prompts, so apps can run it over SSH. Not on macOS: there, tlon-app starts `tlon serve` itself.
+
 ## Conversations
 
 ### `tlon chat <name>`
@@ -96,7 +147,7 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required unless `--job` names one of the agent's jobs. |
 | `--json` | Print `{"run_id", "agent", "harness", "session_id", "text", "exit_code"}` instead of the text. |
 | `--job <name>` | Run this job of the agent (its prompt is the default task), or record the run under this name. |
-| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what launchd passes. |
+| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what scheduled jobs pass. |
 | `--retries <n>` | If the run fails, resume its session up to `n` times (0 to 5). Defaults to the job's `retries` (1) with `--job`, and 0 without. With `--json`, each attempt prints its own line. |
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
@@ -161,7 +212,7 @@ List every agent's jobs: schedule, next run (`paused` when paused), last run and
 
 ### `tlon pause <name> [job…]`
 
-Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. launchd keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
+Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. The scheduler keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
 
 Jobs installed by a tlon from before pausing existed don't check the flag. Pausing one still sets it, and prints a warning to run `tlon schedule` so the pause applies:
 
@@ -177,7 +228,7 @@ Run paused jobs (all of the agent's, or the ones named) on schedule again.
 
 ### `tlon schedule`
 
-Make launchd match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. macOS only.
+Make the scheduler match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. On macOS jobs are launchd agents; on Linux, systemd user timers (see [Scheduled jobs](../guides/jobs.md#on-linux)). On Linux it adds a `note:` line when lingering is off, since jobs then stop when you log out.
 
 | Option | |
 | --- | --- |
