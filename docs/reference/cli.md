@@ -10,7 +10,7 @@ Every command accepts `--help`. On `chat`, `run`, `resume` and `retry`, anything
 
 ### `tlon new <name>`
 
-Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the home repository, and schedule its daily dream (macOS). Names use lowercase letters, digits and hyphens.
+Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the home repository, and schedule its daily dream (launchd on macOS, systemd on Linux). Names use lowercase letters, digits and hyphens.
 
 | Option | |
 | --- | --- |
@@ -96,7 +96,7 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required unless `--job` names one of the agent's jobs. |
 | `--json` | Print `{"run_id", "agent", "harness", "session_id", "text", "exit_code"}` instead of the text. |
 | `--job <name>` | Run this job of the agent (its prompt is the default task), or record the run under this name. |
-| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what launchd passes. |
+| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what scheduled jobs pass. |
 | `--retries <n>` | If the run fails, resume its session up to `n` times (0 to 5). Defaults to the job's `retries` (1) with `--job`, and 0 without. With `--json`, each attempt prints its own line. |
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
@@ -161,7 +161,7 @@ List every agent's jobs: schedule, next run (`paused` when paused), last run and
 
 ### `tlon pause <name> [job…]`
 
-Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. launchd keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
+Skip the scheduled runs of an agent's jobs (all of them, or the ones named) until `tlon unpause`. The scheduler keeps the jobs; at their time they exit without running the agent. Running a paused job yourself (`tlon run <name> --job <job>`) still works. `tlon jobs` and `tlon status` show `paused`.
 
 Jobs installed by a tlon from before pausing existed don't check the flag. Pausing one still sets it, and prints a warning to run `tlon schedule` so the pause applies:
 
@@ -177,7 +177,7 @@ Run paused jobs (all of the agent's, or the ones named) on schedule again.
 
 ### `tlon schedule`
 
-Make launchd match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. macOS only.
+Make the scheduler match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. On macOS jobs are launchd agents; on Linux, systemd user timers (see [Scheduled jobs](../guides/jobs.md#on-linux)). On Linux it adds a `note:` line when lingering is off, since jobs then stop when you log out.
 
 | Option | |
 | --- | --- |

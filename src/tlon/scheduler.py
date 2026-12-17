@@ -6,16 +6,22 @@ import os
 import sys
 from types import ModuleType
 
-from tlon import AgentError, launchd
+from tlon import AgentError, launchd, systemd
 
-UNSUPPORTED = "scheduled jobs need launchd, so they only work on macOS for now"
+UNSUPPORTED = "scheduled jobs need launchd (macOS) or systemd (Linux)"
 
 
 def backend() -> ModuleType | None:
     """The scheduler for this machine; None where tlon has none. `TLON_LAUNCH_AGENTS_DIR`
-    picks launchd on any system (tests use it)."""
-    if os.environ.get("TLON_LAUNCH_AGENTS_DIR") or sys.platform == "darwin":
+    or `TLON_SYSTEMD_DIR` pick one on any system (tests use them)."""
+    if os.environ.get("TLON_LAUNCH_AGENTS_DIR"):
         return launchd
+    if os.environ.get("TLON_SYSTEMD_DIR"):
+        return systemd
+    if sys.platform == "darwin":
+        return launchd
+    if sys.platform.startswith("linux"):
+        return systemd
     return None
 
 

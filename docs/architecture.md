@@ -61,7 +61,7 @@ A **thread** is every run that shares one session, shown as one conversation. An
 
 ![A job's path: agent.toml's [jobs.digest] with schedule "daily 09:00"; tlon schedule writes one plist per job and loads it with launchctl, for example com.alejandro.tlon.content-bot.digest.plist in LaunchAgents; every day at 09:00 launchd runs tlon run content-bot --job digest --scheduled, reading the prompt from agent.toml at that moment. A paused job exits 0 and nothing runs; otherwise it's a headless run, recorded and retried if it fails.](assets/architecture/job.svg)
 
-A **job** is a prompt on a schedule, in `agent.toml`. `schedule` parses strings like `daily 07:00`; `launchd` turns each job into a plist, macOS's format for a scheduled task. launchd, macOS's built-in scheduler, then runs the CLI at that time, with or without a terminal open, so jobs don't need `tlon serve` or any other tlon process running. See [Job](concepts.md#job) and [Scheduled jobs](guides/jobs.md).
+A **job** is a prompt on a schedule, in `agent.toml`. `schedule` parses strings like `daily 07:00`; `launchd` turns each job into a plist, macOS's format for a scheduled task, and on Linux `systemd` turns it into a user service and timer (`scheduler.backend` picks one). The scheduler then runs the CLI at that time, with or without a terminal open, so jobs don't need `tlon serve` or any other tlon process running. See [Job](concepts.md#job) and [Scheduled jobs](guides/jobs.md).
 
 ## Follow one thing end to end
 
@@ -257,8 +257,9 @@ One row per module: what it owns, then what it uses from tlon.
 | `home` | Creates the tlon home (`ensure`) and has the CLI's simple git helpers (`git`, `commit`, `push`). Uses `paths`. |
 | **Jobs** | |
 | `schedule` | Parses `daily 07:00`-style strings, computes `next_run`, maps to launchd's calendar. No tlon imports but `AgentError`. |
-| `scheduler` | Picks the scheduler backend for this machine (`backend`, `require`): `launchd` on macOS. Callers use it instead of checking the platform. Uses `launchd`. |
+| `scheduler` | Picks the scheduler backend for this machine (`backend`, `require`): `launchd` on macOS, `systemd` on Linux. Both offer the same functions (`entry`, `install`, `reinstall`, `installed`, `remove`, `state`, `arguments`, `check`, `note`). Callers use it instead of checking the platform. Uses `launchd`, `systemd`. |
 | `launchd` | Generates and installs plists (`install`, `reinstall`), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which removes (`remove`) plists whose job is no longer in any manifest. Uses `schedule`, `paths`. |
+| `systemd` | Linux's backend: writes `tlon.<agent>.<job>.service` and `.timer` user units (`service`, `timer`, `install`), reads them back (`read`, `same_job`, `arguments`), and checks lingering (`linger`, `note`); `_systemctl` is the one call to `systemctl --user`. Uses `launchd` (`executable`, `durable_path`, `job_log`), `schedule`, `paths`. |
 | `jobs` | Pausing (`paused.json`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `context`, `launchd`, `manifest`, `paths`, `schedule`. |
 | **Agents and settings** | |
 | `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` (imported inside `load`). |
@@ -411,6 +412,7 @@ The full tables are in the API reference: [chat commands](reference/api.md#chat-
 | Variable | Read by | Effect |
 | --- | --- | --- |
 | `TLON_HOME` | `paths.home` | The tlon home (default `~/.tlon`). |
+| `TLON_SYSTEMD_DIR` | `systemd.directory` | Where systemd units go (default `~/.config/systemd/user`). Also picks systemd as the scheduler on any system. |
 | `TLON_LAUNCH_AGENTS_DIR` | `launchd.directory` | Where plists go (default `~/Library/LaunchAgents`). Also picks launchd as the scheduler on any system (`scheduler.backend`). |
 | `TLON_SERVE_TOKEN` | `server.serve` | The API token, instead of a random one. |
 | `TLON_IMAGE_HOME` | `images.user_home` | Replaces the home folder `/image` serves from (for tests); by default it comes from the user database, not `HOME`. |

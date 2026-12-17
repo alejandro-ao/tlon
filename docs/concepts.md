@@ -119,7 +119,7 @@ A **run** is one launch of an agent:
 | `chat` | `tlon chat` | The harness's interactive screen |
 | `run` | `tlon run -p` | Headless; prints the final answer |
 | `resume` | `tlon resume` | Either, continuing an earlier conversation |
-| a job name | launchd, at the scheduled time | Headless |
+| a job name | launchd (macOS) or systemd (Linux), at the scheduled time | Headless |
 
 Every run gets a **run id** and is added to the run history (`tlon runs`). Each run also remembers its harness **session**, which is the conversation itself. That's what makes this work:
 
@@ -134,9 +134,9 @@ Headless runs save the harness's complete output (every message and tool call) a
 
 ## Job
 
-A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `tlon new` starts with one: a daily `dream`. `tlon schedule` turns jobs into launchd entries. At the scheduled time, macOS runs `tlon run <agent> --job <job> --scheduled`, which is an ordinary headless run of the job's prompt. It shows up in `tlon runs`, and you can resume or retry it.
+A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `tlon new` starts with one: a daily `dream`. `tlon schedule` turns jobs into launchd entries on macOS, or systemd timers on Linux. At the scheduled time, the system runs `tlon run <agent> --job <job> --scheduled`, which is an ordinary headless run of the job's prompt. It shows up in `tlon runs`, and you can resume or retry it.
 
-The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and launchd is updated. `tlon jobs` warns when the two are out of sync. `tlon pause` skips a job's scheduled runs without touching launchd.
+The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and the scheduler is updated. `tlon jobs` warns when the two are out of sync. `tlon pause` skips a job's scheduled runs without touching the scheduler.
 
 ## Dreaming
 

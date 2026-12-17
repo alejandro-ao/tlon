@@ -423,6 +423,9 @@ def cmd_schedule(args, extra) -> int:
                 backend.remove(path)
     if not changes:
         print(f"{len(wanted)} job(s) scheduled; nothing to change")
+    hint = backend.note() if wanted and not args.dry_run else None
+    if hint:
+        print(f"note: {hint}")
     return 0
 
 

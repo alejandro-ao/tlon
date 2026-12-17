@@ -50,7 +50,7 @@ Claude agents run with full permissions (`--permission-mode bypassPermissions`):
 
 1. `tlon jobs`: is the state `scheduled`? If it says `not scheduled` or `out of date`, run `tlon schedule`. Jobs installed by tlon versions before pausing existed show `out of date` once: run `tlon schedule` to update them. Does `NEXT` say `paused`? Then `tlon unpause <agent>`.
 2. Read the job's error log: `~/.tlon/logs/<agent>/<job>.err.log`.
-3. Ask launchd: `launchctl print gui/$(id -u)/com.alejandro.tlon.<agent>.<job>` shows the last exit code and the number of runs.
+3. Ask launchd: `launchctl print gui/$(id -u)/com.alejandro.tlon.<agent>.<job>` shows the last exit code and the number of runs. On Linux, ask systemd: `systemctl --user status tlon.<agent>.<job>.service`; and if jobs stop when you log out, turn on lingering (`sudo loginctl enable-linger $USER`).
 4. Was the Mac off? A job that's due while the Mac is asleep runs on wake, but one that's due while it's off is skipped.
 
 ## A job ran but failed
