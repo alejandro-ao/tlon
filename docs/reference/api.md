@@ -558,6 +558,11 @@ A chat:
                   "attachments": true, "images": false, "subagents": true,
                   "thinking": {"label": "Thinking", "levels": ["off", "low", "medium", "high"]}},
  "account": null,
+ "tools": [{"name": "bash", "description": "Run a shell command", "group": "Built in",
+            "group_kind": "builtin", "used": 3},
+           {"name": "web_search", "description": "Search the web", "group": "web",
+            "group_kind": "extension", "used": 0}],
+ "mcp_servers": null,
  "context_changed": ["AGENTS.md"],
  "context_read": [{"path": "AGENTS.md", "changed": true},
                   {"path": "MISSION.md", "changed": false},
@@ -586,6 +591,27 @@ What the chat offers, so an app shows only what works (instead of checking `harn
 
 `account` is whose plan a Claude Code chat runs on, as Claude Code says: `{"plan": "Claude Team", "provider": "firstParty"}` (`plan` is `null` with an API key, `provider` is `firstParty`, `bedrock`, `vertex`, …). `null` for Tau. tlon never reads, stores or passes Claude credentials, and never shows the account's email.
 
+#### Tools
+
+`tools` lists the agent's tools, for a "Tools" section beside the chat; `null` when the harness can't say (a Tau older than its `get_tools` command): hide the section then.
+
+| Field | Means |
+| --- | --- |
+| `name` | The tool's name. For an MCP tool, its own name without Claude Code's `mcp__<server>__` prefix. |
+| `description` | What it does, as the harness says (Tau); `null` for Claude Code, which lists names only |
+| `group` | `"Built in"` for the harness's own tools, else the Tau extension or the MCP server it comes from |
+| `group_kind` | `builtin`, `extension` (Tau) or `mcp` (Claude Code) |
+| `used` | How many times this conversation called it: the calls in its saved session when the chat opened, plus each `tool_start` since |
+
+`mcp_servers` is Claude Code's MCP servers, `[{"name": "claude.ai Gmail", "status": "connected"}, …]`, with `status` in Claude Code's words (`connected`, `failed`, `needs-auth`, `pending`, …); `null` for Tau. A server that isn't connected lists no tools.
+
+Where they come from:
+
+- **Tau** answers `get_tools` when the chat starts, after a [`reload`](#reload), and after a subagents switch.
+- **Claude Code** lists its tools (names only) and MCP servers at the start of each turn. Until a chat's first turn, tlon shows the built-in tools from the agent's last chat or run (from its log) and the MCP servers and their tools as Claude Code says now (`mcp_status`). The agent's very first chat lists only the MCP tools until its first turn.
+
+When the list or a server's status changes, a [`tools` event](#events) carries both again. `used` going up doesn't send one: count `tool_start` events, or read the chat again.
+
 `chat_id` is also the id of its run: each chat is recorded in `runs.jsonl` with `"mode": "chat"` and `"via": "api"`, and its usage when it ends. Its `session_id` is a thread from the start, so `/threads/<session_id>` shows the saved conversation.
 
 ### Events
@@ -606,6 +632,7 @@ What the chat offers, so an app shows only what works (instead of checking `harn
 | `title` | Tau named the conversation: `title` is its new title ([automatic titles](#automatic-titles)). Show it in place of the first-line title. |
 | `subagent` | A [subagent](#subagents) started, moved on (a turn or tool call) or ended: `subagent` is its whole summary each time |
 | `subagents_settings` | Whether the agent may start subagents changed: `enabled`, `max_depth` |
+| `tools` | The agent's [tools](#tools) or Claude Code's MCP servers changed (a reload, an extension turned off, a server that connected or failed): `tools` and `mcp_servers` as on the chat |
 | `closed` | The harness process ended; the chat is over |
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.

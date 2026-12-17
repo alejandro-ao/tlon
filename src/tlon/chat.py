@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -216,6 +217,9 @@ class Chat:
         self.subagents_enabled: bool | None = None
         self._subagents_chosen: bool | None = None
         self._context_files: tuple[object, context.ContextFiles] | None = None  # per agent
+        # Tool calls in this conversation by the name the agent calls the tool, from its saved
+        # session and then live.
+        self.tool_uses: Counter[str] = Counter(self._uses(session_id) if session_id else {})
         # Requests share the process; a command that needs the agent idle (compact, export,
         # reload, ...) holds it alone: `_holder` names it, `_users` counts requests in flight.
         self._gate = threading.Condition()
@@ -241,6 +245,7 @@ class Chat:
             self._state(state)
             self._read_subagents()
             self._read_levels()
+            self.driver.read_tools()
             self._context = fingerprints.snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
@@ -330,6 +335,39 @@ class Chat:
             self.levels = self.driver.thinking_levels()
         except AgentError:
             self.levels = []
+
+    def _read_tools(self) -> None:
+        """Ask the harness for its tools again; a `tools` event if they changed (a reload,
+        an extension turned on or off)."""
+        try:
+            changed = self.driver.read_tools()
+        except AgentError:
+            return
+        if changed:
+            self._emit(self._track({"type": "tools"}))
+
+    def _uses(self, session_id: str) -> Counter[str]:
+        """Tool calls in a saved session, by tool name."""
+        file = self.harness.session_file(session_id)
+        try:
+            messages = self.harness.messages(file.read_text(encoding="utf-8",
+                                                            errors="replace")) if file else []
+        except Exception:  # never fail opening a chat over this
+            return Counter()
+        return Counter(p.get("name") for m in messages if m.get("role") == "assistant"
+                       for p in m.get("parts") or []
+                       if p.get("type") == "tool" and isinstance(p.get("name"), str))
+
+    def tools(self) -> dict:
+        """The agent's tools (None if the harness can't say), each with how often this
+        conversation called it, and Claude Code's MCP servers with their status."""
+        listed = self.driver.toolbox
+        with self._cond:
+            uses = dict(self.tool_uses)
+        return {"tools": None if listed is None else [
+                    {k: v for k, v in t.items() if k != "key"} | {"used": uses.get(t["key"], 0)}
+                    for t in listed],
+                "mcp_servers": self.driver.mcp_servers}
 
     def _read_subagents(self) -> None:
         """Whether its new process lets the agent start subagents: Tau's own settings, with
@@ -710,6 +748,7 @@ class Chat:
         self._state(state)
         self._read_subagents()
         self._read_levels()
+        self._read_tools()
         self._context = fingerprints.snapshot(agent)  # never fails
 
     def _retire(self) -> None:
@@ -789,11 +828,16 @@ class Chat:
                 self.subagents[event["subagent"]["id"]] = event["subagent"]
         elif event["type"] == "subagents_settings":
             self.subagents_enabled = event["enabled"]
+        elif event["type"] == "tools":
+            event.update(self.tools())
         call = event.get("call")
         if call and call.get("path") and call.get("kind") in ("write", "edit"):
             call["context"] = call["path"] in self._context_of()
         if event["type"] == "tool_start" and call:
             call["started_at"] = _now()
+            if isinstance(call.get("name"), str):
+                with self._cond:
+                    self.tool_uses[call["name"]] += 1
             self._calls[call.get("call_id") or ""] = (call, time.monotonic())
         elif event["type"] == "tool_end" and call:
             started = self._calls.pop(call.get("call_id") or "", None)
@@ -872,7 +916,8 @@ class Chat:
                 "context_read": fingerprints.read(before, now),
                 "subagents_enabled": self.subagents_enabled,
                 "subagents": self.running_subagents(),
-                "capabilities": self.capabilities(), "account": self.driver.account}
+                "capabilities": self.capabilities(), "account": self.driver.account,
+                **self.tools()}
 
     def capabilities(self) -> dict:
         """What the chat offers, for apps to show only what works."""
@@ -893,6 +938,11 @@ class Chat:
             raise ValueError("`enabled` must be true or false")
         data = self.request("set_subagents", enabled=enabled)  # Tau sends the event
         self._subagents_chosen = self.subagents_enabled = bool(data.get("enabled", enabled))
+        try:  # its tools may come and go with it
+            with self._shared(REPLY_TIMEOUT):
+                self._read_tools()
+        except Busy:
+            pass
         return {"enabled": self.subagents_enabled, "max_depth": data.get("maxDepth")}
 
     def steer_subagent(self, subagent_id: str, text: str) -> dict:
