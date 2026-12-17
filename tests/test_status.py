@@ -136,8 +136,8 @@ def test_home_agent_git_context_and_skills(tmp_path):
                                  "1 uncommitted file(s): notes.md"]
     assert agent["context"][0]["file"] == "MISSION.md"
     assert agent["workspace_prompt"] is True
-    assert agent["skills"] == [{"name": "linked", "link": str(shared)},
-                               {"name": "local", "link": None}]
+    assert agent["skills"] == [{"name": "linked", "link": str(shared), "shared_by": []},
+                               {"name": "local", "link": None, "shared_by": []}]
 
 
 def test_status_command(tmp_path, capsys):

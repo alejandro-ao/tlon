@@ -9,7 +9,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, registry, runs, schedule, scheduler
+from tlon import AgentError, harnesses, jobs, registry, runs, schedule, scheduler, skills
 from tlon.manifest import Agent
 
 # A run with no recorded end after this long was killed (machine slept, process lost). One
@@ -32,13 +32,15 @@ def collect(name: str | None = None, now: datetime | None = None) -> dict:
         exe = None
     names = [name] if name else sorted(known)
     paused = jobs.paused()
+    owners = skills.owners()
     return {"generated_at": _iso(now),
-            "agents": [_agent(n, known[n], history, now, exe, paused.get(n, []))
+            "agents": [_agent(n, known[n], history, now, exe, paused.get(n, []), owners)
                        for n in names]}
 
 
 def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str | None,
-           paused: list[str] | tuple[str, ...] = ()) -> dict:
+           paused: list[str] | tuple[str, ...] = (),
+           owners: dict[str, list[str]] | None = None) -> dict:
     try:
         agent = registry.get(name)
     except AgentError as exc:
@@ -83,7 +85,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "git": git,
         "context": [_file(agent.path, f) for f in agent.loaded],
         "workspace_prompt": agent.workspace_prompt,
-        "skills": _skills(agent),
+        "skills": _skills(agent, owners),
     }
 
 
@@ -242,10 +244,14 @@ def _file(root: Path, file: Path) -> dict:
     return {"file": name, "bytes": stat.st_size, "modified": _iso(modified)}
 
 
-def _skills(agent: Agent) -> list[dict]:
+def _skills(agent: Agent, owners: dict[str, list[str]] | None = None) -> list[dict]:
+    """The agent's skills: `link` for one that's a link, `shared_by` the other agents whose
+    skill is the same folder."""
     if not agent.skills or not agent.skills.is_dir():
         return []
-    return [{"name": d.name, "link": str(d.readlink()) if d.is_symlink() else None}
+    owners = skills.owners() if owners is None else owners
+    return [{"name": d.name, "link": str(d.readlink()) if d.is_symlink() else None,
+             "shared_by": skills.shared_by(agent.name, d, owners)}
             for d in sorted(agent.skills.iterdir()) if (d / "SKILL.md").is_file()]
 
 

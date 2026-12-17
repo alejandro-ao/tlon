@@ -69,7 +69,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name` (the id: it never changes), `title` (the name to show: `title` in agent.toml, else `name`; see [renaming](#save-the-settings)), `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`. See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name` (the id: it never changes), `title` (the name to show: `title` in agent.toml, else `name`; see [renaming](#save-the-settings)), `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`: `{"name": "dreaming", "link": "../../../../shared/skills/dreaming", "shared_by": ["reading-buddy"]}` for each, where `link` is where a linked skill's folder points (`null` if it isn't a link) and `shared_by` names the other agents whose skill is the same folder, so an editor can warn that a change reaches them too ([a skill's files](#a-skills-files)). See [`tlon status`](cli.md#tlon-status-name) for what health means.
 
 `paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
 
@@ -1182,7 +1182,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 - **A symlink is followed.** In the tlon home every agent's `USER.md` links to the shared `~/.tlon/USER.md`: its history and diffs are the real file's, saving writes the real file, and it's `shared: true`. A skill folder that links elsewhere in the same repository (such as `shared/skills/dreaming`) works the same way.
 - **A file that isn't UTF-8 text** is shown with replacement characters (�) and has `editable: false`, since saving it would change bytes you didn't edit.
-- **A skill linked from another repository** (say `content-ledger -> ~/repos/content-ledger/skills/content-ledger`) has `link` set to that folder and `editable: false`. Its history comes from the repository it's in, named by `repo`. Saving it, or undoing one of its commits, is a 400: change it in its own repository.
+- **A skill linked from another repository** (say `content-ledger -> ~/repos/content-ledger/skills/content-ledger`) has `link` set to that folder and `editable: false`. Its history comes from the repository it's in, named by `repo`. Saving it here, or undoing one of its commits, is a 400; edit it through [a skill's files](#a-skills-files), which commits it in its own repository.
 
 **The agent's files** are everything in its folder, plus the real files of its context files and skills that live elsewhere in the same repository (so the shared `USER.md` counts). Other agents' folders never count, even when a commit changes them too: a dream of one agent that also touched another agent's `MEMORY.md` shows only its own files, counts only their lines, and an undo leaves the other agent's change alone.
 
@@ -1325,6 +1325,33 @@ Every 409 from saving or undoing has a `reason`:
 | `overlap` | Undo: later commits changed the same lines (`files`). |
 | `already_undone` | Undo: the files already are as the undo would make them (`files`). |
 | `symlink` | A folder on the way to the file is now a symlink (say a skill that became a link to another repository), so writing it could change files outside the repository (`files`). |
+
+### A skill's files
+
+An editor can open every file of a skill, not just its `SKILL.md`: its scripts, references and templates, in a file tree. These routes work for any skill of the agent, including one whose folder is a link out of the agent's folder (the shared `dreaming` skill, a skill kept in another repository), which `/raw` and `/dir` refuse. Paths are relative to the skill's folder.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/agents/<name>/skills/<skill>/dir?path=` | A folder of the skill (`""` for its top), shaped as [`/dir`](#listing-folders), plus `skill`. |
+| `GET /api/v1/agents/<name>/skills/<skill>/raw?path=` | A file's bytes, as [`/raw`](#fetching-files) sends them. |
+| `GET /api/v1/agents/<name>/skills/<skill>/files?path=` | A file's text, with `hash`, `editable`, `link`, `repo` and `shared_by` (below). |
+| `PUT /api/v1/agents/<name>/skills/<skill>/files?path=` | Saves the file and commits only it, as [saving a file](#save-a-file) does. |
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:7777/api/v1/agents/content-bot/skills/dreaming/files?path=SKILL.md"
+```
+
+```json
+{"skill": "dreaming", "path": "SKILL.md", "text": "---\nname: dreaming\n…",
+ "hash": "9f2c…", "editable": true, "link": "/Users/you/.tlon/shared/skills/dreaming",
+ "repo": "~/.tlon", "shared_by": ["reading-buddy"]}
+```
+
+- `link` is the folder a linked skill really is (`null` if the skill isn't a link), `repo` the git repository that holds the file (`null` if none), and `shared_by` the other agents whose skill is the same folder. Before saving a shared skill, say who else it changes.
+- `editable` is `false` for a file that isn't UTF-8 text or is over 1 MB (then `text` is its first MB and `hash` is `null`).
+- Everything stays in the skill's real folder: a path with `..` that leaves it, a link inside it that leads out, and anything in a `.git` folder are a 403 with `reason: "outside"` (a file with other hard links: `linked`), and nothing is read or written. A skill the agent doesn't have, or a missing file, is a 404 with `reason: "missing"`.
+- Saving takes the same body (`text`, `base`, `message`, `push`) and gives the same answers and 409 reasons as [saving a file](#save-a-file), with `skill` and `path` added. The commit is `<name>: <message>` with an `Edited-in: tlon-app` line, made in the repository that holds the file (the tlon home for the shared skills, the other repository for a skill linked from one), and only that file is in it: other agents' staged or unstaged work there stays as it is. A file git doesn't track can't be saved (409 `uncommitted`); a file outside git, or ignored by it, is written without a commit. `"push": true` pushes that repository.
 
 ### Undo a change
 
