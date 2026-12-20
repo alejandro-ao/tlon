@@ -3,9 +3,15 @@
 The other scheduler backend (`scheduler`), with the same functions as `launchd`. Each job is
 two user units in `~/.config/systemd/user`: `tlon.<agent>.<job>.service`, which runs
 `tlon run <agent> --job <job> --scheduled` once in the agent's folder, and a `.timer` that
-starts it at the job's times. `Persistent=true` runs a time missed while the machine was off
-at the next boot, as launchd does after sleep. A user's timers run while their systemd user
-manager does: after logout too only with lingering on (`loginctl enable-linger`).
+starts it at the job's times. A user's timers run while their systemd user manager does:
+after logout too only with lingering on (`loginctl enable-linger`).
+
+`Persistent=true` starts the job at the next boot when a time passed while the machine was
+off, as launchd does on wake (and at login, with `RunAtLoad`). It can also start it when the
+timer starts again, as `install` does with `systemctl restart`. Either way the run is
+`--scheduled`, so `catchup.check` decides: it runs once, for the latest missed time, unless
+it already ran since, the next time is less than an hour away, or the time came before the
+job was installed (`install` stamps that first, so a restart never runs it).
 """
 
 import getpass

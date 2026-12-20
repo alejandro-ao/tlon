@@ -136,7 +136,7 @@ Headless runs save the harness's complete output (every message and tool call) a
 
 A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made with `tlon new` starts with one: a daily `dream`. `tlon schedule` turns jobs into launchd entries on macOS, or systemd timers on Linux. At the scheduled time, the system runs `tlon run <agent> --job <job> --scheduled`, which is an ordinary headless run of the job's prompt. It shows up in `tlon runs`, and you can resume or retry it.
 
-The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and the scheduler is updated. `tlon jobs` warns when the two are out of sync. `tlon pause` skips a job's scheduled runs without touching the scheduler.
+The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and the scheduler is updated. `tlon jobs` warns when the two are out of sync. `tlon pause` skips a job's scheduled runs without touching the scheduler. A job whose time passed while the machine was off runs once when it's back, for the latest time it missed ([details](guides/jobs.md#when-the-machine-was-off)).
 
 ## Dreaming
 

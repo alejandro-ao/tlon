@@ -147,7 +147,7 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `-p, --prompt <task>` | The task. Use `-` to read it from stdin. Required unless `--job` names one of the agent's jobs. |
 | `--json` | Print `{"run_id", "agent", "harness", "session_id", "text", "exit_code"}` instead of the text. |
 | `--job <name>` | Run this job of the agent (its prompt is the default task), or record the run under this name. |
-| `--scheduled` | With `--job`: skip the run if the job is [paused](#tlon-pause-name-job). This is what scheduled jobs pass. |
+| `--scheduled` | With `--job`: run only if the job is due, else print why and exit 0. It's skipped if the job is [paused](#tlon-pause-name-job), if a run of it started since its last time, if that time came before the job was installed, rescheduled or unpaused, or if that time is late and the next is less than an hour away. A late run records `trigger: "catch-up"` (see [When the machine was off](../guides/jobs.md#when-the-machine-was-off)). This is what scheduled jobs pass. |
 | `--retries <n>` | If the run fails, resume its session up to `n` times (0 to 5). Defaults to the job's `retries` (1) with `--job`, and 0 without. With `--json`, each attempt prints its own line. |
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
@@ -177,7 +177,7 @@ Chats can't be retried (continue them with `tlon resume`), and neither can a one
 
 ### `tlon runs [name]`
 
-List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
+List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name, with `(retry)` for an automatic retry and `(catch-up)` for a scheduled run that ran late), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
 
 | Option | |
 | --- | --- |
@@ -208,7 +208,7 @@ Each match shows the agent, the conversation's title, when it was said, and the 
 
 ### `tlon jobs`
 
-List every agent's jobs: schedule, next run (`paused` when paused), last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). Only jobs defined in agent manifests are listed.
+List every agent's jobs: schedule, next run (`paused` when paused), last run and its exit code, and state (`scheduled`, `not scheduled` or `out of date`). A last run that caught up a missed time says `(catch-up for <time>)`. Only jobs defined in agent manifests are listed.
 
 ### `tlon pause <name> [job…]`
 
