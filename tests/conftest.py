@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
+
 import pytest
 
-from tlon import chat, home, launchd
+from tlon import catchup, chat, home, launchd, runs
 
 
 @pytest.fixture(autouse=True)
@@ -37,3 +39,24 @@ def isolated(tmp_path, monkeypatch):
     home.ensure()
     yield calls
     chat.wait_for_names()  # chats waiting for a session's name end while its homes exist
+
+
+class Clock:
+    """A fixed local time; `set` moves it."""
+
+    def __init__(self):
+        self.now = datetime(2026, 12, 1, 10, 0).astimezone()
+
+    def set(self, *args) -> datetime:
+        self.now = datetime(*args).astimezone()  # a naive local time, read as this zone's
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A fixed clock for scheduled-run checks (`catchup`) and run records (`runs.now`)."""
+    fixed = Clock()
+    monkeypatch.setattr(catchup, "_now", lambda: fixed.now)
+    monkeypatch.setattr(runs, "now",
+                        lambda: fixed.now.astimezone(UTC).isoformat(timespec="seconds"))
+    return fixed

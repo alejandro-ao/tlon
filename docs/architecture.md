@@ -61,7 +61,7 @@ A **thread** is every run that shares one session, shown as one conversation. An
 
 ![A job's path: agent.toml's [jobs.digest] with schedule "daily 09:00"; tlon schedule writes one plist per job and loads it with launchctl, for example com.alejandro.tlon.content-bot.digest.plist in LaunchAgents; every day at 09:00 launchd runs tlon run content-bot --job digest --scheduled, reading the prompt from agent.toml at that moment. A paused job exits 0 and nothing runs; otherwise it's a headless run, recorded and retried if it fails.](assets/architecture/job.svg)
 
-A **job** is a prompt on a schedule, in `agent.toml`. `schedule` parses strings like `daily 07:00`; `launchd` turns each job into a plist, macOS's format for a scheduled task, and on Linux `systemd` turns it into a user service and timer (`scheduler.backend` picks one). The scheduler then runs the CLI at that time, with or without a terminal open, so jobs don't need `tlon serve` or any other tlon process running. See [Job](concepts.md#job) and [Scheduled jobs](guides/jobs.md).
+A **job** is a prompt on a schedule, in `agent.toml`. `schedule` parses strings like `daily 07:00`; `launchd` turns each job into a plist, macOS's format for a scheduled task, and on Linux `systemd` turns it into a user service and timer (`scheduler.backend` picks one). The scheduler then runs the CLI at that time, with or without a terminal open, so jobs don't need `tlon serve` or any other tlon process running. It also starts it when a time may have been missed (launchd at login with `RunAtLoad` and on wake, systemd at boot with `Persistent=true`); `catchup.check` then runs the job only for its latest missed time. See [Job](concepts.md#job) and [Scheduled jobs](guides/jobs.md).
 
 ## Follow one thing end to end
 
@@ -106,7 +106,7 @@ A few rules about every run:
 
 ### What happens when a job fires at 9am
 
-Earlier, `tlon schedule` (`cli.cmd_schedule`) wrote one plist per job with `launchd.install`: `ProgramArguments` is `tlon run <agent> --job <job> --scheduled`, `WorkingDirectory` the agent's folder, `PATH` from `launchd.durable_path`, and stdout and stderr appended to `logs/<agent>/<job>.out.log` and `.err.log`. At 9:00, launchd runs that command, and it's the headless run above with `job` recorded:
+Earlier, `tlon schedule` (`cli.cmd_schedule`) wrote one plist per job with `launchd.install`: `ProgramArguments` is `tlon run <agent> --job <job> --scheduled`, `WorkingDirectory` the agent's folder, `PATH` from `launchd.durable_path`, `RunAtLoad` so it also starts at login, and stdout and stderr appended to `logs/<agent>/<job>.out.log` and `.err.log`. Before loading it, `install` stamped the moment in `.cache/schedules.json` (`catchup.mark`). At 9:00, launchd runs that command, and it's the headless run above with `job`, `trigger` and `scheduled_for` recorded:
 
 ```mermaid
 sequenceDiagram
@@ -118,15 +118,24 @@ sequenceDiagram
     L->>C: tlon run content-bot --job digest --scheduled
     C->>C: registry.get loads agent.toml
     C->>C: jobs.is_paused? then exit 0
+    C->>C: catchup.check: not due? then exit 0
     C->>C: the job's prompt, as agent.toml says now
-    C->>R: start (job digest)
+    C->>R: start (job digest, trigger schedule, scheduled_for 09:00)
     C->>H: run (cwd = agent folder)
     H->>G: commit "content-bot: ...", as AGENTS.md says
     H-->>C: events, copied to logs/content-bot/RUN.jsonl
     C->>R: end (exit 0, usage)
 ```
 
-The prompt and retries are read from `agent.toml` when the job runs, so editing them needs no reschedule; changing the schedule does (`jobs.edit` calls `scheduler.reinstall` for you). `--scheduled` makes a paused job exit 0 without running. The commit is the agent's own, following its `AGENTS.md`; tlon doesn't commit for it. See [What happens at the scheduled time](guides/jobs.md#what-happens-at-the-scheduled-time).
+The prompt and retries are read from `agent.toml` when the job runs, so editing them needs no reschedule; changing the schedule does (`jobs.edit` calls `scheduler.reinstall` for you). `--scheduled` makes a paused job exit 0 without running, and so does `catchup.check` for a start that isn't due:
+
+- It takes L, the job's latest time at or before now (`Schedule.previous_run`), from the schedule installed (the stamp's `schedule`), else `agent.toml`'s.
+- L before the stamp's `since` (the job was installed, rewritten or unpaused after it; without a stamp, the plist's or timer's modification time): skip. Every `install` that writes stamps first, because loading a `RunAtLoad` plist or restarting a `Persistent` timer can start the job at once.
+- A run of the job (any: manual, failed, retry) started at or after L, or L already claimed in the stamp: skip. So four missed days run once, a second start right after a run does nothing, and a failed run gets only its `retries`.
+- More than `LATE_AFTER` (5 minutes) past L is late: skipped if the next time is less than `CATCH_UP_GAP` (1 hour) away, else run with `trigger: "catch-up"`.
+- Otherwise it claims L in the stamp (under `jobs._locked("schedules")`, so two starts at once run once) and runs.
+
+Each skip prints one line to stderr, so `<job>.err.log` says why; `server._section` treats those lines, and the catch-up's own line, as the end of the run before. The commit is the agent's own, following its `AGENTS.md`; tlon doesn't commit for it. See [What happens at the scheduled time](guides/jobs.md#what-happens-at-the-scheduled-time).
 
 ### When a run fails: retries and resumes
 
@@ -140,6 +149,7 @@ sequenceDiagram
     participant H as Harness
     L->>C: tlon run agent --job dream --scheduled
     C->>C: jobs.is_paused? then exit 0
+    C->>C: catchup.check: not due? then exit 0
     C->>R: start (run A, session A)
     C->>H: run, session A (cwd = agent folder)
     H-->>C: JSON events, copied to logs/agent/A.jsonl
@@ -258,12 +268,13 @@ One row per module: what it owns, then what it uses from tlon.
 | `skills` | A skill's own files for editors (`/skills/<skill>/dir`, `raw`, `files`), confined to the skill's real folder by `attachments`' rules, linked skills included; saves through `context.save_file` in the repository that holds the file. `owners` and `shared_by`: which agents' skills are the same folder. Uses `attachments`, `folders`, `context`, `registry`. |
 | `home` | Creates the tlon home (`ensure`) and has the CLI's simple git helpers (`git`, `commit`, `push`). Uses `paths`. |
 | **Jobs** | |
-| `schedule` | Parses `daily 07:00`-style strings, computes `next_run`, maps to launchd's calendar. No tlon imports but `AgentError`. |
+| `schedule` | Parses `daily 07:00`-style strings, computes `next_run` and `previous_run`, maps to launchd's calendar and systemd's. No tlon imports but `AgentError`. |
+| `catchup` | Whether a scheduled start runs now (`check`): only for the job's latest time, once, and not for times before the job was installed or unpaused (`mark`, in `.cache/schedules.json`). Its `Decision` says why not, and gives the run's `trigger` and `scheduled_for`. Uses `paths`, `runs`, `schedule`, and `jobs._locked` and `scheduler.backend` (imported inside, since both import it). |
 | `scheduler` | Picks the scheduler backend for this machine (`backend`, `require`): `launchd` on macOS, `systemd` on Linux. Both offer the same functions (`entry`, `install`, `reinstall`, `installed`, `remove`, `state`, `arguments`, `check`, `note`). Callers use it instead of checking the platform. Uses `launchd`, `systemd`. |
-| `launchd` | Generates and installs plists (`install`, `reinstall`), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which removes (`remove`) plists whose job is no longer in any manifest. Uses `schedule`, `paths`. |
+| `launchd` | Generates and installs plists (`install`, `reinstall`; `RunAtLoad`, and `catchup.mark` before every load), lists them (`installed`) and unloads them (`unload`); `_launchctl` is the one call to `launchctl`. Removal is in `cli.cmd_schedule`, which removes (`remove`) plists whose job is no longer in any manifest. Uses `catchup`, `schedule`, `paths`. |
 | `service` | `tlon service`: `tlon serve` as the systemd user unit `tlon-serve.service` on Linux (`install`, `start`, `stop`, `restart`, `status`, `uninstall`), with the login shell's `PATH` (`login_path`), `KillMode=process` so runs outlive it, lingering turned on when allowed, and waiting for its `serve.json`. Uses `systemd`, `launchd`, `paths`. |
-| `systemd` | Linux's backend: writes `tlon.<agent>.<job>.service` and `.timer` user units (`service`, `timer`, `install`), reads them back (`read`, `same_job`, `arguments`), and checks lingering (`linger`, `note`); `_systemctl` is the one call to `systemctl --user`. Uses `launchd` (`executable`, `durable_path`, `job_log`), `schedule`, `paths`. |
-| `jobs` | Pausing (`paused.json`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `context`, `launchd`, `manifest`, `paths`, `schedule`. |
+| `systemd` | Linux's backend: writes `tlon.<agent>.<job>.service` and `.timer` user units (`service`, `timer`, `install`, with `catchup.mark` before the restart), reads them back (`read`, `same_job`, `arguments`), and checks lingering (`linger`, `note`); `_systemctl` is the one call to `systemctl --user`. Uses `catchup`, `launchd` (`executable`, `durable_path`, `job_log`), `schedule`, `paths`. |
+| `jobs` | Pausing (`paused.json`; unpausing stamps with `catchup.mark`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `catchup`, `context`, `launchd`, `manifest`, `paths`, `schedule`. |
 | **Agents and settings** | |
 | `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` (imported inside `load`). |
 | `registry` | Which agents exist: folders under `agents/` plus the `[agents]` table of `config.toml`; `get`, `add`, `remove`, `delete`. Uses `manifest`, `home`, `paths`. |
@@ -291,9 +302,10 @@ About `templates/`: `tlon new` (`create.create`) writes an agent's `AGENTS.md` (
 
 | What | Where | Written by |
 | --- | --- | --- |
-| Run records | `runs.jsonl`: append-only `start`, `note`, `end` lines per `run_id`, merged by `runs.history`. `start` has `pid` and `pid_start`. A chat's `pid` is the server's, so a killed server leaves its chats `lost`. A chat's `start` has `sent: false` until a `note` sets it. | `runs.start`, `note`, `end` |
+| Run records | `runs.jsonl`: append-only `start`, `note`, `end` lines per `run_id`, merged by `runs.history`. `start` has `pid` and `pid_start`, and a scheduled run's has `trigger` (`schedule` or `catch-up`) and `scheduled_for`. A chat's `pid` is the server's, so a killed server leaves its chats `lost`. A chat's `start` has `sent: false` until a `note` sets it. | `runs.start`, `note`, `end` |
 | Chat logs | `logs/<agent>/<chat_id>.jsonl`: the raw RPC stream, appended across reloads. Usage and run details read it like a headless log. | `Chat._read` |
-| Locks | `.cache/paused.lock`, `.cache/edit.lock`, `.cache/config.lock`, `.cache/create.lock` | `jobs._locked` |
+| Schedule stamps | `.cache/schedules.json`: per agent and job, `since` (installed, rewritten or unpaused), `schedule` (the one installed) and `claimed` (the last time a scheduled start ran for). Losing it is safe: `since` falls back to the plist's or timer's modification time. | `catchup.mark`, `check` |
+| Locks | `.cache/paused.lock`, `.cache/edit.lock`, `.cache/config.lock`, `.cache/create.lock`, `.cache/schedules.lock` | `jobs._locked` |
 | Claude Code plugins | `.cache/claude-plugins/<agent>/`: `.claude-plugin/plugin.json` and a `skills` link to the agent's skills, rewritten every time a Claude command line is built, dry runs included | `Claude._plugin` |
 | Search index | `.cache/search.db` (WAL, so also `-wal` and `-shm`); rebuilt when `INDEX_FORMAT` or the tlon version changes, left alone if a newer tlon wrote it | `search.open_index`, `sync` |
 | `serve.json` | `.cache/serve.json`, mode 0600; removed on exit only if its `pid` is this server's | `server.serve` |
@@ -359,6 +371,7 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 | --- | --- | --- |
 | `context.WRITING` | thread lock | Routes that commit through `context`'s temp-index path: `context.save`, `revert`, `undo_change` (chat undo), `settings.save` and `jobs.edit`. Two of those never interleave in this process. `POST /agents` takes it too, around `create.create`, whose simple-path commit would otherwise move HEAD under one of them (they'd answer 409 `repo_moved`). `context._push` runs after it's released. |
 | `jobs._locked("paused")` | `flock` on `.cache/paused.lock` | Read-modify-write of `paused.json`, across the server and CLI processes. |
+| `jobs._locked("schedules")` | `flock` on `.cache/schedules.lock` | `.cache/schedules.json`: stamps (`catchup.mark`) and a scheduled start's check-and-claim (`catchup.check`), so two starts of one job at once run it once. |
 | `jobs._locked("edit")` | `flock` on `.cache/edit.lock` | Rewrites of `agent.toml`: `jobs.edit` and `settings.save`, both taking it inside `WRITING`. |
 | `jobs._locked("config")` | `flock` on `.cache/config.lock` | Rewrites of `config.toml`: `subagents.set_default` (inside `WRITING`) and `registry.save_external` (`tlon add`, `remove`, and creating an agent with `--path` or `path`). |
 | `jobs._locked("create")` | `flock` on `.cache/create.lock` | Creating an agent (`create.create`, from `tlon new` and `POST /agents`): from checking the name is free to writing its files and registering it, so two creations can't both take one name or the same dream slot. The commit (and `$EDITOR` for `--edit`) run after it's released. |
@@ -404,6 +417,7 @@ The full tables are in the API reference: [chat commands](reference/api.md#chat-
 - **Settings saves commit only `agent.toml`.** `settings.save` rewrites only `title`, `description`, `[models] tau`, `thinking`, `context`, `workspace_prompt` and `[subagents]` (`settings.rewrite`), checks the result parses to exactly the intended change and loads (`manifest.load(root, text=…)`), and commits a temporary-index commit whose only write is `agent.toml`. It refuses a symlinked `agent.toml`, and a context entry outside the agent's folder unless it's a link inside the folder or was already listed (`settings._check`). Reading settings works for any agent; saving is Tau-only, except `title` and `description`. Job edits (`jobs.edit`) likewise commit only `agent.toml`, and check the edited file loads (`manifest.load(text=…)`) before anything is written. `PUT /settings` (`defaults.write`, for `subagents` and `scoped_models`) rewrites one line of config.toml's `[defaults]`, checks the file parses to exactly that change, and commits only config.toml the same way.
 - **The models ask never writes the real `~/.tau`, with one gap.** `taumodels._ask` runs Tau with `TAU_OFFLINE=1` and `TAU_HOME` set to a temporary folder (`_scratch_home`): Tau's files and its `state` folder are copied, `sessions`, `logs` and `cache` start empty, and its other folders (extensions, prompts, themes) are links to the real ones, so a write into those would land in the real `~/.tau`. It only sends `get_state` and `get_available_models`, never `set_model`. Elsewhere `~/.tau` is written: harness processes save their own sessions there by design, and after a model or thinking switch in a chat, `chat._kept` puts `~/.tau/providers.json` back to its earlier bytes (or removes it if it didn't exist).
 - **Errors never show your home folder; tlon's own show no absolute path.** Every error JSON goes through `Handler._send`, which shortens your home folder and the tlon home to `~` and `~/.tlon` (`server._home_short`). `scrub` replaces a known folder only as a whole path (a separator, space, quote, punctuation or the end must follow it, `PATH_END`), so `/Users/al` in `/Users/alice` stays. Routes also scrub their own messages with `server.scrub`: the agent's folder reads as its name and any other absolute path as `…`. That covers context-file routes (`server._context`: read, save, revert, diff, merge), `create_agent` (its errors and launchctl warning), `open_chat`, `agent_file`, `edit_job` (its launchctl warning too), `retry_run`, the `start_run` timeout, message attachments and uploads, a thread's file changes and undo (`server._changes`), settings (`_settings`), `tau/models`, and manifest errors from `server._agent`. `scrub_push` also removes remote URLs (which may hold a token) from push errors. `/raw`, `/files/download`, `/dir` and `/image` say only what was asked; `Handler._answer` reports an `OSError` with only the file's name; `chat._tidy` and `chat._home_short` shorten harness errors to `~`. Words from a harness or the CLI keep paths outside your home folder, so the `/command`s and URLs in them stay as written: a chat's errors (`open_chat` scrubs only known folders, `others=False`) and a run that didn't start (`start_run`'s 502 with the CLI's last line).
+- **Installing a job never runs it for an earlier time.** A load starts a `RunAtLoad` plist, and a restart can start a `Persistent` timer, so `launchd.install` and `systemd.install` stamp `since` (`catchup.mark`) before they load or restart, and `catchup.check` skips any time before it. Unpausing stamps too, so times missed while paused aren't caught up.
 - **Harness processes run in the agent's folder.** `cwd=agent.path` in `cli._interactive`, `cli._headless` and `Chat._spawn`; `--cwd` for Tau (`Tau._base`); `WorkingDirectory` in the plist (`launchd.plist`). The Tau models ask runs in the agent's folder with `?agent=`, else in the tlon home, or in `~` if that's missing (`server.tau_models`).
 - **Claude Code agents run with full permissions.** `Claude.permission_mode` is `bypassPermissions`, passed on every Claude command line, in chats and unattended runs alike: nothing asks for approval. A chat also turns off its ask-the-user tool and permission prompts (`Claude.STREAM`), and `ClaudeStream` refuses any request Claude Code sends tlon.
 - **tlon never touches Claude credentials.** It doesn't read, store or pass them, and never sets `ANTHROPIC_API_KEY` (with `-p`, a set key would win over the subscription): Claude Code runs on whatever account `claude` is signed into, with tlon's own environment. A chat's `account` reports only the plan and provider, never the email.
@@ -430,7 +444,7 @@ pi's session folder is hardcoded to `~/.pi/agent/sessions` (`Pi.session_file`).
 
 ### Testing
 
-`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture yields its calls), and runs `home.ensure`. `TLON_LAUNCH_AGENTS_DIR` makes launchd the scheduler on any system, Linux CI included; systemd tests (`test_systemd.py`, `test_service.py`) unset it, point `TLON_SYSTEMD_DIR` at the test's folder and replace `systemd._systemctl` with a fake, so no test runs `systemctl` or `loginctl`. After the test, it waits for chats still waiting for a session's name (`chat.wait_for_names`), so no naming thread writes to a home that is gone. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
+`tests/conftest.py` has one autouse fixture, `isolated`: it points `TLON_HOME` and `TLON_LAUNCH_AGENTS_DIR` at the test's temporary folder, gives each test a temporary `HOME`, unsets `TAU_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR` and `TLON_SERVE_TOKEN` (so the harnesses' folders fall under that `HOME`), points `TLON_IMAGE_HOME` at it, sets a test git identity with `GIT_CONFIG_GLOBAL=/dev/null`, stubs `launchd.executable`, replaces `launchd._launchctl` with a recorder (the fixture yields its calls), and runs `home.ensure`. `TLON_LAUNCH_AGENTS_DIR` makes launchd the scheduler on any system, Linux CI included; systemd tests (`test_systemd.py`, `test_service.py`) unset it, point `TLON_SYSTEMD_DIR` at the test's folder and replace `systemd._systemctl` with a fake, so no test runs `systemctl` or `loginctl`. After the test, it waits for chats still waiting for a session's name (`chat.wait_for_names`), so no naming thread writes to a home that is gone. The `clock` fixture fixes the time scheduled-run checks and run records see (`catchup._now`, `runs.now`); `tests/test_catchup.py` uses it to replay missed days. No test reads or writes the real `~/.tau`, `~/.claude`, `~/.pi` or `~/Downloads`; a test may still set its own `TAU_HOME`.
 
 No test runs a real harness. They put a fake one first on `PATH`:
 

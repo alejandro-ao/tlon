@@ -58,7 +58,7 @@ content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0 
 | Column | Meaning |
 | --- | --- |
 | `NEXT` | When it runs next, or `paused` |
-| `LAST RUN` | The id and start time of its latest run; pass the id to `tlon resume` |
+| `LAST RUN` | The id and start time of its latest run; pass the id to `tlon resume`. A run that [caught up](#when-the-machine-was-off) a missed time adds `(catch-up for <time>)` |
 | `EXIT` | `0` means success; `running` means it's still going |
 | `STATE` | `scheduled`, `not scheduled`, or `out of date` (run `tlon schedule`) |
 
@@ -67,6 +67,8 @@ content-bot  dream  daily 07:00  Sat 05 Dec 07:00  9158a981 2026-12-04 07:00  0 
 Edit or delete the `[jobs.<name>]` table. A job's `prompt` and `retries` are read from `agent.toml` each time it runs, so changing them needs nothing else. After changing a `schedule`, adding or deleting a job, run `tlon schedule` again: it updates changed jobs and removes deleted ones. `tlon remove <agent>` removes all of an agent's jobs along with it.
 
 Apps can edit a job's schedule, prompt and retries through the [API](../reference/api.md#edit-a-job): tlon rewrites only those lines of `agent.toml`, commits it, and updates the scheduled job if it's installed.
+
+Installing or changing a job never runs it for a time that's already past: a job you add at 10:00 with `daily 07:00` first runs tomorrow at 07:00.
 
 ## Pause a job
 
@@ -81,7 +83,7 @@ tlon pause content-bot dream    # just this one
 paused content-bot: dream; scheduled runs are skipped until `tlon unpause content-bot`
 ```
 
-While it's paused, the scheduler still starts it at its time, but the run exits right away without running the agent (a line in `<job>.err.log` says so). `tlon jobs` and `tlon status` show `paused` instead of the next run. You can still run it yourself. Undo it with `tlon unpause content-bot` (or `tlon unpause content-bot dream`).
+While it's paused, the scheduler still starts it at its time, but the run exits right away without running the agent (a line in `<job>.err.log` says so). `tlon jobs` and `tlon status` show `paused` instead of the next run. You can still run it yourself. Undo it with `tlon unpause content-bot` (or `tlon unpause content-bot dream`). Unpausing doesn't run the times you skipped: the job runs again at its next time.
 
 The flag lives in `~/.tlon/paused.json`, on this Mac only (it isn't committed).
 
@@ -95,15 +97,17 @@ To run a job without waiting for its time:
 tlon run content-bot --job dream
 ```
 
-This sends the job's prompt and retries it as a scheduled run would, but in your terminal, and even if the job is paused. To run it exactly as the scheduler would (in the background, skipped while paused), on macOS:
+This sends the job's prompt and retries it as a scheduled run would, but in your terminal, and even if the job is paused. To start it the way the scheduler does, on macOS:
 
 ```bash
 launchctl kickstart gui/$(id -u)/com.alejandro.tlon.content-bot.dream
 ```
 
+That start, like the scheduler's, runs the agent only if the job is due: not paused, and not run since its last time. Otherwise it writes why it skipped to `<job>.err.log`.
+
 ## What happens at the scheduled time
 
-1. launchd (macOS) or systemd (Linux) starts `tlon run <agent> --job <job> --scheduled` in the agent's folder. If the job is [paused](#pause-a-job), it stops here.
+1. launchd (macOS) or systemd (Linux) starts `tlon run <agent> --job <job> --scheduled` in the agent's folder. If the job is [paused](#pause-a-job), or has already run since its last time, it stops here and says why in `<job>.err.log`.
 2. It sends the job's `prompt` from `agent.toml`. It's a normal headless run: recorded in `tlon runs` with the job's name, with its transcript saved as a log.
 3. If the run fails, `tlon` waits 30 seconds and resumes the same session once. The agent is told the last attempt stopped with an error and asked to check its partial work and finish. Set `retries` on the job to change how many times (0 turns it off).
 4. Output from the `tlon` command itself goes to `~/.tlon/logs/<agent>/<job>.out.log` and `<job>.err.log`.
@@ -112,7 +116,37 @@ Retries are for transient failures, such as a provider timeout in the middle of 
 
 To run a failed job again from the start, use `tlon retry <run>`: it runs the job as `agent.toml` defines it now, in a new session. To continue the failed run's conversation instead, use `tlon resume <run> -p "carry on"`.
 
-If the Mac is asleep at the scheduled time, launchd runs the job when it wakes. If the Mac is off, that run is skipped. On Linux, systemd runs a job that was due while the machine was off at the next boot.
+## When the machine was off
+
+A job whose time passed while the machine was asleep, off or logged out runs once when it's back, for the latest time it missed. A daily job missed for four days runs once, not four times.
+
+Say `content-bot`'s `dream` runs `daily 07:00`, and the Mac was off from Wednesday evening to Saturday 09:30. When you log in on Saturday, it runs once, for Saturday's 07:00, and `<job>.err.log` says so:
+
+```console
+content-bot: dream missed Sat 05 Dec 07:00; running it now to catch up
+content-bot: run 3f2a91c0 started; log: ~/.tlon/logs/content-bot/3f2a91c0-….jsonl
+```
+
+`tlon jobs` marks it:
+
+```console
+AGENT        JOB    SCHEDULE     NEXT              LAST RUN                                                   EXIT  STATE
+content-bot  dream  daily 07:00  Sun 06 Dec 07:00  3f2a91c0 2026-12-05 09:30 (catch-up for 2026-12-05 07:00)  0     scheduled
+```
+
+The rules:
+
+- **Only the latest missed time runs**, and only if no run of the job started after it. A run you started yourself counts, and so does one that failed: it already had its `retries`.
+- **A catch-up waits for the next time when that's less than an hour away.** If you log in at 06:30 and the job runs at 07:00, it runs at 07:00, not twice. A run at its normal time is never skipped.
+- **Times before the job was installed, rescheduled or unpaused don't count.**
+- **A paused job stays skipped.**
+
+How the scheduler gets there:
+
+- **macOS.** launchd runs a time missed during sleep when the Mac wakes, but forgets one missed while it was off or logged out. So each job also starts at login (`RunAtLoad`); that start runs the agent only when a time was missed, and otherwise writes why it skipped to `<job>.err.log`.
+- **Linux.** systemd's timers run a time missed while the machine was off once at the next boot (`Persistent=true`). The same rules apply, the hour rule included.
+
+Jobs installed by an older tlon don't start at login yet. `tlon jobs` shows them as `out of date`; run `tlon schedule` once to update them. Editing a job from the app updates it too.
 
 ## Tools and PATH
 
@@ -127,7 +161,7 @@ Each job is a launchd agent:
 - **File:** `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist`
 - **Status:** `launchctl print gui/$(id -u)/com.alejandro.tlon.<agent>.<job>`
 
-You never need to edit these files; `tlon schedule` writes them from the manifests. The CLI only touches files whose names start with `com.alejandro.tlon.`, so your other launchd jobs are left alone.
+You never need to edit these files; `tlon schedule` writes them from the manifests. Each job runs at its times and at login (`RunAtLoad`, see [When the machine was off](#when-the-machine-was-off)). The CLI only touches files whose names start with `com.alejandro.tlon.`, so your other launchd jobs are left alone.
 
 ### On Linux
 

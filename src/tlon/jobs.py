@@ -2,7 +2,8 @@
 
 Pausing is only a flag in `paused.json` in the tlon home: launchd keeps the job loaded, and a
 scheduled run (`tlon run <agent> --job <job> --scheduled`) of a paused job exits without
-running. Runs you start yourself still run.
+running. Runs you start yourself still run. Unpausing doesn't catch up the times missed while
+paused (`catchup.mark`).
 
 Editing rewrites the job's lines in agent.toml (keeping everything else as written), commits
 that file if it was clean, and updates the job's launchd entry if it's installed. The commit is
@@ -19,7 +20,7 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from tlon import AgentError, context, manifest, paths, schedule, scheduler
+from tlon import AgentError, catchup, context, manifest, paths, schedule, scheduler
 from tlon.manifest import Agent
 
 MAX_RETRIES = 5
@@ -70,6 +71,7 @@ def set_paused(agent: Agent, names: list[str] | None, flag: bool) -> list[str]:
     with _locked():
         data = paused()
         mine = {j for j in data.get(agent.name, []) if j in agent.jobs}
+        resumed = sorted(mine & set(names)) if not flag else []
         mine = mine | set(names) if flag else mine - set(names)
         if mine:
             data[agent.name] = sorted(mine)
@@ -79,6 +81,8 @@ def set_paused(agent: Agent, names: list[str] | None, flag: bool) -> list[str]:
         tmp = file.with_name(f".{file.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(file)  # readers never see a half-written file
+    for job in resumed:  # times missed while paused aren't caught up
+        catchup.mark(agent.name, job)
     return names
 
 

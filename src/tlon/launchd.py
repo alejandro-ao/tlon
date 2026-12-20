@@ -11,13 +11,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tlon import AgentError, paths, schedule
+from tlon import AgentError, catchup, paths, schedule
 from tlon.manifest import Agent
 
 NAME = "launchd"
 PREFIX = "com.alejandro.tlon."
 # Fields that decide what a job does; other fields (PATH, log paths) may differ harmlessly.
-DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval")
+DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval", "RunAtLoad")
 
 
 def directory() -> Path:
@@ -76,6 +76,10 @@ def plist(agent: Agent, job: str, exe: str, path_env: str) -> dict:
         "ProgramArguments": [exe, "run", agent.name, "--job", job, "--scheduled"],
         "WorkingDirectory": str(agent.path),
         "StartCalendarInterval": schedule.parse(spec["schedule"]).launchd(),
+        # launchd runs a time missed during sleep on wake, but forgets one missed while the
+        # Mac was off or logged out. Starting at every load (login) lets `--scheduled`
+        # catch that up; it runs only when a time was missed (`catchup`).
+        "RunAtLoad": True,
         "EnvironmentVariables": {"PATH": path_env},
         "StandardOutPath": str(job_log(agent.name, job, "out")),
         "StandardErrorPath": str(job_log(agent.name, job, "err")),
@@ -109,6 +113,8 @@ def install(agent: Agent, job: str, exe: str, path_env: str, dry_run: bool = Fal
         return None
     change = "update" if path.exists() else "add"
     if not dry_run:
+        # Loading may start the job at once; times before now must not count (`catchup`).
+        catchup.mark(agent.name, job, agent.jobs[job]["schedule"])
         path.parent.mkdir(parents=True, exist_ok=True)
         job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

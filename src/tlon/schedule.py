@@ -1,5 +1,5 @@
-"""Job schedules: parse `daily 07:00`-style strings, compute next runs, and map them to
-launchd's calendar and systemd's."""
+"""Job schedules: parse `daily 07:00`-style strings, compute the next and previous runs, and
+map them to launchd's calendar and systemd's."""
 
 import re
 from dataclasses import dataclass
@@ -38,6 +38,15 @@ class Schedule:
         for offset in range(8):
             when = start + timedelta(days=offset)
             if when > after and DAYS[when.weekday()] in self.days:
+                return when
+        raise AssertionError("unreachable: every schedule has at least one day")
+
+    def previous_run(self, before: datetime) -> datetime:
+        """The latest local time at or before `before` (a naive or aware local datetime)."""
+        start = before.replace(hour=self.hour, minute=self.minute, second=0, microsecond=0)
+        for offset in range(8):
+            when = start - timedelta(days=offset)
+            if when <= before and DAYS[when.weekday()] in self.days:
                 return when
         raise AssertionError("unreachable: every schedule has at least one day")
 

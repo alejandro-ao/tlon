@@ -117,6 +117,10 @@ def run_summary(run: dict, now: datetime, read_log: bool = True) -> dict:
         "exit_code": code,
         "status": status,
         "log": run.get("log"),
+        # Scheduled runs: `schedule` at the job's time, `catch-up` late, after the machine
+        # was off; `scheduled_for` is the time it ran for. None for other runs.
+        "trigger": run.get("trigger"),
+        "scheduled_for": run.get("scheduled_for"),
     }
     for key in ("resumed_from", "retry_of", "retried_by"):
         if run.get(key):
@@ -310,8 +314,13 @@ def _cost(usage: dict) -> str:
     return f"${usage['cost_usd']:.2f}" if usage.get("cost_usd") else ""
 
 
+def _kind(run: dict) -> str:
+    return run["kind"] + (" (retry)" if run["retry"] else "") \
+        + (" (catch-up)" if run.get("trigger") == "catch-up" else "")
+
+
 def _run_line(run: dict, now: datetime) -> str:
-    kind = run["kind"] + (" (retry)" if run["retry"] else "")
+    kind = _kind(run)
     extras = [_duration(run["duration_s"])]
     usage = run.get("usage", {})
     if usage.get("tokens"):
@@ -402,7 +411,7 @@ def detail(data: dict) -> str:
         for r in a["recent_runs"]:
             usage = r.get("usage", {})
             started = _parse(r["started_at"]).astimezone()
-            rows.append([r["run_id"][:8], r["kind"] + (" (retry)" if r["retry"] else ""),
+            rows.append([r["run_id"][:8], _kind(r),
                          r["status"], f"{started:%a %d %b %H:%M}", _duration(r["duration_s"]),
                          _tokens(usage["tokens"]) if usage.get("tokens") else "-",
                          _cost(usage) or "-", usage.get("model", "-")])

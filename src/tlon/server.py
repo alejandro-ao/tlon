@@ -656,8 +656,9 @@ def _section(text: str, agent: str, run_id: str, owner: bool) -> str:
     found = next((i for i in range(len(lines) - 1, -1, -1) if start.match(lines[i])), None)
     if found is None and not owner:
         return ""
-    other = re.compile(rf"^{name}: (run \w+ started|\S+ is paused, so this scheduled run was "
-                       rf"skipped)")
+    # Another run's start, a skipped start (paused, or not due), or a catch-up's first line.
+    other = re.compile(rf"^{name}: (run \w+ started|\S+ .*, so this (scheduled run|catch-up) "
+                       rf"was skipped|\S+ missed .*; running it now to catch up)")
     after = -1 if found is None else found
     end = next((i for i in range(after + 1, len(lines)) if other.match(lines[i])), len(lines))
     return "\n".join(lines[0 if owner else found:end])

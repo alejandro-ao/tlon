@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from tests.test_cli import make_agent
-from tlon import AgentError, cli, launchd, manifest, registry, runs, schedule
+from tlon import AgentError, cli, jobs, launchd, manifest, registry, runs, schedule
 
 DREAM = '[jobs.dream]\nschedule = "daily 07:00"\nprompt = "Dream."\n'
 
@@ -38,6 +38,18 @@ def test_next_run():
     assert schedule.parse("fri 08:00").next_run(friday_8am) == datetime(2026, 12, 11, 8, 0)
 
 
+def test_previous_run():
+    friday_8am = datetime(2026, 12, 4, 8, 0)
+    assert schedule.parse("daily 07:00").previous_run(friday_8am) == datetime(2026, 12, 4, 7, 0)
+    assert schedule.parse("daily 09:00").previous_run(friday_8am) == datetime(2026, 12, 3, 9, 0)
+    assert schedule.parse("fri 08:00").previous_run(friday_8am) == friday_8am  # at counts
+    assert schedule.parse("weekends 07:00").previous_run(friday_8am) \
+        == datetime(2026, 11, 29, 7, 0)
+    assert schedule.parse("mon,wed 07:00").previous_run(friday_8am) \
+        == datetime(2026, 12, 2, 7, 0)
+    assert schedule.parse("fri 09:00").previous_run(friday_8am) == datetime(2026, 11, 27, 9, 0)
+
+
 def test_manifest_rejects_bad_schedule(tmp_path):
     body = 'name = "x"\n[jobs.dream]\nschedule = "nightly"\nprompt = "Dream."\n'
     with pytest.raises(AgentError, match="jobs.dream: invalid schedule"):
@@ -62,6 +74,7 @@ def test_schedule_installs_updates_and_removes(tmp_path, isolated, capsys):
     assert job["ProgramArguments"] == [
         launchd.executable(), "run", "demo", "--job", "dream", "--scheduled"]
     assert job["StartCalendarInterval"] == {"Hour": 7, "Minute": 0}
+    assert job["RunAtLoad"] is True  # at login, to catch up a time missed while off
     assert job["WorkingDirectory"] == str(folder.resolve())
     assert ("bootstrap", f"gui/{launchd.os.getuid()}", str(path)) in isolated
 
@@ -103,3 +116,35 @@ def test_durable_path_resolves_symlinks(tmp_path, monkeypatch):
     assert entries[0] == str(real.resolve())
     assert str(tmp_path / "gone") not in entries
     assert entries.count(str(real.resolve())) == 1
+
+
+def test_jobs_installed_without_run_at_load_are_out_of_date(tmp_path, isolated, capsys):
+    folder = make_agent(tmp_path / "a", 'name = "demo"\n' + DREAM)
+    registry.add(folder)
+    assert cli.main(["schedule"]) == 0
+    path = launchd.plist_path("demo", "dream")
+    old = plistlib.loads(path.read_bytes())
+    del old["RunAtLoad"]  # as a tlon from before catching up wrote it
+    path.write_bytes(plistlib.dumps(old))
+    capsys.readouterr()
+    assert cli.main(["jobs"]) == 0
+    assert "out of date" in capsys.readouterr().out
+    assert cli.main(["schedule"]) == 0
+    assert "update: demo dream (daily 07:00)" in capsys.readouterr().out
+    assert plistlib.loads(path.read_bytes())["RunAtLoad"] is True
+    assert cli.main(["jobs"]) == 0
+    assert "out of date" not in capsys.readouterr().out
+
+
+def test_editing_a_job_adds_run_at_load(tmp_path):
+    folder = make_agent(tmp_path / "a", 'name = "demo"\n' + DREAM)
+    registry.add(folder)
+    assert cli.main(["schedule"]) == 0
+    path = launchd.plist_path("demo", "dream")
+    old = plistlib.loads(path.read_bytes())
+    del old["RunAtLoad"]
+    path.write_bytes(plistlib.dumps(old))
+    # Any edit from the app reinstalls the job, even one that keeps its schedule.
+    result = jobs.edit(registry.get("demo"), "dream", {"prompt": "Dream more."})
+    assert result["reinstalled"] is True
+    assert plistlib.loads(path.read_bytes())["RunAtLoad"] is True
