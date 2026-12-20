@@ -145,6 +145,16 @@ def test_failed_run_detail_has_error_stderr_and_retries(tmp_path, api):
                   "demo: dream is paused, so this scheduled run was skipped; "
                   "`tlon unpause demo dream` resumes it\n")
     assert api("/api/v1/runs/r4")[1]["error"] == "tau exited with 1"
+    # Starts that weren't due, and a catch-up's first line, end a run's part too.
+    with err.open("a") as out:
+        out.write("demo: run r4 started; log: /r4.jsonl\nQuota exceeded.\n"
+                  "demo: dream already ran since its last time (Wed 02 Dec 07:00): run r4 at "
+                  "Wed 02 Dec 07:00, so this scheduled run was skipped\n"
+                  "demo: dream missed Wed 02 Dec 07:00, but its next time (Thu 03 Dec 07:00) is "
+                  "less than 60 minutes away, so this catch-up was skipped\n"
+                  "demo: dream missed Thu 03 Dec 07:00; running it now to catch up\n")
+    assert api("/api/v1/runs/r4")[1]["stderr"] == ("demo: run r4 started; log: /r4.jsonl\n"
+                                                   "Quota exceeded.")
     # No start line in the shared file: nothing of it is the run's.
     runs.start("r5", agent="demo", harness="tau", job="other", mode="run")
     runs.end("r5", 1)
