@@ -219,6 +219,7 @@ def cmd_chat(args, extra) -> int:
 
 def cmd_run(args, extra) -> int:
     agent = registry.get(args.name)
+    record = {}
     if args.scheduled:
         if not args.job:
             raise AgentError("--scheduled needs --job")
@@ -232,6 +233,7 @@ def cmd_run(args, extra) -> int:
                 print(due.message, file=sys.stderr)
             if not due.run:
                 return 0
+            record = due.record()
     if args.prompt is not None:
         prompt = _prompt(args.prompt)
     elif not args.job:
@@ -242,7 +244,7 @@ def cmd_run(args, extra) -> int:
         prompt = agent.jobs[args.job]["prompt"]
     harness = harnesses.get(args.harness or agent.harness)
     return _run(agent, harness, args.run_id or runs.new_id(), prompt, args.job, args.retries,
-                extra, args.json, args.dry_run)
+                extra, args.json, args.dry_run, **record)
 
 
 def _run(agent: Agent, harness: harnesses.Harness, run_id: str, prompt: str, job: str | None,
@@ -392,6 +394,8 @@ def cmd_runs(args, extra) -> int:
         kind = r.get("job") or r.get("mode", "-")
         if r.get("retry"):
             kind += " (retry)"
+        if r.get("trigger") == "catch-up":
+            kind += " (catch-up)"
         rows.append([r["run_id"][:8], r.get("agent", "-"), kind, r.get("harness", "-"),
                      _local(r.get("started_at")), _exit(r)])
     _table(rows)
@@ -452,6 +456,8 @@ def cmd_jobs(args, extra) -> int:
         last = next((r for r in reversed(history)
                      if r.get("agent") == agent.name and r.get("job") == job), None)
         last_run = f"{last['run_id'][:8]} {_local(last['started_at'])}" if last else "-"
+        if last and last.get("trigger") == "catch-up":
+            last_run += f" (catch-up for {_local(last.get('scheduled_for'))})"
         exit_code = _exit(last) if last else "-"
         upcoming = "paused" if jobs.is_paused(agent.name, job) else \
             schedule.parse(spec["schedule"]).next_run(now).strftime("%a %d %b %H:%M")

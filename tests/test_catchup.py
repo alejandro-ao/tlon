@@ -5,12 +5,12 @@ its latest time only."""
 
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
 from tests.test_cli import fake_tau, make_agent
-from tlon import catchup, cli, jobs, launchd, registry, runs, systemd
+from tlon import catchup, cli, jobs, launchd, registry, runs, server, status, systemd
 
 DAILY = 'name = "demo"\n[jobs.dream]\nschedule = "daily 07:00"\nprompt = "Dream."\n'
 
@@ -52,6 +52,8 @@ def test_runs_at_its_time(demo, clock, capsys):
     clock.set(2026, 12, 3, 7, 0)
     fire(capsys)
     assert len(runs.history()) == 2
+    run = runs.history()[-1]
+    assert run["trigger"] == "schedule" and run["scheduled_for"] == _utc(2026, 12, 3, 7, 0)
 
 
 def test_a_few_minutes_late_is_on_time(demo, clock, capsys):
@@ -214,3 +216,32 @@ def test_systemd_restarts_never_fire_a_run(tmp_path, monkeypatch, clock, capsys)
     assert "missed Sun 06 Dec 08:30; running it now to catch up" in fire(capsys)
     assert "already ran" in fire(capsys)
     assert len(runs.history()) == 2
+
+
+def _utc(*args) -> str:
+    return datetime(*args).astimezone().astimezone(UTC).isoformat(timespec="seconds")
+
+
+def test_catch_ups_are_recorded_and_shown(demo, clock, capsys):
+    clock.set(2026, 12, 5, 9, 30)
+    fire(capsys)
+    run = runs.find("last")
+    assert run["trigger"] == "catch-up" and run["scheduled_for"] == _utc(2026, 12, 5, 7, 0)
+    summary = status.run_summary(run, clock.now)
+    assert summary["trigger"] == "catch-up"
+    assert summary["scheduled_for"] == _utc(2026, 12, 5, 7, 0)
+    assert server.agent_runs("demo")[0]["trigger"] == "catch-up"
+    assert server.run_detail(run["run_id"])["scheduled_for"] == _utc(2026, 12, 5, 7, 0)
+    assert status.collect("demo", clock.now)["agents"][0]["jobs"][0]["last_run"]["trigger"] \
+        == "catch-up"
+
+    assert cli.main(["jobs"]) == 0
+    assert f"{run['run_id'][:8]} 2026-12-05 09:30 (catch-up for 2026-12-05 07:00)" \
+        in capsys.readouterr().out
+    assert cli.main(["runs"]) == 0
+    assert "dream (catch-up)" in capsys.readouterr().out
+    assert "dream (catch-up) ok" in status.overview(status.collect(None, clock.now))
+
+    # A run you start yourself has no trigger.
+    assert cli.main(["run", "demo", "--job", "dream"]) == 0
+    assert status.run_summary(runs.find("last"), clock.now)["trigger"] is None

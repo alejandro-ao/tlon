@@ -11,8 +11,9 @@ daily job missed for four days runs once, and a second start right after a run d
   writes the job's plist or units (loading them starts the job at once; the stamp turns that
   start into a skip) and every time the job is unpaused. A job installed by an older tlon has
   no stamp: it counts from when its plist or timer was last written.
-- **Late runs.** A run more than `LATE_AFTER` past L is a catch-up. It's skipped when the next
-  time is less than `CATCH_UP_GAP` away, since that one runs soon anyway.
+- **Late runs.** A run more than `LATE_AFTER` past L is a catch-up, recorded with
+  `trigger: "catch-up"` and `scheduled_for: L` (an on-time one with `trigger: "schedule"`).
+  It's skipped when the next time is less than `CATCH_UP_GAP` away: that one runs soon.
 - **Failed runs.** Any run of the job that started at or after L counts, a manual or a failed
   one too: a failed run already had the job's `retries`.
 
@@ -23,7 +24,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tlon import AgentError, paths, runs, schedule
@@ -39,6 +40,14 @@ class Decision:
     message: str = ""  # one line for the job's log: why it's skipped, or that it's late
     scheduled_for: datetime | None = None  # L, the time this run is for
     late: bool = False  # a catch-up: more than LATE_AFTER past L
+
+    def record(self) -> dict:
+        """What the run's record says: `trigger` (`schedule`, or `catch-up` for a late run)
+        and `scheduled_for`, the time it ran for."""
+        if self.scheduled_for is None:
+            return {}
+        return {"trigger": "catch-up" if self.late else "schedule",
+                "scheduled_for": self.scheduled_for.astimezone(UTC).isoformat(timespec="seconds")}
 
 
 def file() -> Path:
