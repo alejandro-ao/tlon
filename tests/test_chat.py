@@ -506,6 +506,26 @@ def test_switching_a_chats_model_stays_in_that_chat(tmp_path, monkeypatch, api):
     assert args[args.index("--model") + 1] == "gpt-test"
 
 
+def test_a_chat_left_before_its_first_message_is_not_listed(tmp_path, monkeypatch, api):
+    fake_rpc_tau(tmp_path / "bin", monkeypatch)
+    registry.add(make_agent(tmp_path / "a"))
+    cid = api("POST", "/api/v1/agents/demo/chats", {})[1]["chat_id"]
+    assert api("POST", f"/api/v1/chats/{cid}/model", {"provider": "hf", "model": "qwen-test"}) \
+        [0] == 200
+    assert api("GET", "/api/v1/agents/demo/threads") == (200, [])
+    assert api("DELETE", f"/api/v1/chats/{cid}") == (200, {})
+    assert api("GET", "/api/v1/agents/demo/threads") == (200, [])
+    assert api("GET", "/api/v1/search?q=chat")[1]["title_matches"] == []
+
+    # Opened again, its first message makes it a conversation.
+    code, chat = api("POST", "/api/v1/agents/demo/chats", {"session_id": "fake-sess"})
+    assert code == 201
+    assert api("POST", f"/api/v1/chats/{chat['chat_id']}/messages", {"text": "hello"})[0] == 200
+    assert [t["session_id"] for t in api("GET", "/api/v1/agents/demo/threads")[1]] == \
+        ["fake-sess"]
+    assert [r["sent"] for r in runs.history()] == [False, True]
+
+
 def test_a_chat_starts_on_the_model_and_thinking_picked_for_it(tmp_path, monkeypatch, api):
     argv = fake_rpc_tau(tmp_path / "bin", monkeypatch)
     registry.add(make_agent(tmp_path / "a"))

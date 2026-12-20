@@ -136,7 +136,7 @@ def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
 def agent_threads(name: str) -> list[dict]:
     """The agent's conversations: runs grouped by harness session, newest first. A run, its
     retries and later resumes share one session, so they are one thread. Every recorded run
-    counts, however old."""
+    counts, however old, except chats that never sent a message (`runs.unsent`)."""
     _known(name)
     now = _now()
     groups: dict[str, list[dict]] = {}
@@ -146,6 +146,8 @@ def agent_threads(name: str) -> list[dict]:
     custom = titles.custom()
     threads = []
     for session_id, group in groups.items():
+        if runs.unsent(group):
+            continue
         first, last = group[0], status.run_summary(group[-1], now)
         threads.append({
             "session_id": session_id,

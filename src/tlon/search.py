@@ -423,12 +423,13 @@ def open_index() -> sqlite3.Connection:
 
 
 def _sessions(history: list[dict]) -> dict[str, list[dict]]:
-    """Runs grouped by harness session, in start order."""
+    """Runs grouped by harness session, in start order; not a chat that never sent a
+    message (`runs.unsent`): it's no conversation yet."""
     groups: dict[str, list[dict]] = {}
     for run in history:
         if run.get("session_id"):
             groups.setdefault(run["session_id"], []).append(run)
-    return groups
+    return {sid: group for sid, group in groups.items() if not runs.unsent(group)}
 
 
 def conversation(group: list[dict], now: datetime) -> dict:

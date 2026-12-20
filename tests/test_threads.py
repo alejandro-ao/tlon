@@ -5,7 +5,7 @@ from pathlib import Path
 
 from tests.test_cli import make_agent
 from tests.test_server import api, tau_session  # noqa: F401  (api is a fixture)
-from tlon import harnesses, registry, runs, threads
+from tlon import harnesses, registry, runs, threads, titles
 
 T0 = 1796410800.0  # 2026-12-04T19:00:00Z
 
@@ -439,6 +439,31 @@ def test_claude_commands_and_compaction_are_not_stopped_turns():
     # A last turn that never got an answer still reads as stopped.
     (last,) = threads.turns(harnesses.get("tau").messages(text(chain((0, user("hi"))))), ROOT)
     assert last["status"] == "stopped"
+
+
+def test_tlons_commands_are_never_the_title():
+    def entry_(uuid, parent, content):
+        return {"type": "user", "uuid": uuid, "parentUuid": parent,
+                "timestamp": "2026-12-06T10:00:00Z",
+                "message": {"role": "user", "content": content}}
+
+    def command(name, args):
+        return (f"<command-name>/{name}</command-name>\n            <command-message>{name}"
+                f"</command-message>\n            <command-args>{args}</command-args>")
+
+    # Claude Code: a model switch and a /compact before the first message, saved as yours.
+    claude = [entry_("m1", None, command("model", "haiku")),
+              entry_("m2", "m1", "<local-command-stdout>Set model to Haiku</local-command-stdout>"),
+              entry_("m3", "m2", command("compact", "")),
+              entry_("u1", "m3", "Plan the launch\nwith details")]
+    messages = harnesses.get("claude").messages(text(claude))
+    assert [(m["text"], bool(m.get("control"))) for m in messages] == [
+        ("/model haiku", True), ("/compact", True), ("Plan the launch\nwith details", False)]
+    assert titles.opening(messages) == "Plan the launch"
+    assert titles.opening(messages[:2]) == ""  # only tlon's commands: nothing said yet
+    # Tau saves no such lines: what you typed is a message, even one that starts with /model.
+    tau = harnesses.get("tau").messages(text(chain((0, user("/model is my question")))))
+    assert titles.opening(tau) == "/model is my question"
 
 
 def test_edit_diffs_from_json_edits_and_saved_patches():

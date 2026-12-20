@@ -73,9 +73,10 @@ def first_line(text: str | None, limit: int = AUTO) -> str:
 
 
 def opening(messages: list[dict]) -> str:
-    """The first line of a session's first message (or its first attachment's name)."""
+    """The first line of a session's first message (or its first attachment's name). A
+    command tlon had the harness run (a model switch saved as `/model <id>`) isn't one."""
     for m in messages:
-        if m["role"] == "user":
+        if m["role"] == "user" and not m.get("control"):
             text, files = threads.split_attachments(m.get("text") or "")
             title = first_line(text) or (files[0]["name"] if files else "")
             if title:
