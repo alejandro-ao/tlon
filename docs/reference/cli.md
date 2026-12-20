@@ -224,7 +224,7 @@ warning: dream was installed before pausing existed, so launchd still runs it; r
 
 ### `tlon unpause <name> [job…]`
 
-Run paused jobs (all of the agent's, or the ones named) on schedule again.
+Run paused jobs (all of the agent's, or the ones named) on schedule again, from their next time: times missed while paused aren't caught up.
 
 ### `tlon schedule`
 

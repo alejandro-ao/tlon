@@ -905,7 +905,7 @@ Apps can start runs and change jobs. Runs start in the background as `tlon` proc
 | `POST /api/v1/runs/<id>/retry` `{}` | Sends it again, as [`tlon retry`](cli.md#tlon-retry-run): a job's run runs the job as defined now; a one-off sends the same prompt in a new session; a resume follow-up sends the same message to the same session again. 409 while it, a retry of it, its job or its conversation is busy (or open in a chat); 400 for a chat or a prompt longer than tlon keeps. |
 | `POST /api/v1/runs/<id>/resume` `{"message": "…"}` | Continues its conversation with a message, as `tlon resume <id> -p`. 409 while a chat in this server has it open or is opening it (send the message there), or a run is starting or still working in it. |
 | `POST /api/v1/agents/<name>/jobs/<job>/pause` `{}` | Pauses a job. Returns the job, plus `warning` if pausing [doesn't apply yet](#pause-and-resume-jobs). |
-| `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job. Returns the job. |
+| `POST /api/v1/agents/<name>/jobs/<job>/resume` `{}` | Resumes a paused job, from its next time (times missed while paused aren't caught up). Returns the job. |
 | `POST /api/v1/agents/<name>/pause` `{}`, `/resume` `{}` | Pauses or resumes all of its jobs: `{"paused": true, "jobs": [...]}` (and `warning`, as above). 400 if it has none. |
 | `PATCH /api/v1/agents/<name>/jobs/<job>` | [Edits a job](#edit-a-job). |
 
