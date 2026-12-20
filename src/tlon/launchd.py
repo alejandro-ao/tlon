@@ -17,7 +17,7 @@ from tlon.manifest import Agent
 NAME = "launchd"
 PREFIX = "com.alejandro.tlon."
 # Fields that decide what a job does; other fields (PATH, log paths) may differ harmlessly.
-DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval")
+DEFINING = ("ProgramArguments", "WorkingDirectory", "StartCalendarInterval", "RunAtLoad")
 
 
 def directory() -> Path:
@@ -76,6 +76,10 @@ def plist(agent: Agent, job: str, exe: str, path_env: str) -> dict:
         "ProgramArguments": [exe, "run", agent.name, "--job", job, "--scheduled"],
         "WorkingDirectory": str(agent.path),
         "StartCalendarInterval": schedule.parse(spec["schedule"]).launchd(),
+        # launchd runs a time missed during sleep on wake, but forgets one missed while the
+        # Mac was off or logged out. Starting at every load (login) lets `--scheduled`
+        # catch that up; it runs only when a time was missed (`catchup`).
+        "RunAtLoad": True,
         "EnvironmentVariables": {"PATH": path_env},
         "StandardOutPath": str(job_log(agent.name, job, "out")),
         "StandardErrorPath": str(job_log(agent.name, job, "err")),
