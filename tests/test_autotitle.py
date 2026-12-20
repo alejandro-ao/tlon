@@ -55,8 +55,9 @@ def save_session(session_id, text="earlier", title=None):
 
 def test_first_message_takes_taus_name(tau, api):  # noqa: F811
     cid = new_chat(api)
-    assert thread_of(api)["title_source"] == "job"  # nothing said yet: "chat"
+    assert api("GET", "/api/v1/agents/demo/threads")[1] == []  # nothing said yet: not listed
     say(api, cid, "How do I cache prompts?")
+    assert thread_of(api)["session_id"] == "fake-sess"  # listed once it holds a message
     seen = api.events(cid, lambda e: e["type"] == "title")
     assert seen[-1]["title"] == "Fake chat title"
     kinds = [e["type"] for e in seen]

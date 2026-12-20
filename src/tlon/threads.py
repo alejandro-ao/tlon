@@ -3,7 +3,8 @@
 Each harness saves sessions its own way. `pi_messages` (Tau, pi) and `claude_messages` turn a
 session file into one list of plain messages:
 
-- `{"role": "user", "text", "images"}`: a message you sent
+- `{"role": "user", "text", "images"}`: a message you sent; `control: true` when it's one
+  of tlon's commands that Claude Code saves as one (`CONTROL`: `/model`, `/compact`)
 - `{"role": "assistant", "parts", "usage", "stop", "error", "duration_s"}`: one model call;
   `parts` are `{"type": "text" | "thinking", "text"}` and `{"type": "tool", "call_id",
   "name", "args"}`; `stop` is `tool`, `end`, `aborted` or `error`
@@ -196,6 +197,16 @@ INTERRUPTED = "[Request interrupted by user"
 COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 COMMAND_OUTPUT = ("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>")
+# Commands tlon has Claude Code run, which it saves as messages of yours: a model switch
+# (`/model <id>`) and `/compact`. Such a message is marked `control`: it's no title, and a
+# session with only these has no turn of yours yet.
+CONTROL = ("/model", "/compact")
+
+
+def control(text: str) -> bool:
+    """Whether a message of yours is one of tlon's commands (`CONTROL`)."""
+    words = text.split(maxsplit=1)
+    return bool(words) and words[0] in CONTROL
 
 
 def claude_user_text(text: str) -> str | None:
@@ -217,7 +228,8 @@ def claude_user(content) -> dict | None:
     if it has neither (only tool results, or a local command's output)."""
     if isinstance(content, str):
         said_text = claude_user_text(content)
-        return None if said_text is None else {"role": "user", "text": said_text, "images": 0}
+        return None if said_text is None else _marked({"role": "user", "text": said_text,
+                                                       "images": 0})
     said: dict | None = None
     for part in content or []:
         if not isinstance(part, dict) or part.get("type") not in ("text", "image"):
@@ -234,6 +246,13 @@ def claude_user(content) -> dict | None:
     if said_text is None and not said["images"]:
         return None
     said["text"] = said_text or ""
+    return _marked(said)
+
+
+def _marked(said: dict) -> dict:
+    """A message of yours, marked `control` if it's one of tlon's commands."""
+    if not said["images"] and control(said["text"]):
+        said["control"] = True
     return said
 
 

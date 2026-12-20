@@ -4,7 +4,9 @@ Each chat is one harness process and one tlon run (`mode: "chat"`, `via: "api"`)
 runs.jsonl like any other run. Its raw events go to the run's log, so `tlon status`, run
 details and usage work as for headless runs. The conversation itself is saved by the harness,
 so the thread view shows it; apps follow a chat's live events (the reply as it's written)
-with `Chat.wait`.
+with `Chat.wait`. The run starts with `sent: false` and notes `sent: true` at its first
+message, so a chat opened and left before anything was sent is no conversation in lists
+(`runs.unsent`).
 """
 
 import dataclasses
@@ -203,6 +205,7 @@ class Chat:
         self.thinking: str | None = None
         self.levels: list[str] = []  # the model's thinking levels, as last asked
         self._recorded = False  # the run's start is in runs.jsonl
+        self._sent = False  # a message was sent: the run noted `sent: true`
         self._seq = 0
         self._cond = threading.Condition()
         self._replies: dict[str, dict] = {}
@@ -265,7 +268,7 @@ class Chat:
                 record["thinking_choice"] = thinking
             runs.start(self.id, agent=self.agent.name, harness=self.harness.name,
                        session_id=self.session_id, log=str(self.log), mode="chat", via="api",
-                       **record)
+                       sent=False, **record)
             self._recorded = True
         except BaseException:
             self.close(record=False)
@@ -536,6 +539,10 @@ class Chat:
             kind = self.driver.say(text, images or [])
         with self._cond:
             first, self._untitled = self._untitled, False
+            unsent, self._sent = not self._sent, True
+        if unsent:  # it holds a message now: lists and search show the conversation
+            runs.note(self.id, sent=True)
+            search.changed()
         if first and self.session_id and self.driver.names_sessions:
             if not auto_title:
                 titles.decline(self.session_id)
@@ -587,8 +594,9 @@ class Chat:
             self._emit({"type": "title", "title": title})
 
     def _has_turns(self, session_id: str) -> bool:
-        """Whether a saved session already has a message of yours (True if unsure, or if its
-        file is gone but tlon recorded runs on it)."""
+        """Whether a saved session already has a message of yours, not counting tlon's
+        commands such as a model switch (True if unsure, or if its file is gone but tlon
+        recorded runs on it)."""
         file = self.harness.session_file(session_id)
         if file is None:
             return any(r.get("session_id") == session_id for r in runs.history())
@@ -596,7 +604,7 @@ class Chat:
             messages = self.harness.messages(file.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             return True
-        return any(m.get("role") == "user" for m in messages)
+        return any(m.get("role") == "user" and not m.get("control") for m in messages)
 
     def models(self) -> dict:
         """The models the harness offers this chat, and the one it uses now."""
