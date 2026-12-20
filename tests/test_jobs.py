@@ -87,7 +87,7 @@ def test_cli_pause_unpause(tmp_path, capsys):
     assert "no job 'ghost'" in capsys.readouterr().err
 
 
-def test_scheduled_run_skips_while_paused(tmp_path, monkeypatch, capsys):
+def test_scheduled_run_skips_while_paused(tmp_path, monkeypatch, capsys, clock):
     argv = fake_tau(tmp_path / "bin", monkeypatch)
     demo = agent(tmp_path)
     jobs.set_paused(demo, ["dream"], True)
@@ -101,7 +101,12 @@ def test_scheduled_run_skips_while_paused(tmp_path, monkeypatch, capsys):
         "Dream: tidy up.", '[not a table] and "quotes"', ""]
     assert runs.find("last")["job"] == "dream"
 
+    # Unpaused, it runs at its next time; the time missed while paused isn't caught up.
     jobs.set_paused(demo, None, False)
+    clock.set(2026, 12, 1, 18, 0)
+    assert cli.main(["run", "demo", "--job", "dream", "--scheduled"]) == 0
+    assert "before it was installed, changed or unpaused" in capsys.readouterr().err
+    clock.set(2026, 12, 2, 7, 0)
     assert cli.main(["run", "demo", "--job", "dream", "--scheduled"]) == 0
     assert len(runs.history()) == 2
 

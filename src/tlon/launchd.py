@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tlon import AgentError, paths, schedule
+from tlon import AgentError, catchup, paths, schedule
 from tlon.manifest import Agent
 
 NAME = "launchd"
@@ -109,6 +109,8 @@ def install(agent: Agent, job: str, exe: str, path_env: str, dry_run: bool = Fal
         return None
     change = "update" if path.exists() else "add"
     if not dry_run:
+        # Loading may start the job at once; times before now must not count (`catchup`).
+        catchup.mark(agent.name, job, agent.jobs[job]["schedule"])
         path.parent.mkdir(parents=True, exist_ok=True)
         job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

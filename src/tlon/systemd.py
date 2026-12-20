@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tlon import AgentError, launchd, paths, schedule
+from tlon import AgentError, catchup, launchd, paths, schedule
 from tlon.manifest import Agent
 
 NAME = "systemd"
@@ -186,6 +186,9 @@ def install(agent: Agent, job: str, exe: str, path_env: str, dry_run: bool = Fal
         return None
     change = "update" if tmr_file.exists() else "add"
     if not dry_run:
+        # Restarting a Persistent timer may start the job at once; times before now must not
+        # count (`catchup`).
+        catchup.mark(agent.name, job, agent.jobs[job]["schedule"])
         directory().mkdir(parents=True, exist_ok=True)
         launchd.job_log(agent.name, job, "out").parent.mkdir(parents=True, exist_ok=True)
         svc_file.write_text(svc, encoding="utf-8")

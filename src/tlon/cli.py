@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from tlon import (
     AgentError,
     __version__,
+    catchup,
     create,
     harnesses,
     home,
@@ -225,6 +226,12 @@ def cmd_run(args, extra) -> int:
             print(f"{agent.name}: {args.job} is paused, so this scheduled run was skipped; "
                   f"`tlon unpause {agent.name} {args.job}` resumes it", file=sys.stderr)
             return 0
+        if args.job in agent.jobs:  # else the error below says it's gone
+            due = catchup.check(agent, args.job, claim=not args.dry_run)
+            if due.message:
+                print(due.message, file=sys.stderr)
+            if not due.run:
+                return 0
     if args.prompt is not None:
         prompt = _prompt(args.prompt)
     elif not args.job:
@@ -625,7 +632,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--harness", choices=harnesses.NAMES)
     s.add_argument("--job", help="run this job of the agent, or record the run under this name")
     s.add_argument("--scheduled", action="store_true",
-                   help="skip the run if the job is paused (scheduled jobs pass this)")
+                   help="run only if the job is due: not paused, and not run since its last "
+                        "time (scheduled jobs pass this)")
     s.add_argument("--retries", type=int, choices=range(6), metavar="N",
                    help="if it fails, resume the session up to N times "
                         "(default: the job's `retries`, 1; 0 without --job)")
