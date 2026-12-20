@@ -108,6 +108,14 @@ def history() -> list[dict]:
     return sorted((r for r in merged.values() if "started_at" in r), key=lambda r: r["started_at"])
 
 
+def unsent(group: list[dict]) -> bool:
+    """Whether a conversation (its runs) has nothing in it yet: only chats from apps that
+    never sent a message (`sent: false`; a model switch or a command isn't one). Lists and
+    search leave it out until its first message. Runs recorded before tlon kept `sent`
+    count as sent."""
+    return all(r.get("mode") == "chat" and r.get("sent") is False for r in group)
+
+
 def find(ref: str, agent: str | None = None) -> dict:
     """A run by id or unique id prefix; `last` means the newest run (of `agent`, if given)."""
     runs = [r for r in history() if agent is None or r.get("agent") == agent]

@@ -392,6 +392,38 @@ def test_a_model_switch_before_the_first_message_is_no_title(tmp_path, monkeypat
     assert api("GET", "/api/v1/search?q=haiku")[1]["title_matches"] == []
 
 
+def test_a_chat_left_before_its_first_message_is_no_conversation(tmp_path, monkeypatch, api):
+    # The app opened a chat and picked a model, then died before sending anything.
+    _, chat = _open(api, tmp_path, monkeypatch)
+    cid, session = chat["chat_id"], chat["session_id"]
+    assert api("POST", f"/api/v1/chats/{cid}/model",
+               {"provider": "anthropic", "model": "haiku"})[0] == 200
+
+    def listed():
+        return api("GET", "/api/v1/agents/claudy/threads")[1]
+
+    assert listed() == []  # only a `/model haiku` line: nothing said yet
+    assert api("GET", "/api/v1/search?q=haiku")[1]["total_conversations"] == 0
+    assert api("DELETE", f"/api/v1/chats/{cid}") == (200, {})  # (the idle limit, say)
+    assert listed() == []
+    (run,) = runs.history()
+    assert run["sent"] is False and run["exit_code"] == 0
+
+    # Opening it again still works (the app reopens it on the model picked), and its first
+    # message makes it a conversation, titled by that message.
+    code, again = api("POST", "/api/v1/agents/claudy/chats",
+                      {"session_id": session, "model": "anthropic/sonnet"})
+    assert code == 201 and again["session_id"] == session
+    assert listed() == []
+    api("POST", f"/api/v1/chats/{again['chat_id']}/messages", {"text": "hi"})
+    (thread,) = listed()
+    assert (thread["session_id"], thread["runs"]) == (session, 2)
+    _until_idle(api, again["chat_id"])
+    assert listed()[0]["title"] == "hi"
+    assert [t["title"] for t in api("GET", "/api/v1/search?q=hi")[1]["title_matches"]] == ["hi"]
+    assert [r["sent"] for r in runs.history()] == [False, True]
+
+
 def test_claude_chat_commands(tmp_path, monkeypatch, api):
     _, chat = _open(api, tmp_path, monkeypatch)
     cid = chat["chat_id"]

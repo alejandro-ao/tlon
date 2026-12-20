@@ -112,7 +112,7 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
   "started_at": "…", "last_at": "…", "last_status": "ok"}]
 ```
 
-Every conversation in the run history is listed, however old. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else its automatic title. `title_source` says where the title came from:
+Every conversation in the run history is listed, however old, except a chat from an app that hasn't sent a message yet: opening a chat, or switching its model, doesn't make a conversation. It's listed (and searched) from its first message on; until then, and if it's left before that, it isn't. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else its automatic title. `title_source` says where the title came from:
 
 | `title_source` | The title is |
 | --- | --- |
@@ -526,7 +526,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode a
 
 | Route | Does |
 | --- | --- |
-| `POST /api/v1/agents/<name>/chats` `{}` | Starts a new conversation. Returns the chat (201). |
+| `POST /api/v1/agents/<name>/chats` `{}` | Starts a new conversation. Returns the chat (201). [`/threads`](#threads) and search list it once its first message is sent. |
 | `POST /api/v1/agents/<name>/chats` `{"session_id": "…"}` | Continues one of the agent's recorded conversations. If an open chat already holds it, that chat is returned, so two windows share it. 409 `running` while a run is working in it (see below). |
 | `POST /api/v1/agents/<name>/chats` `{"model": "hf/Qwen/Qwen3-Coder", "thinking": "high"}` | Either field, with or without `session_id`: starts (or continues) the conversation on that model (`provider/id`, from [Tau's models](#taus-models)) and thinking level, for this conversation only, as a [model switch](#chat) and [`thinking`](#thinking) would. Tau's defaults don't change, and opening the conversation again keeps the model. A chat already open on the session switches to them (409 `busy` while it's replying). 400 `bad_args` for a level the model doesn't have; no chat is left open then. |
 | `GET /api/v1/chats` | Open chats |
