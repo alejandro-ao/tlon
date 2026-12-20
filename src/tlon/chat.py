@@ -587,8 +587,9 @@ class Chat:
             self._emit({"type": "title", "title": title})
 
     def _has_turns(self, session_id: str) -> bool:
-        """Whether a saved session already has a message of yours (True if unsure, or if its
-        file is gone but tlon recorded runs on it)."""
+        """Whether a saved session already has a message of yours, not counting tlon's
+        commands such as a model switch (True if unsure, or if its file is gone but tlon
+        recorded runs on it)."""
         file = self.harness.session_file(session_id)
         if file is None:
             return any(r.get("session_id") == session_id for r in runs.history())
@@ -596,7 +597,7 @@ class Chat:
             messages = self.harness.messages(file.read_text(encoding="utf-8", errors="replace"))
         except Exception:
             return True
-        return any(m.get("role") == "user" for m in messages)
+        return any(m.get("role") == "user" and not m.get("control") for m in messages)
 
     def models(self) -> dict:
         """The models the harness offers this chat, and the one it uses now."""

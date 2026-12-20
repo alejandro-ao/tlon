@@ -119,7 +119,7 @@ Every conversation in the run history is listed, however old. `title` is the one
 | `custom` | The one you [set](#rename-a-conversation) |
 | `model` | The name Tau gave the session after its first message, with the session's model ([automatic titles](#automatic-titles)) |
 | `prompt` | The first line of the first run's prompt |
-| `message` | The first line of its first message (a chat has no prompt), or its first attachment's name |
+| `message` | The first line of its first message (a chat has no prompt), or its first attachment's name. A Claude Code model switch saved as `/model <id>` isn't a message here. |
 | `job` | The job's name, else the mode (`chat`, `run`): there's nothing else yet |
 
 `/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
@@ -645,10 +645,10 @@ It works like a Tau chat, with these differences:
 
 - **Steering.** A message sent while it works (`{"sent": "steer"}`) is read once its running tool calls end, before its next model call, in the same turn. Sent while the model is writing its final answer, it's read after that answer, as the next turn (no `busy: false` in between when Claude Code already has it queued).
 - **Stop** interrupts the turn: a running tool call ends with `status: "stopped"`; no `error` event.
-- **Models** have `provider: "anthropic"` and Claude Code's ids (`sonnet`, `opus`, `claude-haiku-4-5-20251001`, …), `name` its display name. Switching changes only this process; Claude Code's own settings stay as they are. Send `"model": "anthropic/sonnet"` to open a chat on one. Claude Code saves a switch in the session as a `/model <id>` line, so the thread shows it as a message of yours.
+- **Models** have `provider: "anthropic"` and Claude Code's ids (`sonnet`, `opus`, `claude-haiku-4-5-20251001`, …), `name` its display name. Switching changes only this process; Claude Code's own settings stay as they are. Send `"model": "anthropic/sonnet"` to open a chat on one. Claude Code saves a switch in the session as a `/model <id>` line, so the thread shows it as a message of yours. It's never the title, even when you switch before your first message: the title is that first message.
 - **Effort.** `thinking` is Claude Code's effort level (`capabilities.thinking.label` is `"Effort"`), for the current model; a model without effort levels has none (`thinking: null`). Claude Code doesn't keep it in the session, so tlon remembers the level picked in a conversation and sets it again when the conversation is opened again (like the model).
 - **Commands**: `session`, `compact` and `thinking`. No `export` or `reload`.
-- **Events**: no `tool_output`, `queue`, `title` or subagent events. A Claude Code session isn't named: its title is its first message.
+- **Events**: no `tool_output`, `queue`, `title` or subagent events. A Claude Code session isn't named: its title is its first message (skipping `/model` and `/compact` lines).
 - **Images** in a message's attachments go to the model as images (PNG, JPEG, GIF and WebP up to 3.75 MB), besides the `Attached files:` list.
 - **Usage**: each turn's `result` carries its tokens and Claude Code's cost estimate; the run records their sum when the chat ends.
 

@@ -131,6 +131,12 @@ for line in sys.stdin:
                 respond(msg, error=f"Model '{req['model']}' not found", code="not_found")
                 continue
             model = found
+            # Saved as a local command you ran: `/model <id>` reads as a message of yours.
+            save("user", {"role": "user", "content": "<command-name>/model</command-name>\n"
+                          "            <command-message>model</command-message>\n"
+                          f"            <command-args>{req['model']}</command-args>"})
+            save("user", {"role": "user", "content":
+                          f"<local-command-stdout>Set model to {found}</local-command-stdout>"})
             replay(f"<local-command-stdout>Set model to {found}</local-command-stdout>",
                    local_command_run={"command": "model", "args": req["model"]})
             respond(msg, {"model": found})
@@ -366,6 +372,24 @@ def test_claude_chat_models_and_effort(tmp_path, monkeypatch, api):
     args = _argv(argv)
     assert args[args.index("--resume") + 1] == session
     assert args[args.index("--model") + 1] == "sonnet"
+
+
+def test_a_model_switch_before_the_first_message_is_no_title(tmp_path, monkeypatch, api):
+    _, chat = _open(api, tmp_path, monkeypatch)
+    cid, session = chat["chat_id"], chat["session_id"]
+    assert api("POST", f"/api/v1/chats/{cid}/model",
+               {"provider": "anthropic", "model": "haiku"})[0] == 200
+    api("POST", f"/api/v1/chats/{cid}/messages", {"text": "hi"})
+    _until_idle(api, cid)
+    # Claude Code saved the switch as `/model haiku`, first; the title is the message.
+    code, thread = api("GET", f"/api/v1/threads/{session}?steps=0")
+    assert code == 200 and [t["user"]["text"] for t in thread["turns"]] == ["/model haiku", "hi"]
+    assert (thread["title"], thread["title_source"]) == ("hi", "message")
+    (listed,) = api("GET", "/api/v1/agents/claudy/threads")[1]
+    assert (listed["title"], listed["title_source"]) == ("hi", "message")
+    code, found = api("GET", "/api/v1/search?q=hi")
+    assert [t["title"] for t in found["title_matches"]] == ["hi"]
+    assert api("GET", "/api/v1/search?q=haiku")[1]["title_matches"] == []
 
 
 def test_claude_chat_commands(tmp_path, monkeypatch, api):
