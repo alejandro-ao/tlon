@@ -38,6 +38,18 @@ def test_next_run():
     assert schedule.parse("fri 08:00").next_run(friday_8am) == datetime(2026, 12, 11, 8, 0)
 
 
+def test_previous_run():
+    friday_8am = datetime(2026, 12, 4, 8, 0)
+    assert schedule.parse("daily 07:00").previous_run(friday_8am) == datetime(2026, 12, 4, 7, 0)
+    assert schedule.parse("daily 09:00").previous_run(friday_8am) == datetime(2026, 12, 3, 9, 0)
+    assert schedule.parse("fri 08:00").previous_run(friday_8am) == friday_8am  # at counts
+    assert schedule.parse("weekends 07:00").previous_run(friday_8am) \
+        == datetime(2026, 11, 29, 7, 0)
+    assert schedule.parse("mon,wed 07:00").previous_run(friday_8am) \
+        == datetime(2026, 12, 2, 7, 0)
+    assert schedule.parse("fri 09:00").previous_run(friday_8am) == datetime(2026, 11, 27, 9, 0)
+
+
 def test_manifest_rejects_bad_schedule(tmp_path):
     body = 'name = "x"\n[jobs.dream]\nschedule = "nightly"\nprompt = "Dream."\n'
     with pytest.raises(AgentError, match="jobs.dream: invalid schedule"):
