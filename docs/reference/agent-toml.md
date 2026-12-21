@@ -130,6 +130,8 @@ tlon stops it 10 minutes after it was last opened or looked at (the app checks i
 
 If `tlon serve` runs on a [server](../guides/server.md), so do the apps: each listens on the server's own `127.0.0.1`, and tlon-app forwards its port through SSH, as it does for the API.
 
+An agent can point to an app in a reply with a link to `app:<id>`, like `[Finance dashboard](app:dashboard)`. On a line of its own, tlon-app shows it as a card with the app's status and Open beside chat; inside a sentence, as a chip. Nothing opens until you click it. The `workspace_prompt` instruction tells the agent so.
+
 ## `[data.<id>]` { #data }
 
 tlon-app's Data tab shows an agent's SQLite databases, read-only: their tables, their rows, and the answers to `SELECT` queries. tlon finds the ones in the agent's [`data/` folder](#the-data-folder) on its own. Declare one that's kept anywhere else in the agent's folder:
