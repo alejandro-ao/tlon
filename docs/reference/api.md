@@ -31,11 +31,11 @@ On a Linux server, [`tlon service install`](cli.md#tlon-service-action) keeps `t
 | Requests must be addressed to `127.0.0.1` or `localhost` (the `Host` header), with any port | Blocks DNS rebinding. Any port, because a client may reach the server through an SSH tunnel from another local port. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`, or `tlon serve` is stopping). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -55,6 +55,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/image?path=~/Downloads/chart.png` | An image from anywhere in your home folder, as bytes: see [Images from your home folder](#images-from-your-home-folder) |
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
+| `/api/v1/agents/<name>/apps` | Its [apps](#apps): pages and small servers to open, `{"apps": […]}` |
 | `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt, subagents |
 | `/api/v1/settings` | [tlon's settings](#tlons-settings): the defaults for agents that don't set their own |
 | `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
@@ -975,6 +976,70 @@ A summary:
 `/threads/<session_id>/subagents/<id>` adds `conversation`: its turns, as a [thread's](#turns), from its first message (the task) to its final answer. 404 for an unknown id.
 
 Steering one that has finished is a 409 `finished`; an unknown id is a 404; a Tau too old for subagents gets a 409 `unsupported`.
+
+## Apps
+
+An agent's [apps](agent-toml.md#appsid) are the pages and small web servers it declares in `agent.toml`, for tlon-app's Apps tab. A page is an HTML file in its folder; a server is a command that `tlon serve` runs only while you use it.
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}' \
+  http://127.0.0.1:7777/api/v1/agents/financials/apps/dashboard/start
+```
+
+```json
+{"id": "dashboard", "title": "Finance dashboard", "description": "Spending by month",
+ "kind": "server", "data": ["finance"], "command": "uv run dashboard/server.py",
+ "status": "running", "port": 51234, "started_at": "2026-12-21T10:02:11+00:00",
+ "last_used": "2026-12-21T10:02:11+00:00", "exit_code": null}
+```
+
+Then open `http://127.0.0.1:51234/`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/agents/<name>/apps` | Its apps, in `agent.toml`'s order: `{"apps": […]}`. |
+| `GET /api/v1/agents/<name>/apps/<id>` | One app. |
+| `POST /api/v1/agents/<name>/apps/<id>/start` `{}` | Starts a server app and answers once it's `running` or `failed` (about 30 seconds at most). If it's already starting or running, it's touched instead, and you get it as it is (a start already under way is waited for), so two windows share one server. |
+| `POST /api/v1/agents/<name>/apps/<id>/stop` `{}` | Stops it: SIGTERM to its process group, then SIGKILL after 5 seconds. Returns it. |
+| `POST /api/v1/agents/<name>/apps/<id>/touch` `{}` | Marks it used now. Send it every minute while a tab shows the app, so it isn't stopped as idle. Returns it. |
+| `GET /api/v1/agents/<name>/apps/<id>/log?lines=200` | The last lines (1–2000) it printed since its latest start, stdout and stderr together: `{"id": "dashboard", "status": "running", "lines": ["tlon: starting uv run dashboard/server.py on port 51234", "…"]}`. |
+
+A page:
+
+```json
+{"id": "report", "title": "November report", "description": "", "kind": "page", "data": [],
+ "page": "outputs/reports/2026-11.html", "exists": true, "mtime": "2026-12-01T09:12:03+00:00"}
+```
+
+`page` is the path as `agent.toml` writes it; fetch its bytes with [`/raw?path=`](#fetching-files) (HTML comes with a `sandbox` CSP). `exists` is `false`, and `mtime` left out, while the file isn't there. Starting, stopping, touching a page or asking for its log is a 400 `not_server`.
+
+A server has `command` (as written) and:
+
+| Key | Meaning |
+| --- | --- |
+| `status` | `stopped`: not running (not started since `tlon serve` started, stopped, idle, or it exited with 0). `starting`: started, its port doesn't accept connections yet. `running`: it does. `failed`: it exited before it listened, didn't listen within 30 seconds (then it's stopped), or exited with an error later. |
+| `port` | Its port on `127.0.0.1` while it's `starting` or `running`; else `null`. A new start picks a new one. |
+| `started_at`, `last_used` | Its latest start, and its latest start or touch; kept after it stops. `null` if it hasn't started since `tlon serve` did. |
+| `exit_code` | Once it has ended: its exit code, or minus the signal that ended it (`-15` after a stop, `-9` if it had to be killed). 127 if the command wasn't found. |
+| `last_lines` | Only when `failed`: its last 20 lines of output. tlon's own lines start with `tlon: `, such as `tlon: exited with 1 before it was ready`. |
+
+How `tlon serve` runs a server app:
+
+- **Only when asked.** Never when `tlon serve` starts, and never on a timer.
+- **No shell.** The command is split like a shell would, then run in the agent's folder, in a process group of its own, with `tlon serve`'s environment plus `PORT`, `HOST=127.0.0.1` and `TLON_AGENT=<name>`. Never with tlon's token. See [`agent.toml`](agent-toml.md#how-a-server-app-runs).
+- **Stopped when idle.** 10 minutes after its latest start or touch.
+- **Never outlives the server.** Every app stops when `tlon serve` exits: Ctrl-C, SIGTERM, or SIGHUP (a closed terminal, unless it runs under `nohup`). A server killed with `kill -9` can't stop them.
+- **Its output** goes to `~/.tlon/logs/<agent>/apps/<id>.log`, rewritten at each start, and its last 200 lines are kept in memory.
+
+On a [remote server](../guides/server.md), the app listens on that machine's `127.0.0.1`: forward its port as you do the API's (`ssh -N -L 9001:127.0.0.1:51234 myserver`), then open the local one.
+
+| Answer | When |
+| --- | --- |
+| 400 `not_server` | Start, stop, touch or log of a page. |
+| 400 | The agent's `agent.toml` doesn't load, for example a page outside its folder. |
+| 404 `unknown_app` | The agent has no app with that id. |
+| 404 | No such agent. |
+| 503 `stopping` | `tlon serve` is exiting. |
 
 ## Create an agent
 

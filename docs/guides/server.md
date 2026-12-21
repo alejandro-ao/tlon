@@ -103,6 +103,8 @@ curl -H "Authorization: Bearer q0d…" http://127.0.0.1:7777/api/v1/server
 
 The local port can be any free one (`-L 9000:127.0.0.1:7777`): the server accepts any port in the `Host` header, as long as the name is `127.0.0.1` or `localhost`.
 
+An agent's [server apps](../reference/agent-toml.md#appsid) run on the server too, each on a port of the server's own `127.0.0.1`: the app forwards that port the same way to show one.
+
 ## 4. Agents and jobs on the server
 
 Everything else works as on a Mac. `tlon new` on the server (or New agent in the app) creates an agent in the server's `~/.tlon`, and its jobs run as systemd timers (see [Scheduled jobs on Linux](jobs.md#on-linux)). Files the agents write stay on the server; the app opens them through the API.

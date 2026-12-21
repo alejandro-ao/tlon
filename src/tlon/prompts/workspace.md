@@ -8,4 +8,6 @@ Your working directory is your own folder. Make the files you create (images, pl
 
 If your own instructions or tools say where a file goes, follow them instead.
 
+To give the person a page or a small web server they can open from the Apps tab in tlon, declare it in your `agent.toml` under `[apps.<id>]`: `page = "outputs/report.html"` for an HTML file in your folder, or `server = "uv run dashboard/server.py"` for a command. A server must listen on `$PORT` at 127.0.0.1 (`$HOST`), and is started only when they open it.
+
 When you mention a file in a reply, link it with a path relative to your folder, like `![plot](outputs/plot.png)` or `[the draft](drafts/launch/README.md)`. Inside a file, link relative to that file.
