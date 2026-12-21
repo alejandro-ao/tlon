@@ -39,6 +39,7 @@ from tlon import (
     changes,
     context,
     create,
+    databases,
     drivers,
     exports,
     folders,
@@ -308,6 +309,23 @@ def _skill(work, name: str, skill: str, *args):
     except OSError:  # its message may name the real path: say only what was asked
         raise HTTPError(500, f"couldn't read {args[0] if args else skill!r}",
                         reason="unreadable") from None
+
+
+def _data(work, name: str, *args):
+    """Run a `databases` function on the agent, its refusals as this module's errors."""
+    agent = _agent(name)
+    try:
+        return work(agent, *args)
+    except databases.Error as exc:
+        raise HTTPError(exc.code, scrub(str(exc), (agent.path, name)), **exc.extra) from None
+
+
+def data_download(name: str, database: str) -> tuple[BinaryIO, Path]:
+    """A consistent copy of one of the agent's databases, opened, for `/data/<id>/download`."""
+    try:
+        return _data(databases.download, name, database)
+    except BadRequest as exc:  # its agent.toml has a problem
+        raise HTTPError(400, str(exc)) from None
 
 
 def skill_raw(name: str, skill: str, path: str) -> tuple[BinaryIO, Path]:
@@ -1197,6 +1215,8 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
             return run_job(name, job)
         case ["agents", name, "jobs", job, ("pause" | "resume") as action]:
             return pause(name, job, action == "pause")
+        case ["agents", name, "data", database, "query"]:
+            return _data(databases.query, name, database, body.get("sql"))
         case ["runs", ref, "retry"]:
             return retry_run(chats, ref)
         case ["runs", ref, "resume"]:
@@ -1452,6 +1472,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
                                         mentions.MAX_LIMIT))
         case ["agents", name, *rest] if rest and rest[0] in ("context", "history", "commits"):
             return context_get(name, rest, query)
+        case ["agents", name, "data", *rest]:
+            return _data(databases.get, name, rest, query)
         case ["runs", ref]:
             return run_detail(ref)
         case ["threads", session_id]:
@@ -1595,6 +1617,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._raw(parts[1], query.get("path", [""])[0])
         if parts == ["files", "download"]:
             return self._download(query.get("path", [""])[0])
+        if len(parts) == 5 and parts[0] == "agents" and parts[2] == "data" \
+                and parts[4] == "download":
+            return self._file(lambda: data_download(parts[1], parts[3]), parts[3], "attachment")
         if len(parts) == 5 and parts[0] == "agents" and parts[2] == "skills" \
                 and parts[4] == "raw":
             return self._raw(parts[1], query.get("path", [""])[0],
