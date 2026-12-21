@@ -9,6 +9,8 @@ from pathlib import Path
 from tlon import AgentError, home, jobs, manifest, paths, registry, schedule
 
 CONTEXT = ["MISSION.md", "USER.md", "MEMORY.md"]
+# The new agent's own .gitignore: its SQLite databases (`databases.FOLDER`) stay on this machine.
+GITIGNORE = "# The agent's SQLite databases\ndata/\n"
 DREAM_START, DREAM_STEP = 7 * 60, 15
 DREAM_PROMPT = (
     "Dream: follow the dreaming skill in .agents/skills/dreaming/SKILL.md. You are running "
@@ -129,6 +131,7 @@ def _write(name: str, mission: str | None, description: str, path: str | None, d
     (target / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     (target / "MISSION.md").write_text(_mission(mission), encoding="utf-8")
     (target / "MEMORY.md").write_text(home.template("MEMORY.md"), encoding="utf-8")
+    (target / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
     skills = target / ".agents" / "skills"
     skills.mkdir(parents=True)
     if shared:  # links into the same repository, so git tracks them

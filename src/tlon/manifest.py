@@ -10,7 +10,7 @@ from tlon import AgentError, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "title", "description", "harness", "context", "skills", "models", "thinking",
-        "jobs", "workspace_prompt", "subagents", "apps"}
+        "jobs", "workspace_prompt", "subagents", "apps", "data"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 # Tau's thinking levels (a model offers some of them; Tau falls back to the nearest it has).
@@ -55,6 +55,9 @@ class Agent:
     title: str = ""
     # `[apps.<id>]`: pages and small servers apps show (`apps.parse`), in the file's order.
     apps: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # `[data.<id>]`: the SQLite databases agent.toml declares (`databases.declared`):
+    # {id: {"path" (relative to the folder), "title", "description"}}.
+    data: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.title:
@@ -93,6 +96,7 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
     """The agent in this folder. With `text`, as if that were its agent.toml (to check an
     edit before writing it)."""
     from tlon import apps as declared_apps
+    from tlon.databases import declared
     from tlon.harnesses import NAMES
 
     root = Path(directory).expanduser().resolve()
@@ -185,10 +189,11 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
         raise AgentError(f"{file}: `thinking` must be one of {', '.join(THINKING_LEVELS)}")
 
     apps = declared_apps.parse(root, data.get("apps", {}), file)
+    stores = declared(root, data.get("data", {}), str(file))
 
     return Agent(name, root, description, harness, paths, skills, models, jobs,
                  workspace_prompt=workspace_prompt, subagents=dict(subagents),
-                 thinking=thinking, title=title, apps=apps)
+                 thinking=thinking, title=title, apps=apps, data=stores)
 
 
 def is_model(value) -> bool:

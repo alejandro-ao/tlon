@@ -26,6 +26,8 @@ Apps can edit an agent's context files, settings and jobs, and undo changes to c
 
 Files you attach to a chat message from an app are saved in the agent's own folder, under `attachments/<YYYY-MM-DD>/`. That folder ignores itself in git, so they aren't committed or pushed. See [Attachments](api.md#attachments).
 
+An agent keeps its SQLite databases in its own folder too: in `data/`, or anywhere else it declares under [`[data.<id>]`](agent-toml.md#data). An agent made with `tlon new` has a `.gitignore` with `data/` in it, so they aren't committed. Apps read them, never write them, through `tlon serve`: see [Databases](api.md#databases).
+
 Harness sessions are stored by the harness itself (for Tau, under `~/.tau/sessions/`, with each session's subagents in a `<session>.subagents/` folder beside it). The run history only keeps their ids; `tlon serve` reads the files to show [threads](api.md#threads).
 
 ## A run record

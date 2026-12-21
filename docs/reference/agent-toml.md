@@ -34,6 +34,7 @@ tlon-app can rename any agent (`title`) and edit its `description`; for Tau agen
 | `thinking` | string | no | Tau's thinking level for chats and runs: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (passed as `tau --thinking`, for that process only; Tau picks the nearest level a model has). Without it, Tau's remembered default for the model. Other harnesses ignore it. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
 | `apps` | table | no | Pages and small servers to open from tlon-app, one sub-table each. See [below](#appsid). |
+| `data` | table | no | SQLite databases apps can browse, read-only, one sub-table each. See [below](#data). |
 
 The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
@@ -128,3 +129,30 @@ http.server.ThreadingHTTPServer(
 tlon stops it 10 minutes after it was last opened or looked at (the app checks in every minute while a tab shows it), when you stop it from the app, and when `tlon serve` exits. What it prints goes to `~/.tlon/logs/<agent>/apps/<id>.log`, which the app can show.
 
 If `tlon serve` runs on a [server](../guides/server.md), so do the apps: each listens on the server's own `127.0.0.1`, and tlon-app forwards its port through SSH, as it does for the API.
+
+## `[data.<id>]` { #data }
+
+tlon-app's Data tab shows an agent's SQLite databases, read-only: their tables, their rows, and the answers to `SELECT` queries. tlon finds the ones in the agent's [`data/` folder](#the-data-folder) on its own. Declare one that's kept anywhere else in the agent's folder:
+
+```toml
+[data.finance]
+path = "outputs/finance/finance.sqlite3"
+title = "Finance"
+description = "Every transaction since 2024"
+```
+
+The id (`finance` here) uses the same characters as agent names. An agent can have as many as it needs.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Required. The database file, relative to the agent's folder (or absolute inside it). It must stay in the folder and out of `.git`: a path with `../` that leaves it is rejected when `agent.toml` loads. When it's read, the [`/raw`](api.md#fetching-files) rules apply, so a link that leads out of the folder, or a file with other hard links, isn't read. The file may not exist yet: apps show it as missing. |
+| `title` | string | Optional. The name apps show, one line. Default: the id. |
+| `description` | string | Optional. A line about what's in it. |
+
+### The `data/` folder
+
+Any SQLite file directly in the agent's `data/` folder is listed too, with nothing to declare. tlon knows it by its first bytes (SQLite's `SQLite format 3` header), whatever its name or extension. Its id is its name without the extension, in lowercase letters, digits and hyphens: `Finance 2025.db` is `finance-2025`, and if that's taken, `finance-2025-2`. SQLite's own `-wal`, `-shm` and `-journal` files, other files and subfolders are left out. A declared file that's in `data/` is listed once, as declared.
+
+`tlon new` gives each new agent a `.gitignore` with `data/` in it, so its databases stay on this machine and out of git. Agents made before don't have it: add `data/` to their `.gitignore` if you want the same.
+
+tlon only reads these files, and never writes to them. See [Databases](api.md#databases) in the API for the routes and how read-only is enforced.

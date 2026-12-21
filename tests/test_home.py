@@ -76,6 +76,19 @@ def test_new_with_mission_and_no_dream():
     assert agent.jobs == {}
 
 
+def test_new_agents_ignore_their_data_folder():
+    """Their SQLite databases (`data/`) stay on this machine; existing agents are left alone."""
+    agent, _ = create.create("keeper", dream=False)
+    assert (agent.path / ".gitignore").read_text() == create.GITIGNORE
+    (agent.path / "data").mkdir()
+    (agent.path / "data" / "x.db").write_bytes(b"SQLite format 3\0")
+    ignored = subprocess.run(["git", "check-ignore", "-q", "agents/keeper/data/x.db"],
+                             cwd=paths.home())
+    assert ignored.returncode == 0
+    tracked = subprocess.run(["git", "ls-files", "agents/keeper/.gitignore"], cwd=paths.home(),
+                             capture_output=True, text=True).stdout.strip()
+    assert tracked == "agents/keeper/.gitignore"
+
 def test_dreams_are_staggered():
     times = [create.create(f"a{i}")[0].jobs["dream"]["schedule"] for i in range(3)]
     assert times == ["daily 07:00", "daily 07:15", "daily 07:30"]

@@ -1,6 +1,6 @@
 # Local API
 
-`tlon serve` runs a JSON API on your Mac, or on a [server](../guides/server.md), for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, [act](#actions) (run a job now, retry or resume a run, pause and edit jobs), and show, edit and undo changes to [context files](#context-files).
+`tlon serve` runs a JSON API on your Mac, or on a [server](../guides/server.md), for apps such as tlon-app. It reads the same files as the CLI, so it shows the same agents, runs and jobs, and it lets apps [chat](#chat) with Tau agents, [attach files](#attachments) to messages, [act](#actions) (run a job now, retry or resume a run, pause and edit jobs), show, edit and undo changes to [context files](#context-files), and browse an agent's [SQLite databases](#databases), read-only.
 
 ```bash
 tlon serve              # http://127.0.0.1:7777/api/v1
@@ -31,11 +31,11 @@ On a Linux server, [`tlon service install`](cli.md#tlon-service-action) keeps `t
 | Requests must be addressed to `127.0.0.1` or `localhost` (the `Host` header), with any port | Blocks DNS rebinding. Any port, because a client may reach the server through an SSH tunnel from another local port. |
 | CORS allows any origin | The token grants access, not the origin; no cookies are used. |
 
-Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`, or `tlon serve` is stopping). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
+Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 401 (token), 403 (host, a file path outside the agent's folder, or an [image](#images-from-your-home-folder) that isn't served), 404 (unknown agent, job, run, session, tool call, chat or path), 409 (the job or conversation is busy, or a [context file](#context-files) changed under you), 411 (an upload without `Content-Length`), 413 (an upload or image over the size limit), 422 (a [database](#databases) SQLite can't read), 500, 502 (the harness failed to start or answer), or 503 (another git process holds the repository's `index.lock`, or `tlon serve` is stopping). Some errors add keys next to `error`, such as a context file's 409. Error messages never show your home folder or the tlon home: they read as `~` and `~/.tlon` (only whole paths: `/Users/alice` isn't shortened because your home is `/Users/al`). Errors about an agent show its folder as its name (`content-bot/agent.toml`), and tlon's own messages hide any other absolute path as `…`. Words that come from a harness or the `tlon` CLI (a chat's errors, a run that didn't start) keep paths outside your home folder, so the commands and URLs in them (`/login`, `https://…`) stay as written.
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, and [Context files](#context-files) `POST` and `PUT` routes. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, [Context files](#context-files) `POST` and `PUT` routes, and [Databases](#databases) a `POST` for queries. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -56,6 +56,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
 | `/api/v1/agents/<name>/apps` | Its [apps](#apps): pages and small servers to open, `{"apps": […]}` |
+| `/api/v1/agents/<name>/data` | Its [SQLite databases](#databases); `data/<id>/tables`, `data/<id>/rows` and `data/<id>/download` browse one |
 | `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: description, Tau model, context files, workspace prompt, subagents |
 | `/api/v1/settings` | [tlon's settings](#tlons-settings): the defaults for agents that don't set their own |
 | `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
@@ -894,6 +895,141 @@ Errors are `{"error": "…", "reason": "…"}`, and never show an absolute path 
 ```
 
 Paths are relative to the agent's folder; folders end with `/`. Best first: names that start with the last word, then names that have it, then shallower and shorter paths (with no `q`, the folder's top first). `limit` is 1 to 200 (default 50); `truncated` says more matched. The folders Tau skips aren't searched (`.git`, `node_modules`, `.venv`, `build`, `dist`, caches); hidden and gitignored files are (`outputs/`, `attachments/`). Symlinks are listed but not followed. A folder with more than 20,000 entries is searched only that far: `partial` says so. The message carries `@path` as written: the agent reads the file itself.
+
+## Databases
+
+An agent's SQLite databases, read-only, for tlon-app's Data tab: list them, browse a table, and run one `SELECT`. An agent has the files directly in its `data/` folder, plus any it declares in `agent.toml` under [`[data.<id>]`](agent-toml.md#data). Nothing here writes to a database: see [Read-only](#read-only) for how tlon makes sure.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7777/api/v1/agents/financials/data"
+```
+
+```json
+{"databases": [
+  {"id": "finance", "title": "Finance", "description": "Every transaction since 2024",
+   "path": "outputs/finance/finance.sqlite3", "origin": "declared", "exists": true,
+   "size": 16384, "mtime": "2026-12-21T11:33:27+00:00", "tables": 3, "error": null},
+  {"id": "reading-list", "title": "reading-list", "description": "",
+   "path": "data/reading-list.db", "origin": "found", "exists": true,
+   "size": 8192, "mtime": "2026-12-21T11:33:27+00:00", "tables": 1, "error": null}]}
+```
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/agents/<name>/data` | Lists its databases (above). |
+| `GET /api/v1/agents/<name>/data/<id>/tables` | Each [table and view](#tables), its columns, and how many rows it has. |
+| `GET /api/v1/agents/<name>/data/<id>/rows?table=&offset=0&limit=50&sort=&desc=0&filter=` | A [page of a table](#rows), sorted and filtered. |
+| `POST /api/v1/agents/<name>/data/<id>/query` | Runs one [reading query](#queries), `{"sql": "…"}`. |
+| `GET /api/v1/agents/<name>/data/<id>/download` | A [copy of the database](#download), as a download. |
+
+In the list:
+
+- Declared databases come first, in `agent.toml`'s order, then the ones found in `data/`, by file name. `origin` says which (`declared` or `found`). A file that's both is listed once, as declared.
+- `id` is what the other routes take. A declared database's is its key in `agent.toml`; a found one's is its file name without the extension, in lowercase letters, digits and hyphens (`Finance 2025.db` is `finance-2025`; a second `finance-2025` becomes `finance-2025-2`). `title` is the declared title, else the id (for a found one, its file name without the extension).
+- `path` is relative to the agent's folder. `size` is the file's size in bytes. `mtime` is when it last changed, in UTC: for a WAL database, the later of the file and its `-wal`.
+- `tables` counts its tables and views (SQLite's own `sqlite_*` tables aren't counted or shown).
+- A declared file that isn't there has `exists: false`, and `size`, `mtime` and `tables` are `null`. tlon never creates it.
+- `error` says why a file that's there can't be read, else `null`: it isn't an SQLite database, SQLite can't open it read-only, or it's outside the agent's folder or has other hard links (then `size` and `mtime` are `null` too).
+
+### Tables
+
+`GET …/data/<id>/tables`:
+
+```json
+{"tables": [
+  {"name": "categories", "kind": "table", "rows": 3,
+   "columns": [{"name": "name", "type": "TEXT"}, {"name": "budget", "type": "REAL"}]},
+  {"name": "transactions", "kind": "table", "rows": 4,
+   "columns": [{"name": "id", "type": "INTEGER"}, {"name": "date", "type": "TEXT"},
+               {"name": "payee", "type": "TEXT"}, {"name": "amount", "type": "REAL"},
+               {"name": "category", "type": "TEXT"}, {"name": "receipt", "type": "BLOB"}]},
+  {"name": "monthly", "kind": "view", "rows": 1,
+   "columns": [{"name": "month", "type": ""}, {"name": "total", "type": ""}]}]}
+```
+
+- Tables first, then views (`kind`), each by name ignoring case.
+- `columns` are the ones `SELECT *` gives, in order, with their declared type (`""` for none, as for a view's computed columns).
+- `rows` is counted for at most 1 second per table and 3 seconds for the whole database; past that it's `null`.
+- A view that can't be read (its table is gone) has `columns: []`, `rows: null` and an `error`.
+
+### Rows
+
+`GET …/data/<id>/rows?table=transactions&sort=amount&limit=2&filter=food`:
+
+```json
+{"columns": ["id", "date", "payee", "amount", "category", "receipt"],
+ "rows": [[4, "2026-12-05", "Grocer", -82.3, "food", null],
+          [2, "2026-12-02", "Coffee Lab", -4.5, "food", {"blob": 8}]],
+ "total": 2}
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `table` | Required. A table or view, exactly as `/tables` names it. Anything else is 404. |
+| `offset` | Rows to skip, from 0 (default 0). |
+| `limit` | Rows to send, 1 to 500 (default 50). |
+| `sort` | A column of the table to sort by, exactly as `/tables` names it; another name is 400. Without it, rows come in the table's own order. |
+| `desc` | `1` to sort largest first (default `0`). |
+| `filter` | Only rows where a text column contains this text, ignoring case for ASCII letters. `%` and `_` are plain characters. Text columns are those whose declared type has `CHAR`, `CLOB` or `TEXT` in it, and those with no type. |
+
+- `rows` are arrays in the order of `columns`. `total` counts the rows that match `filter` (all of them without it), for at most 3 seconds; past that it's `null`.
+- A page stops after 5 seconds, like a [query](#queries).
+- The table and column names are checked against the database's schema, and only the schema's own names go into the SQL, quoted; `filter` is sent as a parameter. Nothing from the request is put into SQL as text.
+
+### Queries
+
+`POST …/data/<id>/query` with `{"sql": "…"}` runs one reading statement:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT category, sum(amount) AS total FROM transactions GROUP BY category ORDER BY total"}' \
+  "http://127.0.0.1:7777/api/v1/agents/financials/data/finance/query"
+```
+
+```json
+{"columns": ["category", "total"],
+ "rows": [["housing", -1450.0], ["food", -86.8], ["income", 5200.0]],
+ "truncated": false, "ms": 0}
+```
+
+- `SELECT`, `WITH … SELECT`, `VALUES`, `EXPLAIN` and pragmas that only read (`PRAGMA table_info(transactions)`, `PRAGMA user_version`) run. Anything else is refused.
+- At most 1,000 rows: past that, `truncated` is `true`. `ms` is how long it took, in milliseconds.
+- A query that runs longer than 5 seconds is stopped: 400 `{"error": "The query ran longer than 5 seconds and was stopped.", "timeout": true}`.
+- A query that would write, or do anything but read, gets 400 `{"error": "Only reading queries run here. This database is read-only.", "refused": true}`. So do two statements at once (`SELECT 1; SELECT 2`).
+- Any other SQL error is 400 with SQLite's message: `{"error": "no such table: nope"}`. Parameters (`?`, `:name`) aren't supported: write the values into the query.
+
+### Values
+
+Integers, real numbers, text and `NULL` are sent as JSON numbers, strings and `null`. A blob is sent as its size, `{"blob": 8}`, never as bytes (download the database to get them). Infinite numbers are sent as the strings `"Infinity"` and `"-Infinity"`. Text that isn't valid UTF-8 has its bad bytes replaced with `�`.
+
+### Download
+
+`GET …/data/<id>/download` sends a copy of the database, made with SQLite's backup API, so it's consistent even while the agent writes, and a WAL database's `-wal` is in it. It comes with `Content-Disposition: attachment` and the file's name (`finance.sqlite3`), as for [downloading files](#downloading-files). The copy is made in a private temporary folder, which is removed before it's sent.
+
+### Read-only
+
+tlon enforces it on the server; the app doesn't need to check queries. Each request opens its own connection to the file, and every connection:
+
+- opens the file read-only (SQLite's `mode=ro`), so SQLite never creates or writes it, and turns on `PRAGMA query_only`;
+- can't attach another database or load an extension;
+- has an authorizer, which SQLite asks about every part of a statement before it runs: it allows reading tables and columns, functions (except `load_extension` and a few that touch files), recursive `WITH` and the pragmas above, and denies everything else, such as writes, `ATTACH`, transactions and writing pragmas;
+- only runs a statement whose first word is `SELECT`, `WITH`, `VALUES`, `EXPLAIN` or `PRAGMA` (some statements, such as `REINDEX`, never reach the authorizer).
+
+A WAL database whose writer has closed (no `-wal` file beside it) is read without creating `-wal` or `-shm` files. One that's being written, or whose `-wal` is left from a crash, is read with its `-wal`, as SQLite does. A database that can't be read read-only, such as a WAL database whose folder you can't write when its `-shm` file is missing, gets 422 with the reason. While a long query reads a database that isn't in WAL mode, the agent's writes to it wait, at most the 5 seconds a query may run.
+
+### Errors
+
+Errors are `{"error": "…"}`, with a `reason` where it helps:
+
+| Status | `reason` or key | When |
+| --- | --- | --- |
+| 400 | `refused: true` | The query would do more than read |
+| 400 | `timeout: true` | The query or page ran longer than 5 seconds |
+| 400 | | A bad parameter (`limit`, `sort`…), an empty `sql`, or SQLite's error |
+| 403 | `outside`, `linked` | The file is outside the agent's folder, or has other hard links, by the [`/raw`](#fetching-files) rules |
+| 404 | `missing` | No database with that id, a declared file that isn't there, or no such table |
+| 404 | | No agent by that name |
+| 422 | `unreadable` | The file isn't an SQLite database, or SQLite can't read it read-only |
 
 ## Actions
 
