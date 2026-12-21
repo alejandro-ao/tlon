@@ -33,6 +33,7 @@ tlon-app can rename any agent (`title`) and edit its `description`; for Tau agen
 | `models` | table | no | Model to use for each harness. |
 | `thinking` | string | no | Tau's thinking level for chats and runs: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (passed as `tau --thinking`, for that process only; Tau picks the nearest level a model has). Without it, Tau's remembered default for the model. Other harnesses ignore it. |
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
+| `apps` | table | no | Pages and small servers to open from tlon-app, one sub-table each. See [below](#appsid). |
 | `data` | table | no | SQLite databases apps can browse, read-only, one sub-table each. See [below](#data). |
 
 The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
@@ -77,6 +78,57 @@ The job name uses the same characters as agent names.
 | `retries` | integer | Optional. How many times a failed run resumes its session to finish, 0 to 5. Default 1. |
 
 After adding or removing jobs or changing a `schedule`, run `tlon schedule`. See [Scheduled jobs](../guides/jobs.md).
+
+## `[apps.<id>]`
+
+An **app** is something the agent made for you to open from tlon-app's Apps tab: an HTML page in its folder, or a small web server it runs. Declare each one under `[apps.<id>]`:
+
+```toml
+[apps.dashboard]
+title = "Finance dashboard"
+description = "Spending by month, from the bank exports"
+server = "uv run dashboard/server.py"
+data = ["finance"]
+
+[apps.report]
+title = "November report"
+page = "outputs/reports/2026-11.html"
+```
+
+The id uses the same characters as agent names. Each app sets either `page` or `server`, not both.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `title` | string | Optional. The name the app shows, on one line. Default: the id. |
+| `description` | string | Optional. One line about it. |
+| `page` | path | An HTML file in the agent's folder, relative to it. It must stay inside the folder: no `..`, no `.git`, no link that leads out (the same rules as [`/raw`](api.md#fetching-files)). It doesn't have to exist yet: the [API](api.md#apps) says whether it does. |
+| `server` | string | A command that starts a web server, such as `uv run dashboard/server.py`. It's split like a shell would split it, but runs without a shell (no pipes, `&&` or `$VARS`), in the agent's folder. |
+| `data` | list of strings | Optional. The ids of the agent's databases the app uses. |
+
+### How a server app runs
+
+`tlon serve` starts a server app only when you open it in tlon-app, never by itself. It picks a free port and runs the command with these variables added to its own environment:
+
+| Variable | Value |
+| --- | --- |
+| `PORT` | The port to listen on, such as `51234`. |
+| `HOST` | `127.0.0.1`. Listen there, not on `0.0.0.0`, so nothing else on the network can reach the app. |
+| `TLON_AGENT` | The agent's name. |
+
+The server must listen on `$HOST:$PORT` within 30 seconds and keep running in the foreground. A small Python one:
+
+```python
+import http.server, os
+
+http.server.ThreadingHTTPServer(
+    (os.environ["HOST"], int(os.environ["PORT"])),
+    http.server.SimpleHTTPRequestHandler,  # serves the agent's folder; use your own handler
+).serve_forever()
+```
+
+tlon stops it 10 minutes after it was last opened or looked at (the app checks in every minute while a tab shows it), when you stop it from the app, and when `tlon serve` exits. What it prints goes to `~/.tlon/logs/<agent>/apps/<id>.log`, which the app can show.
+
+If `tlon serve` runs on a [server](../guides/server.md), so do the apps: each listens on the server's own `127.0.0.1`, and tlon-app forwards its port through SSH, as it does for the API.
 
 ## `[data.<id>]` { #data }
 

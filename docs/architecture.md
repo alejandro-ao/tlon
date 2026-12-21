@@ -65,7 +65,7 @@ A **job** is a prompt on a schedule, in `agent.toml`. `schedule` parses strings 
 
 ## Follow one thing end to end
 
-**You'll learn:** what each part does, in order, when you run an agent, when a job fires, when you chat from the app, and when the app shows a conversation.
+**You'll learn:** what each part does, in order, when you run an agent, when a job fires, when you chat from the app, when the app shows a conversation, and when you open an app.
 
 ### What happens when you type `tlon run`
 
@@ -231,6 +231,17 @@ See [Chat](reference/api.md#chat) for the routes and events.
 
 Search (`search.sync`) reads the same turns into its index. See [Threads](reference/api.md#threads) and [Files a conversation changed](reference/api.md#files-a-conversation-changed).
 
+### What happens when you open an app
+
+An agent's `[apps.<id>]` are parsed by `apps.parse` (called from `manifest.load`) into `Agent.apps`. A page is only a path: the app fetches it with `/raw`, and `GET …/apps` says whether it exists. A server app is run by `tlon serve` itself, through the `apps.Servers` that `make_server` gives the handler (`Handler.app_servers`), one `apps.Process` per start:
+
+1. `POST …/apps/<id>/start` (`server.agent_apps`, then `Servers.start`): a process already `starting` or `running` is touched and waited for. Otherwise a new `Process` is `launch`ed: a free port (`apps.free_port`), the command `shlex.split` and run without a shell, `cwd` the agent's folder, `start_new_session` (its own process group), environment `apps.environ` (the server's, minus `TLON_SERVE_TOKEN`, plus `PORT`, `HOST`, `TLON_AGENT`), stdout and stderr into one pipe.
+2. A reader thread (`Process._read`) copies the pipe to `logs/<agent>/apps/<id>.log` and keeps the last 200 lines. A watcher thread (`_watch`) tries the port every 0.1 s: `running` once it accepts a connection; `failed` if the process exits first; after `READY_TIMEOUT_S` (30 s) it's `failed` and terminated. The request waits for that (`wait_started`).
+3. The watcher waits for the process to exit with `os.waitid(…, WNOWAIT)`, which leaves it unreaped, SIGKILLs anything left in its group, and only then reaps it (`reaped`). Every signal to the group (`_signal`) checks `reaped` under `Process.cond`, so a group id can't have been reused by then.
+4. Stop (`Process.stop`, `_end`): SIGTERM to the group, SIGKILL after `STOP_GRACE_S` (5 s). The idle reaper (`Servers._reap`, every 150 s) stops a `running` app whose `last_used` (its latest start or touch) is `IDLE_STOP_S` (600 s) old. `serve`'s `finally` calls `Servers.stop_all`, which SIGTERMs every app at once and refuses later starts; `serve` turns SIGHUP into the same exit as SIGTERM, unless it was started ignoring SIGHUP (`nohup`).
+
+Nothing about app servers is written to disk but their logs: a new `tlon serve` starts with none running. See [Apps](reference/api.md#apps).
+
 ## How the code is organised
 
 **You'll learn:** which module owns what, and which way the imports go.
@@ -247,6 +258,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `__init__` | `AgentError` (a user-facing error, printed without a traceback) and `__version__`. |
 | **Server and API** | |
 | `server` | The HTTP handler, every route (`route`, `post`, `put`, `patch`), auth and host checks, error mapping (`Handler._answer`, `_send`), path scrubbing (`scrub`, `scrub_push`), starting runs as CLI processes (`start_run`), creating agents (`create_agent`, through `create`, then installing the dream job with the scheduler's `install`), and `serve.json`. Uses most modules. |
+| `apps` | An agent's `[apps.<id>]`: parsing (`parse`, from `manifest.load`), describing them for the API (`describe`), and running server apps for `tlon serve` (`Servers`, one `Process` per start: port, process group, readiness, log, idle stop, `stop_all`). Uses `attachments` (page paths), `manifest`, `paths`. |
 | `attachments` | Uploads saved under `attachments/<date>/`, and `/raw` reads; every path is checked against the agent's real folder. Uses `threads` (image types). |
 | `folders` | `/dir` listings, with the same rules as `/raw`. Uses `attachments`. |
 | `images` | `/image`: images from anywhere in your home folder, recognised by their bytes. Uses `attachments`. |
@@ -277,7 +289,7 @@ One row per module: what it owns, then what it uses from tlon.
 | `systemd` | Linux's backend: writes `tlon.<agent>.<job>.service` and `.timer` user units (`service`, `timer`, `install`, with `catchup.mark` before the restart), reads them back (`read`, `same_job`, `arguments`), and checks lingering (`linger`, `note`); `_systemctl` is the one call to `systemctl --user`. Uses `catchup`, `launchd` (`executable`, `durable_path`, `job_log`), `schedule`, `paths`. |
 | `jobs` | Pausing (`paused.json`; unpausing stamps with `catchup.mark`) and editing a job's lines in `agent.toml` (`edit`, `rewrite`), committed through `context`'s temp-index path. Uses `catchup`, `context`, `launchd`, `manifest`, `paths`, `schedule`. |
 | **Agents and settings** | |
-| `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES` and `databases.declared` (imported inside `load`). |
+| `manifest` | Loads and validates `agent.toml` into an `Agent`; `Agent.loaded` is `AGENTS.md` plus `context`. Uses `schedule`, and `harnesses.NAMES`, `apps.parse` and `databases.declared` (imported inside `load`). |
 | `registry` | Which agents exist: folders under `agents/` plus the `[agents]` table of `config.toml`; `get`, `add`, `remove`, `delete`. Uses `manifest`, `home`, `paths`. |
 | `harnesses` | One adapter class per harness (`Tau`, `Pi`, `Claude`) behind the `Harness` protocol: command lines, event parsing, session files and names (`session_name`), RPC events; also `prepare` (makes `outputs/`) and `workspace_prompt`. Uses `threads`, `paths`, `subagents`. |
 | `settings` | `GET/PUT /agents/<name>/settings` for Tau agents: rewrites only a few keys of `agent.toml` and commits it. Uses `context` (its private git helpers), `jobs`, `manifest`, `harnesses`, `paths`, `subagents`. |
@@ -305,6 +317,7 @@ About `templates/`: `tlon new` (`create.create`) writes an agent's `AGENTS.md` (
 | --- | --- | --- |
 | Run records | `runs.jsonl`: append-only `start`, `note`, `end` lines per `run_id`, merged by `runs.history`. `start` has `pid` and `pid_start`, and a scheduled run's has `trigger` (`schedule` or `catch-up`) and `scheduled_for`. A chat's `pid` is the server's, so a killed server leaves its chats `lost`. A chat's `start` has `sent: false` until a `note` sets it. | `runs.start`, `note`, `end` |
 | Chat logs | `logs/<agent>/<chat_id>.jsonl`: the raw RPC stream, appended across reloads. Usage and run details read it like a headless log. | `Chat._read` |
+| App logs | `logs/<agent>/apps/<id>.log`: a server app's stdout and stderr, and tlon's own `tlon: ` lines, rewritten at each start | `apps.Process._read`, `_note` |
 | Schedule stamps | `.cache/schedules.json`: per agent and job, `since` (installed, rewritten or unpaused), `schedule` (the one installed) and `claimed` (the last time a scheduled start ran for). Losing it is safe: `since` falls back to the plist's or timer's modification time. | `catchup.mark`, `check` |
 | Locks | `.cache/paused.lock`, `.cache/edit.lock`, `.cache/config.lock`, `.cache/create.lock`, `.cache/schedules.lock` | `jobs._locked` |
 | Claude Code plugins | `.cache/claude-plugins/<agent>/`: `.claude-plugin/plugin.json` and a `skills` link to the agent's skills, rewritten every time a Claude command line is built, dry runs included | `Claude._plugin` |
@@ -362,7 +375,7 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 
 **Why this exists.** `tlon serve` answers many requests at once, holds chats open while the app streams their events, and runs beside the CLI and scheduled jobs, which touch the same files. Without locks, two windows could start two harnesses on one session, a double click could start a run twice, and two writers could corrupt `paused.json` or `agent.toml`. Each lock below guards one such thing.
 
-`server.Server` is a `ThreadingHTTPServer` with daemon threads: one thread per request, and an open SSE stream keeps its thread. Other threads: per chat process a stdout reader and a stderr reader; one idle reaper per `Chats`; one `proc.wait` thread per run started from the API; two reader threads per Tau models ask. The CLI can run beside the server at any time, so shared files are guarded across processes, not only threads.
+`server.Server` is a `ThreadingHTTPServer` with daemon threads: one thread per request, and an open SSE stream keeps its thread. Other threads: per chat process a stdout reader and a stderr reader; one idle reaper per `Chats`; one `proc.wait` thread per run started from the API; two reader threads per Tau models ask; per server app a reader and a watcher, and one idle reaper per `apps.Servers` once an app has started. The CLI can run beside the server at any time, so shared files are guarded across processes, not only threads.
 
 ![What each lock protects. Across processes (file locks, git, SQLite): git's index.lock guards the repository's index, waited for and never deleted; jobs._locked("edit") guards agent.toml job edits and settings saves via .cache/edit.lock; jobs._locked("paused") guards paused.json via .cache/paused.lock; search._LOCK with SQLite guards search.db. Inside one tlon process (thread locks): context.WRITING guards temp-index commits, job edits included; titles._LOCK guards titles.json; settings._SEEN_LOCK the agent.toml texts settings has seen; the changes locks the reconstructed-files caches; Chats._lock the table of open chats; Chats._opening[session] one harness start per session; Chat._gate who is using a chat; Chat._cond events, replies and the process; Chat._write the harness's stdin; chat._SWITCH model and thinking switches; server._STARTS checking, spawning and claiming run-now, retry and resume starts, and opening a chat on a saved session; taumodels._ONE and _LOCK the models ask and its cache.](assets/architecture/locks.svg)
 
@@ -380,6 +393,8 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 | `taumodels._ONE` | thread lock | One `tau` models ask at a time, for any folder. `taumodels._LOCK` guards the cache and in-flight asks; a second request for the same folder waits on the first's `_Ask.done`. |
 | `server._STARTS` | thread lock | Run now, retry and resume (`start_run`): held only to check the targets are free, spawn the CLI and claim the job, session and retried run in `_CLAIMS`. The claims count as busy until the run has recorded its start (up to 15 s, outside the lock), so a double click gets 409 while other jobs, runs and agents start at once. Opening a chat on a saved session takes it too, to check no run is working there and mark the session in `_OPENING` until the chat is open. `run_prompt` doesn't take it. |
 | `Chats._lock` | thread lock | The server's chat table. |
+| `apps.Servers._lock` | thread lock | The table of server apps and whether the server is stopping, so two starts of one app at once start one process. |
+| `apps.Process.cond` | condition | One server app's state, last lines and flags (`exited`, `reaped`, `stopping`); held around every signal to its process group. |
 | `Chats._opening[session]` | thread lock per session | One harness start per session: a second open waits and gets the first's chat. |
 | `Chat._gate` | condition | The chat gate: `_holder` (a command holding the chat), `_users` (requests in flight), `_waiting`. |
 | `Chat._cond` | condition | Events, replies, the current process and its generation, `closed`. |
@@ -424,6 +439,7 @@ The full tables are in the API reference: [chat commands](reference/api.md#chat-
 - **Claude Code agents run with full permissions.** `Claude.permission_mode` is `bypassPermissions`, passed on every Claude command line, in chats and unattended runs alike: nothing asks for approval. A chat also turns off its ask-the-user tool and permission prompts (`Claude.STREAM`), and `ClaudeStream` refuses any request Claude Code sends tlon.
 - **tlon never touches Claude credentials.** It doesn't read, store or pass them, and never sets `ANTHROPIC_API_KEY` (with `-p`, a set key would win over the subscription): Claude Code runs on whatever account `claude` is signed into, with tlon's own environment. A chat's `account` reports only the plan and provider, never the email.
 - **The server only answers this Mac's user.** `make_server` binds `127.0.0.1`; `Handler._host_ok` rejects `Host` headers that don't name `127.0.0.1` or `localhost` (DNS rebinding), on any port, since an SSH tunnel's local port may differ; `_token_ok` compares the token with `hmac.compare_digest`. CORS is `*`: the token, not the origin, grants access. `serve.json` is written with mode 0600. `/image` refuses a token in `?token=` (header only) and never serves `.git`, `~/.ssh`, `~/.gnupg`, `~/Library` or Photos libraries (`images.under`). `/raw` and `/dir` check the path on the opened file descriptor, so a swapped link can't lead out (`attachments.open_inside`); the skill routes (`skills`) apply the same checks with the skill's real folder as the root, so a linked skill's files are reachable but nothing beside them, and `/raw` sends HTML, XML and JavaScript with a `sandbox` CSP. `/files/download` (`server.download_file`) finds the agent folder holding an absolute path and applies `/raw`'s checks there.
+- **App servers run only while asked for, and never with tlon's token.** `apps.Servers.start` is the only way one starts (no autostart, no timer); each runs in its own process group with `tlon serve`'s environment minus `TLON_SERVE_TOKEN`, told to listen on `127.0.0.1` (`HOST`), and stops when idle, when asked and when `serve` exits (`stop_all`). A `page` is checked by `/raw`'s rules when `agent.toml` loads (`apps._check_page`: `attachments.relative`, then `inside`), so a page outside the agent's folder is a load error.
 - **Tests isolate the tlon home, `HOME` and the harnesses' folders.** See [Testing](#testing).
 
 #### Environment variables

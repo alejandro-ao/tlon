@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from tlon import (
     AgentError,
     __version__,
+    apps,
     attachments,
     changes,
     context,
@@ -1194,12 +1195,24 @@ def create_agent(body: dict) -> dict:
     return {**agent_status(agent.name), **result}
 
 
-def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None):
+def agent_apps(servers: apps.Servers | None, action: str, name: str, *args):
+    """`apps.Servers.<action>` on the agent (and app); its refusals with a `reason`."""
+    agent = _agent(name)
+    try:
+        return getattr(servers or apps.Servers(), action)(agent, *args)
+    except apps.Refused as exc:
+        raise HTTPError(exc.code, str(exc), reason=exc.reason) from None
+
+
+def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None,
+         app_servers: apps.Servers | None = None):
     """The JSON for a POST under /api/v1."""
     query = query or {}
     match parts:
         case ["agents"]:
             return create_agent(body)
+        case ["agents", name, "apps", app_id, ("start" | "stop" | "touch") as action]:
+            return agent_apps(app_servers, action, name, app_id)
         case ["agents", name, "files", ("diff" | "merge") as action]:
             work = context.preview if action == "diff" else context.merge
             return _context(work, _agent(name), _path(query), body)
@@ -1436,7 +1449,7 @@ def _model_chat(chats: Chats, chat_id: str) -> Chat:
 
 
 def route(parts: list[str], query: dict, chats: Chats | None = None,
-          max_upload: int = attachments.DEFAULT_LIMIT):
+          max_upload: int = attachments.DEFAULT_LIMIT, app_servers: apps.Servers | None = None):
     """The JSON for a GET under /api/v1; `parts` are the path segments after it."""
     match parts:
         case []:
@@ -1457,6 +1470,13 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return agent_file(name, _path(query))
         case ["agents", name, "settings"]:
             return agent_settings(name)
+        case ["agents", name, "apps"]:
+            return {"apps": agent_apps(app_servers, "items", name)}
+        case ["agents", name, "apps", app_id]:
+            return agent_apps(app_servers, "item", name, app_id)
+        case ["agents", name, "apps", app_id, "log"]:
+            return agent_apps(app_servers, "log", name, app_id,
+                              _int(query, "lines", apps.LOG_LINES, 1, apps.MAX_LOG_LINES))
         case ["tau", "models"]:
             return tau_models(query)
         case ["agents", name, "dir"]:
@@ -1519,6 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "tlon"
     token = ""  # set by make_server
     chats: Chats
+    app_servers: apps.Servers
     max_upload = attachments.DEFAULT_LIMIT
     upload_timeout = 60  # seconds without bytes before an upload is dropped
 
@@ -1628,7 +1649,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._token_ok(None):  # a token in a URL can leak (history, logs, the DOM)
                 return self._send(401, {"error": "send the token in the Authorization header"})
             return self._image(parts[1], query.get("path", [""])[0])
-        self._answer(200, lambda: route(parts, query, self.chats, self.max_upload))
+        self._answer(200, lambda: route(parts, query, self.chats, self.max_upload,
+                                        self.app_servers))
 
     def _body(self) -> dict:
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -1651,7 +1673,8 @@ class Handler(BaseHTTPRequestHandler):
         parts, query = started
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
             return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
-        self._answer(post_status(parts), lambda: post(self.chats, parts, self._body(), query))
+        self._answer(post_status(parts),
+                     lambda: post(self.chats, parts, self._body(), query, self.app_servers))
 
     def do_PUT(self):
         started = self._start()
@@ -1820,9 +1843,11 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(port: int, token: str, chats: Chats | None = None,
-                max_upload: int = attachments.DEFAULT_LIMIT) -> Server:
+                max_upload: int = attachments.DEFAULT_LIMIT,
+                app_servers: apps.Servers | None = None) -> Server:
     handler = type("TokenHandler", (Handler,), {"token": token, "chats": chats or Chats(),
-                                                "max_upload": max_upload})
+                                                "max_upload": max_upload,
+                                                "app_servers": app_servers or apps.Servers()})
     try:
         return Server(("127.0.0.1", port), handler)
     except OSError as exc:
@@ -1854,14 +1879,18 @@ def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
+    # A closed terminal too (unless started with nohup), so the app servers it started stop.
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        for sig in (signal.SIGTERM, signal.SIGINT):  # a second signal mustn't cut cleanup short
-            signal.signal(sig, signal.SIG_IGN)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # a second one mustn't
+            signal.signal(sig, signal.SIG_IGN)  # cut cleanup short
         server.server_close()
+        server.RequestHandlerClass.app_servers.stop_all()  # apps never outlive the server
         server.RequestHandlerClass.chats.close_all()  # ends each chat's run record
         try:
             if json.loads(file.read_text()).get("pid") == os.getpid():

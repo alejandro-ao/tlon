@@ -14,6 +14,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when the scheduler runs a job | No |
 | `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |
+| `logs/<agent>/apps/<id>.log` | Output of a server [app](agent-toml.md#appsid) since `tlon serve` last started it | No |
 | `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), `search.db` (the [search](api.md#the-index) index), and `schedules.json` (when each job was last installed or unpaused, and the time it last ran for, so a [missed time](../guides/jobs.md#when-the-machine-was-off) runs once) | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs on macOS (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon.<agent>.<job>.service`, `.timer` | Generated systemd jobs on Linux (outside the home) | Let `tlon schedule` manage them |
