@@ -138,6 +138,18 @@ A **job** is a prompt on a schedule, defined in `agent.toml`. Every agent made w
 
 The jobs in the manifests are the only definition. Change a schedule, run `tlon schedule`, and the scheduler is updated. `tlon jobs` warns when the two are out of sync. `tlon pause` skips a job's scheduled runs without touching the scheduler. A job whose time passed while the machine was off runs once when it's back, for the latest time it missed ([details](guides/jobs.md#when-the-machine-was-off)).
 
+## App
+
+An **app** is something an agent made for you to open from tlon-app: an HTML page in its folder, such as a monthly report, or a small web server, such as a dashboard. The agent declares it in `agent.toml`:
+
+```toml
+[apps.dashboard]
+title = "Finance dashboard"
+server = "uv run dashboard/server.py"
+```
+
+`tlon serve` starts a server app only when you open it, on a free port of `127.0.0.1`, and stops it when you've left it alone for 10 minutes or when `tlon serve` exits. See [`[apps.<id>]`](reference/agent-toml.md#appsid) and the [API](reference/api.md#apps).
+
 ## Dreaming
 
 **Dreaming** is a job pattern, not a CLI feature. Once a day an agent reviews its own identity files. It removes duplicate rules, rewrites lessons concisely, prunes stale entries and learns from recent results, then makes one commit named `DREAM(<agent>): <summary>`. Because agents edit their own instructions with no approval step, a daily cleanup keeps their context small and consistent. A future [eval step](https://github.com/alejandro-ao/tlon/issues/2) will catch it if a dream makes an agent worse.

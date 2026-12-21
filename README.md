@@ -55,6 +55,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | **Harness** | The coding agent that does the work: Tau, pi or Claude Code from the CLI; Tau or Claude Code for chats from apps. |
 | **Run** | One conversation with an agent. Every run gets an id, and `tlon resume <id>` reopens it. |
 | **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd starts it, even if no terminal is open. |
+| **App** | A page or small web server an agent declares in `agent.toml`, opened from tlon-app. `tlon serve` runs a server only while you use it. |
 
 How the code is organised (modules, run and chat lifecycles, locks, git and safety rules) is in [Architecture](docs/architecture.md).
 
