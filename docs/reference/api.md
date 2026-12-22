@@ -1163,7 +1163,7 @@ A server has `command` (as written) and:
 | `status` | `stopped`: not running (not started since `tlon serve` started, stopped, idle, or it exited with 0). `starting`: started, its port doesn't accept connections yet. `running`: it does. `failed`: it exited before it listened, didn't listen within 30 seconds (then it's stopped), or exited with an error later. |
 | `port` | Its port on `127.0.0.1` while it's `starting` or `running`; else `null`. A new start picks a new one. |
 | `started_at`, `last_used` | Its latest start, and its latest start or touch; kept after it stops. `null` if it hasn't started since `tlon serve` did. |
-| `exit_code` | Once it has ended: its exit code, or minus the signal that ended it (`-15` after a stop, `-9` if it had to be killed). 127 if the command wasn't found. |
+| `exit_code` | Once it has ended: its exit code, or minus the signal that ended it (`-15` after a stop, `-9` if it had to be killed). A command that handles the stop itself ends with its own code: `uv run` gives 143. 127 if the command wasn't found. |
 | `last_lines` | Only when `failed`: its last 20 lines of output. tlon's own lines start with `tlon: `, such as `tlon: exited with 1 before it was ready`. |
 
 How `tlon serve` runs a server app:

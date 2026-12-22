@@ -20,6 +20,7 @@ Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the h
 | `--title <text>` | The name apps show (`title` in agent.toml), any text. Default: the name, which stays the agent's id and folder. |
 | `--path <folder>` | Create it in `<folder>`, in its own git repository, and register it. It gets a copy of the dreaming skill instead of a link. |
 | `--no-dream` | Don't add the daily `dream` job. |
+| `--harness {tau,pi,claude}` | The harness it runs on. Default: config.toml's `[defaults] harness`, else `tau`. |
 | `--model <model>` | Its model, written to `[models]` for its harness (Tau: `provider/id`, e.g. `huggingface/moonshotai/Kimi-K3`). Default: config.toml's `[defaults] models`, else the harness's own. |
 | `--thinking <level>` | Tau's thinking level (`thinking` in agent.toml): `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Tau agents only. |
 
