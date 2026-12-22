@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300" width="800" height="300" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 384" width="800" height="384" role="img" aria-labelledby="title desc">
   <title id="title">What agent.toml decides</title>
-  <desc id="desc">An agent.toml names the agent, its harness and model, its context files and its jobs. The harness and model shape the command line tlon builds, the context files are passed to the harness at every start, and the jobs become launchd entries.</desc>
+  <desc id="desc">An agent.toml names the agent, its harness and model, its context files, its jobs, and its apps and databases. The harness and model shape the command line tlon builds, the context files are passed to the harness at every start, the jobs become launchd or systemd entries, and apps can open the declared apps and databases.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
     .h { font-size: 14px; font-weight: 600; }
@@ -14,15 +14,16 @@
       <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
     </marker>
   </defs>
-  <rect x="1" y="1" width="798" height="298" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="1" y="1" width="798" height="382" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
 
   <!-- the file -->
-  <rect x="30" y="28" width="420" height="244" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="30" y="28" width="420" height="328" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
   <text x="46" y="52" class="h">agent.toml</text>
   <rect x="40" y="94" width="5" height="18" rx="2" fill="#4f46e5"/>
   <rect x="40" y="116" width="5" height="18" rx="2" fill="#0d9488"/>
   <rect x="40" y="146" width="5" height="40" rx="2" fill="#4f46e5"/>
   <rect x="40" y="198" width="5" height="62" rx="2" fill="#d97706"/>
+  <rect x="40" y="272" width="5" height="70" rx="2" fill="#16a34a"/>
   <g class="m">
     <text class="m" x="54" y="84">name = "content-bot"</text>
     <text class="m" x="54" y="107"><tspan style="fill:#4338ca;font-weight:600">harness</tspan> = "tau"</text>
@@ -32,19 +33,25 @@
     <text class="m" x="54" y="211"><tspan style="fill:#b45309;font-weight:600">[jobs.dream]</tspan></text>
     <text class="m" x="54" y="233">schedule = "daily 07:00"</text>
     <text class="m" x="54" y="255">prompt = "Dream: follow the…"</text>
+    <text class="m" x="54" y="285"><tspan style="fill:#15803d;font-weight:600">[apps.report]</tspan></text>
+    <text class="m" x="54" y="307">page = "outputs/report.html"</text>
+    <text class="m" x="54" y="333"><tspan style="fill:#15803d;font-weight:600">[data.finance]</tspan>  path = "…"</text>
   </g>
 
   <!-- what it decides -->
-  <rect x="480" y="40" width="290" height="62" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
-  <text x="496" y="64" class="h">Which harness and model</text>
-  <text x="496" y="86" class="s">the command line tlon builds</text>
+  <rect x="480" y="34" width="290" height="62" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="496" y="58" class="h">Which harness and model</text>
+  <text x="496" y="80" class="s">the command line tlon builds</text>
 
-  <rect x="480" y="124" width="290" height="62" rx="12" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
-  <text x="496" y="148" class="h">Which files to load</text>
-  <text x="496" y="170" class="s">passed to the harness at every start</text>
+  <rect x="480" y="114" width="290" height="62" rx="12" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="496" y="138" class="h">Which files to load</text>
+  <text x="496" y="160" class="s">passed to the harness at every start</text>
 
-  <rect x="480" y="208" width="290" height="62" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-  <text x="496" y="232" class="h">Which jobs, and when</text>
-  <text x="496" y="254" class="s">tlon schedule makes launchd entries</text>
+  <rect x="480" y="194" width="290" height="62" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="496" y="218" class="h">Which jobs, and when</text>
+  <text x="496" y="240" class="s">tlon schedule tells launchd or systemd</text>
 
+  <rect x="480" y="274" width="290" height="62" rx="12" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="496" y="298" class="h">What apps can open</text>
+  <text x="496" y="320" class="s">pages, small servers and databases</text>
 </svg>

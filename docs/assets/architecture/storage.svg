@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 576" width="800" height="576" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 644" width="800" height="644" role="img" aria-labelledby="title desc">
   <title id="title">What tlon stores, and where</title>
-  <desc id="desc">The tlon home splits into files kept in git (config.toml, USER.md, shared skills, agents) and machine-local files that .gitignore leaves out (runs.jsonl, paused.json, titles.json, logs and .cache with serve.json, search.db, lock files and Claude plugin folders). Outside the home: launchd plists, harness sessions, temporary Tau homes and exports.</desc>
+  <desc id="desc">The tlon home splits into files kept in git (config.toml, USER.md, shared skills, agents) and machine-local files that .gitignore leaves out (runs.jsonl, paused.json, titles.json, logs and .cache with serve.json, search.db, schedules.json, lock files and Claude plugin folders). The agent's data folder of databases is ignored too. Outside the home: launchd plists or systemd units, harness sessions, temporary Tau homes and exports.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
     .h { font-size: 14px; font-weight: 600; }
@@ -8,35 +8,39 @@
     .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
     .tree { stroke: #cbd5e1; stroke-width: 1.2; fill: none; }
   </style>
-  <rect x="1" y="1" width="798" height="574" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="1" y="1" width="798" height="642" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
 
   <text x="30" y="40" class="m" font-weight="600" style="font-size:14px">~/.tlon/</text>
   <text x="104" y="40" class="s">the tlon home (TLON_HOME)</text>
 
   <!-- in git -->
-  <rect x="30" y="54" width="360" height="272" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+  <rect x="30" y="54" width="360" height="320" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
   <text x="46" y="78" class="h">In git</text>
-  <path class="tree" d="M52,90 V302"/>
+  <path class="tree" d="M52,90 V198"/>
   <path class="tree" d="M52,102 H62 M52,126 H62 M52,150 H62 M52,174 H62 M52,198 H62"/>
   <text x="66" y="106" class="m">.gitignore</text>
   <text x="66" y="130" class="m">config.toml</text>
   <text x="66" y="154" class="m">USER.md</text>
   <text x="66" y="178" class="m">shared/skills/dreaming/</text>
   <text x="66" y="202" class="m">agents/content-bot/</text>
-  <path class="tree" d="M80,208 V302 M80,222 H90 M80,246 H90 M80,270 H90 M80,294 H90"/>
+  <path class="tree" d="M80,208 V346 M80,222 H90 M80,246 H90 M80,270 H90 M80,294 H90 M80,318 H90 M80,342 H90"/>
   <text x="94" y="226" class="m">agent.toml, *.md</text>
   <text x="94" y="250" class="m">.agents/skills/</text>
   <text x="94" y="274" class="m">outputs/</text>
   <text x="168" y="274" class="s">ignores itself</text>
   <text x="94" y="298" class="m">attachments/</text>
   <text x="196" y="298" class="s">ignores itself</text>
+  <text x="94" y="322" class="m">apps/&lt;id&gt;/</text>
+  <text x="196" y="322" class="s">code of its apps</text>
+  <text x="94" y="346" class="m">data/</text>
+  <text x="196" y="346" class="s">databases; in its .gitignore</text>
   <text x="246" y="226" class="s">agent commits</text>
   <text x="246" y="154" class="s">your profile</text>
 
   <!-- local -->
-  <rect x="410" y="54" width="360" height="272" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="410" y="54" width="360" height="320" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="426" y="78" class="h">Machine-local: in .gitignore</text>
-  <path class="tree" d="M432,90 V290"/>
+  <path class="tree" d="M432,90 V222"/>
   <path class="tree" d="M432,102 H442 M432,126 H442 M432,150 H442 M432,174 H442 M432,222 H442"/>
   <text x="446" y="106" class="m">runs.jsonl</text>
   <text x="560" y="106" class="s">every run's start, notes, end</text>
@@ -45,28 +49,32 @@
   <text x="446" y="154" class="m">titles.json</text>
   <text x="560" y="154" class="s">titles you set</text>
   <text x="446" y="178" class="m">logs/&lt;agent&gt;/</text>
-  <text x="446" y="198" class="s">run, chat and job logs</text>
+  <text x="446" y="198" class="s">run, chat and job logs; apps/&lt;id&gt;.log</text>
   <text x="446" y="226" class="m">.cache/</text>
   <text x="510" y="226" class="s">rebuildable</text>
-  <path class="tree" d="M460,232 V302 M460,246 H470 M460,270 H470 M460,294 H470"/>
+  <path class="tree" d="M460,232 V318 M460,246 H470 M460,270 H470 M460,294 H470 M460,318 H470"/>
   <text x="474" y="250" class="m">serve.json</text>
   <text x="600" y="250" class="s">API URL and token, 0600</text>
   <text x="474" y="274" class="m">search.db</text>
   <text x="600" y="274" class="s">search index</text>
-  <text x="474" y="298" class="m">*.lock, claude-plugins/</text>
+  <text x="474" y="298" class="m">schedules.json</text>
+  <text x="600" y="298" class="s">jobs' last times</text>
+  <text x="474" y="322" class="m">*.lock, claude-plugins/</text>
 
   <!-- outside -->
-  <rect x="30" y="346" width="740" height="206" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
-  <text x="46" y="370" class="h">Outside the home</text>
-  <text x="46" y="400" class="m">~/Library/LaunchAgents/com.alejandro.tlon.*.plist</text>
-  <text x="470" y="400" class="s">one per job, written by tlon schedule</text>
-  <text x="46" y="428" class="m">~/.tau/sessions/</text>
-  <text x="470" y="428" class="s">sessions saved by each harness,</text>
-  <text x="46" y="448" class="m">~/.pi/agent/sessions/  ~/.claude/projects/</text>
-  <text x="470" y="448" class="s">read by tlon for threads</text>
-  <text x="46" y="476" class="m">$TMPDIR/tlon-tau-*</text>
-  <text x="470" y="476" class="s">scratch Tau homes for the models list</text>
-  <text x="46" y="504" class="m">~/Downloads/&lt;title&gt;.html</text>
-  <text x="470" y="504" class="s">chat exports</text>
-  <text x="46" y="536" class="s">Plus whatever the agents write elsewhere, and their own git repositories when kept outside the home.</text>
+  <rect x="30" y="394" width="740" height="226" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+  <text x="46" y="418" class="h">Outside the home</text>
+  <text x="46" y="446" class="m">~/Library/LaunchAgents/com.alejandro.tlon.*.plist</text>
+  <text x="470" y="446" class="s">macOS: one per job, by tlon schedule</text>
+  <text x="46" y="468" class="m">~/.config/systemd/user/tlon.*.service, .timer</text>
+  <text x="470" y="468" class="s">Linux: a pair per job</text>
+  <text x="46" y="496" class="m">~/.tau/sessions/</text>
+  <text x="470" y="496" class="s">sessions saved by each harness,</text>
+  <text x="46" y="516" class="m">~/.pi/agent/sessions/  ~/.claude/projects/</text>
+  <text x="470" y="516" class="s">read by tlon for threads</text>
+  <text x="46" y="544" class="m">$TMPDIR/tlon-tau-*</text>
+  <text x="470" y="544" class="s">scratch Tau homes for the models list</text>
+  <text x="46" y="572" class="m">~/Downloads/&lt;title&gt;.html</text>
+  <text x="470" y="572" class="s">chat exports</text>
+  <text x="46" y="604" class="s">Plus whatever the agents write elsewhere, and their own git repositories when kept outside the home.</text>
 </svg>
