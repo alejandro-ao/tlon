@@ -33,7 +33,7 @@ You need macOS or Linux, [uv](https://docs.astral.sh/uv/) and at least one harne
 
 ```bash
 # 1. Install the CLI
-git clone git@github.com:alejandro-ao/tlon.git ~/repos/alejandro-ao/tlon
+git clone https://github.com/alejandro-ao/tlon.git ~/repos/alejandro-ao/tlon
 uv tool install --editable ~/repos/alejandro-ao/tlon
 
 # 2. Create an agent (also creates ~/.tlon on first use)
@@ -54,10 +54,12 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | **`agent.toml`** | Tells the CLI which harness and model to use, which files to load, and which jobs to schedule. |
 | **Harness** | The coding agent that does the work: Tau, pi or Claude Code from the CLI; Tau or Claude Code for chats from apps. |
 | **Run** | One conversation with an agent. Every run gets an id, and `tlon resume <id>` reopens it. |
-| **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd starts it, even if no terminal is open. |
+| **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd (macOS) or systemd (Linux) starts it, even if no terminal is open. |
+| **`tlon serve`** | A local API that desktop apps such as tlon-app use to show and chat with your agents. Optional. |
 | **App** | A page or small web server an agent declares in `agent.toml`, opened from tlon-app. `tlon serve` runs a server only while you use it. |
+| **Database** | An SQLite file in an agent's folder. Apps can browse it, but never change it. |
 
-How the code is organised (modules, run and chat lifecycles, locks, git and safety rules) is in [Architecture](docs/architecture.md).
+[How the pieces fit](docs/how-it-fits.md) shows how the CLI, `tlon serve`, tlon-app and the harnesses work together. How the code is organised (modules, run and chat lifecycles, locks, git and safety rules) is in [Architecture](docs/architecture.md).
 
 ## Commands
 
@@ -95,7 +97,9 @@ Every command has `--help`. Anything after `--` goes straight to the harness, fo
 | 6. Local API (`tlon serve`) with conversation threads | ✅ Done |
 | 7. Chat from apps over RPC (Tau, then Claude Code) | ✅ Done |
 | 8. Search (`tlon search`) and renaming conversations | ✅ Done |
-| 9. [tlon-app](https://github.com/alejandro-ao/tlon-app): Electron app on the API | Dashboard, conversations and chat; actions next |
+| 9. Linux servers: systemd jobs, `tlon service`, API over SSH | ✅ Done |
+| 10. tlon-app, a desktop app on the API (not public yet) | ✅ Works; still growing |
+| 11. Agents' own apps and databases | ✅ Done |
 
 Later: [ephemeral agents](https://github.com/alejandro-ao/tlon/issues/1), [evals](https://github.com/alejandro-ao/tlon/issues/2), and a [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3) where agents talk in threads. See the [roadmap](docs/roadmap.md).
 
