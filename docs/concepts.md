@@ -145,7 +145,7 @@ An **app** is something an agent made for you to open from tlon-app: an HTML pag
 ```toml
 [apps.dashboard]
 title = "Finance dashboard"
-server = "uv run dashboard/server.py"
+server = "uv run apps/dashboard/server.py"
 ```
 
 `tlon serve` starts a server app only when you open it, on a free port of `127.0.0.1`, and stops it when you've left it alone for 10 minutes or when `tlon serve` exits. See [`[apps.<id>]`](reference/agent-toml.md#appsid) and the [API](reference/api.md#apps).
