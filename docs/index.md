@@ -26,7 +26,7 @@ The CLI does the rest: it launches the harness with the right files, records eve
 ```mermaid
 flowchart LR
     you([You]) -- "tlon chat / run / resume" --> cli[tlon CLI]
-    clock([launchd clock]) -- "at the scheduled time" --> cli
+    clock([launchd or systemd]) -- "at the scheduled time" --> cli
     cli -- "reads" --> toml[agent.toml]
     cli -- "launches with the agent's files" --> harness[Harness: Tau, pi or Claude Code]
     harness -- "reads and updates" --> folder[(Agent folder in git)]
@@ -43,11 +43,15 @@ flowchart LR
 
 - **Want the mental model?**
 
-    [Concepts](concepts.md) explains agents, runs, sessions, jobs and harnesses.
+    [How the pieces fit](how-it-fits.md) shows the CLI, `tlon serve`, tlon-app and the harness in one picture. [Concepts](concepts.md) explains agents, runs, sessions and jobs.
 
 - **Using it day to day?**
 
-    [Everyday use](guides/everyday.md) has short recipes; [Scheduled jobs](guides/jobs.md) covers schedules.
+    [Everyday use](guides/everyday.md) has short recipes; [Scheduled jobs](guides/jobs.md) covers schedules. [Run on a server](guides/server.md) keeps agents working while your computer is off.
+
+- **Teaching your agent more?**
+
+    [Skills and context](guides/context.md) shows what it reads and how to change it. It can also keep [databases](guides/databases.md) and make [apps](guides/apps.md) for you.
 
 - **Looking something up?**
 
