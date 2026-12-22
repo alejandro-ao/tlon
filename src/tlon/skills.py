@@ -82,7 +82,11 @@ def shared_by(agent_name: str, found: Path, known: dict[str, list[str]] | None =
 
 def listing(agent: Agent, skill: str, path: str, offset: int = 0) -> dict:
     """GET /skills/<skill>/dir: a folder of the skill, as `/dir` lists the agent's."""
-    root = folder(agent, skill)
+    return list_in(folder(agent, skill), skill, path, offset)
+
+
+def list_in(root: Path, skill: str, path: str, offset: int = 0) -> dict:
+    """A folder of the skill whose folder is `root`."""
     try:
         return {**folders.listing(root, path, offset), "skill": skill}
     except attachments.Outside:
@@ -93,7 +97,11 @@ def listing(agent: Agent, skill: str, path: str, offset: int = 0) -> dict:
 
 def open_file(agent: Agent, skill: str, path: str) -> tuple[BinaryIO, Path]:
     """A file of the skill opened for reading, and its real path, checked by its fd."""
-    root = folder(agent, skill)
+    return open_in(folder(agent, skill), skill, path)
+
+
+def open_in(root: Path, skill: str, path: str) -> tuple[BinaryIO, Path]:
+    """A file of the skill whose folder is `root`, as `open_file`."""
     try:
         return attachments.open_file(root, path)
     except attachments.Linked:

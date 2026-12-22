@@ -37,6 +37,7 @@ from tlon import (
     __version__,
     apps,
     attachments,
+    autocontext,
     changes,
     context,
     create,
@@ -310,6 +311,21 @@ def _skill(work, name: str, skill: str, *args):
     except OSError:  # its message may name the real path: say only what was asked
         raise HTTPError(500, f"couldn't read {args[0] if args else skill!r}",
                         reason="unreadable") from None
+
+
+def _auto(work, name: str, path: str, *args):
+    """Run an `autocontext` function on one of the things the agent reads automatically, its
+    refusals as this module's errors."""
+    try:
+        return _context(work, _agent(name), path, *args)
+    except skills.NotFound as exc:
+        raise HTTPError(404, str(exc), reason="missing") from None
+    except skills.Outside as exc:
+        raise HTTPError(403, str(exc), reason=exc.reason) from None
+    except OSError:  # its message may name the real path: say only what was asked
+        verb = "save" if work is autocontext.save else "read"
+        raise HTTPError(500, f"couldn't {verb} {path!r}", reason="failed" if verb == "save"
+                        else "unreadable") from None
 
 
 def _data(work, name: str, *args):
@@ -1376,6 +1392,8 @@ def put(parts: list[str], body: dict, query: dict):
             return _context(context.save, _agent(name), _path(query), body)
         case ["agents", name, "skills", skill, "files"]:
             return _skill(skills.save, name, skill, _path(query), body)
+        case ["agents", name, "context", "auto"]:
+            return _auto(autocontext.save, name, _path(query), body)
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
         case ["settings"]:
@@ -1486,6 +1504,11 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
                           _int(query, "offset", 0, 0, 10**9))
         case ["agents", name, "skills", skill, "files"]:
             return _skill(skills.read, name, skill, _path(query))
+        case ["agents", name, "context", "auto"]:
+            return _auto(autocontext.read, name, _path(query))
+        case ["agents", name, "context", "auto", "dir"]:
+            return _auto(autocontext.listing, name, _path(query),
+                         _int(query, "offset", 0, 0, 10**9))
         case ["agents", name, "paths"]:
             return mentions.search(agent_folder(name), query.get("q", [""])[0],
                                    _int(query, "limit", mentions.DEFAULT_LIMIT, 1,

@@ -236,6 +236,7 @@ class Chat:
         self._gen = 0
         self._ended = False  # `closed` event sent
         self._context: dict[str, fingerprints.Seen] | None = None
+        self._auto: dict[str, fingerprints.Seen] | None = None  # read automatically
         self.started_at: str | None = None  # when the current process started
         self._untitled = False  # its next message names the conversation (set once started)
         self._naming = False  # waiting for the harness's name for the session (`sessionName`)
@@ -250,6 +251,7 @@ class Chat:
             self._read_levels()
             self.driver.read_tools()
             self._context = fingerprints.snapshot(self.agent)  # never fails
+            self._auto = fingerprints.auto_snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
             recalled = None  # the level picked in this conversation, if its session forgets
@@ -758,6 +760,7 @@ class Chat:
         self._read_levels()
         self._read_tools()
         self._context = fingerprints.snapshot(agent)  # never fails
+        self._auto = fingerprints.auto_snapshot(agent)  # never fails
 
     def _retire(self) -> None:
         """Stop the process without ending the chat: from here its reader only drains it to
@@ -915,6 +918,8 @@ class Chat:
     def info(self) -> dict:
         before = self._context
         now = fingerprints.snapshot(self.agent) if before is not None else None
+        auto = self._auto
+        auto_now = fingerprints.auto_snapshot(self.agent) if auto is not None else None
         return {"chat_id": self.id, "agent": self.agent.name, "harness": self.harness.name,
                 "session_id": self.session_id, "model": self.model, "thinking": self.thinking,
                 "busy": self.busy, "running": self.running, "closed": self.closed,
@@ -922,6 +927,7 @@ class Chat:
                 "started_at": self.started_at,
                 "context_changed": fingerprints.changed(self.agent, before, now),
                 "context_read": fingerprints.read(before, now),
+                "context_auto": fingerprints.auto(auto, auto_now),
                 "subagents_enabled": self.subagents_enabled,
                 "subagents": self.running_subagents(),
                 "capabilities": self.capabilities(), "account": self.driver.account,
