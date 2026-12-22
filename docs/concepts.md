@@ -93,6 +93,8 @@ Each harness loads an agent a little differently:
 
 pi reads its own `APPEND_SYSTEM.md` only when no `--append-system-prompt` is passed, so with the note on, a pi agent never gets it; Tau always reads its own. Claude Code keeps a session's system prompt from its first request (`--system-prompt-snapshot`), so a resumed session doesn't see a change to the note, or to the context files, until it's compacted.
 
+Tau also loads your own files for every agent: `AGENTS.md` and `skills/` in `~/.agents` and `~/.tau`, and `AGENTS.md` in the folders above the agent's, up to its project's root. A chat in the app says which ones it read ([What it reads automatically](reference/api.md#what-it-reads-automatically)).
+
 Claude Code also loads your own Claude setup (your `~/.claude/CLAUDE.md`, plugins and hooks), as it does in any folder.
 
 Claude Code runs on whatever account `claude` is signed into (your subscription, or an API key you set up for it), with the environment tlon has. tlon never reads, stores or passes Claude credentials, and never sets `ANTHROPIC_API_KEY`. In a chat from an app, Claude Code's ask-the-user tool is off (`--disallowedTools AskUserQuestion`), so it never waits for an answer the app can't give; its own subagents (the `Task` tool) show as plain tool calls.

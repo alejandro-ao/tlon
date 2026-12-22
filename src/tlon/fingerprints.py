@@ -8,6 +8,9 @@ Only regular files are read (never a FIFO or a device), and at most BIG bytes of
 larger file counts by its size and time. Links are followed, as the harness follows them:
 context files and skills shared between agents are links to files outside the folder.
 Fingerprinting never fails: what can't be read is unknown (`changed: null`).
+
+What the agent reads automatically besides those (`autocontext`) is kept in a snapshot of its
+own (`auto_snapshot`), so it never shows among the agent's own files.
 """
 
 import functools
@@ -17,6 +20,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from tlon import autocontext
 from tlon.manifest import Agent
 
 BIG = 1024 * 1024
@@ -28,6 +32,7 @@ class Seen:
     signature: tuple | None  # (device, inode, size, mtime_ns); None: unreadable
     digest: str | None  # of the content; None: unknown
     skill: str | None = None  # the skill's name, for a skill
+    source: str | None = None  # tlon | global, for what's read automatically
 
 
 def _name(root: Path, path: Path) -> str:
@@ -85,16 +90,24 @@ def _digest(path: str, signature: tuple) -> str | None:
     return sha.hexdigest()
 
 
+def _seen(path: Path, skill: str | None, source: str | None = None) -> Seen:
+    signature = _signature(path)
+    return Seen(signature, _digest(str(path), signature) if signature else None, skill, source)
+
+
 def snapshot(agent: Agent) -> dict[str, Seen] | None:
     """The agent's context files and skills as they are now; None if they can't be listed."""
     try:
-        found = {}
-        for name, path, skill in entries(agent):
-            signature = _signature(path)
-            digest = _digest(str(path), signature) if signature else None
-            found[name] = Seen(signature, digest, skill)
-        return found
+        return {name: _seen(path, skill) for name, path, skill in entries(agent)}
     except Exception:  # never fail opening or reloading a chat over this
+        return None
+
+
+def auto_snapshot(agent: Agent) -> dict[str, Seen] | None:
+    """What the agent reads automatically, as it is now; None if it can't be listed."""
+    try:
+        return {i.path: _seen(i.file, i.skill, i.source) for i in autocontext.items(agent)}
+    except Exception:  # as `snapshot`
         return None
 
 
@@ -138,3 +151,16 @@ def read(before: dict[str, Seen] | None, now: dict[str, Seen] | None) -> list[di
     return [marked.get(name) or {"path": name, "changed": None,
                                  **({"skill": seen.skill} if seen.skill else {})}
             for name, seen in before.items()]
+
+
+def auto(before: dict[str, Seen] | None, now: dict[str, Seen] | None) -> list[dict] | None:
+    """What a process read automatically when it started, marked as `read` marks it, and what
+    it would read as well if it started now (`added: true`): the tlon note, files, then skills
+    by name. None if `before` is unknown."""
+    if before is None:
+        return None
+    found = [{**e, "source": before[e["path"]].source} for e in read(before, now)]
+    found += [{"path": name, "source": seen.source, "changed": True, "added": True,
+               **({"skill": seen.skill} if seen.skill else {})}
+              for name, seen in (now or {}).items() if name not in before]
+    return sorted(found, key=lambda e: (e["source"] != "tlon", e.get("skill") or ""))
