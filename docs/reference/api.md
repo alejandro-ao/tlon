@@ -46,6 +46,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/runs?limit=100` | Its runs, newest first (`limit` 1–1000) |
 | `/api/v1/agents/<name>/threads` | Its conversations, newest first |
 | `/api/v1/agents/<name>/files?path=MISSION.md` | One of its context files, or `skills/<skill>/SKILL.md`: `path`, `file`, `text`, `hash`, `editable`, `shared`, `link` (see [Context files](#context-files)) |
+| `/api/v1/agents/<name>/context/auto?path=workspace.md` | Something it reads automatically: `path`, `source`, `file`, `text`, `hash`, `editable`, `link`; with `/dir`, a global skill's folder (see [What it reads automatically](#what-it-reads-automatically)) |
 | `/api/v1/agents/<name>/context` | Its [context files and skills](#context-and-skills) with their last change, and its last dream |
 | `/api/v1/agents/<name>/history?path=MEMORY.md&limit=50` | The [commits that changed one file](#history-of-a-file), newest first |
 | `/api/v1/agents/<name>/commits?limit=20&by=dream&context=0` | [Commits that touch its files](#commits) (or, with `context=1`, its context files and skills), newest first |
@@ -569,12 +570,18 @@ A chat:
  "context_changed": ["AGENTS.md"],
  "context_read": [{"path": "AGENTS.md", "changed": true},
                   {"path": "MISSION.md", "changed": false},
-                  {"path": "skills/post", "skill": "post", "changed": false}]}
+                  {"path": "skills/post", "skill": "post", "changed": false}],
+ "context_auto": [{"path": "workspace.md", "source": "tlon", "changed": false},
+                  {"path": "~/.agents/AGENTS.md", "source": "global", "changed": false},
+                  {"path": "~/.agents/skills/web-search", "source": "global",
+                   "skill": "web-search", "changed": false}]}
 ```
 
 `model` is the model the chat uses now (`null` if the harness didn't say), `thinking` its thinking level (`null` if the harness didn't say). The model routes answer 400 for harnesses that can't switch models. `commands` are the [chat commands](#chat-commands) tlon runs for it (`[]` for a harness that has none), and `running` the one running now (`"compact"`, `"export"`, `"thinking"`, `"reload"`), else `null`. `context_changed` lists the agent's context files and skills (as in [`reload`](#reload)) that changed since its process started: what `/reload` would read again; `null` if tlon couldn't tell (it couldn't read them when the process started).
 
 `started_at` is when the chat's current process started (ISO 8601, UTC): when the chat opened, or its last [reload](#reload) (or restart after a stopped `/compact`). `context_read` is what that process read when it started, in the order the harness reads it: its context files, then each skill. Each item is shaped as in [`reload`](#reload): `{"path", "skill"?, "changed", "removed"?}`, where `changed` says whether it changed since (`null` if tlon can't tell) and `removed: true` marks one that's gone since. Files added since aren't in it (they show in `context_changed`). `context_read` is `null` if tlon couldn't tell what it read.
+
+`context_auto` is what the process read when it started besides the agent's own files: [what it reads automatically](#what-it-reads-automatically). `changed` and `removed` mean the same as in `context_read`; something it would read now but didn't at the start is listed too, with `changed: true` and `added: true`. tlon's note comes first, then global files, then global skills by name. `null` if tlon couldn't tell. These never show in `context_changed`, `context_read` or `reload`'s answer, though a reload does read them again. No event says that one changed: read the chat again.
 
 `subagents_enabled` says whether the agent may start [subagents](#subagents) now, as Tau says (`null` for a Tau without subagents); `subagents` lists the ones queued or running (summaries, oldest first). While any are, the chat counts as working: it isn't ended for being idle, and `/reload` (which would end them) is a 409 `busy`.
 
@@ -1554,6 +1561,46 @@ curl -H "Authorization: Bearer $TOKEN" \
 - `editable` is `false` for a file that isn't UTF-8 text or is over 1 MB (then `text` is its first MB and `hash` is `null`).
 - Everything stays in the skill's real folder: a path with `..` that leaves it, a link inside it that leads out, and anything in a `.git` folder are a 403 with `reason: "outside"` (a file with other hard links: `linked`), and nothing is read or written. A skill the agent doesn't have, or a missing file, is a 404 with `reason: "missing"`.
 - Saving takes the same body (`text`, `base`, `message`, `push`) and gives the same answers and 409 reasons as [saving a file](#save-a-file), with `skill` and `path` added. The commit is `<name>: <message>` with an `Edited-in: tlon-app` line, made in the repository that holds the file (the tlon home for the shared skills, the other repository for a skill linked from one), and only that file is in it: other agents' staged or unstaged work there stays as it is. A file git doesn't track can't be saved (409 `uncommitted`); a file outside git, or ignored by it, is written without a commit. `"push": true` pushes that repository.
+
+### What it reads automatically
+
+At every start an agent also reads things that aren't in its `agent.toml`. A chat lists them in [`context_auto`](#chat), and these routes open them:
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/agents/<name>/context/auto?path=` | One file's text. |
+| `GET /api/v1/agents/<name>/context/auto/dir?path=` | A folder of a global skill, shaped as [`/dir`](#listing-folders), plus `skill`. |
+| `PUT /api/v1/agents/<name>/context/auto?path=` | Saves a file in `~/.agents`: `{"text", "base"}`, where `base` is the `hash` you read. |
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:7777/api/v1/agents/content-bot/context/auto?path=~/.agents/AGENTS.md"
+```
+
+```json
+{"path": "~/.agents/AGENTS.md", "source": "global", "file": "/Users/you/.agents/AGENTS.md",
+ "text": "Be concise.\n", "hash": "5d1e…", "editable": true, "link": null}
+```
+
+What's listed, by `source`:
+
+- `tlon`: `workspace.md`, tlon's note on where files go, unless `agent.toml` has `workspace_prompt = false`. Every harness gets it.
+- `global`: what Tau loads by itself, so only for Tau agents (an agent on Claude Code or pi lists just the note):
+    - `AGENTS.md` in `~/.agents` and in Tau's folder (`~/.tau`, or `$TAU_HOME`), and Tau's `SYSTEM.md` and `APPEND_SYSTEM.md`.
+    - `AGENTS.md` in the folders above the agent's, from the project's root down (the nearest folder with a `.git`, `pyproject.toml`, `uv.lock`, `setup.py` or `package.json`).
+    - The same files in the agent's own `.tau/` folder, and `.agents/AGENTS.md`. The agent's `.tau/SYSTEM.md` replaces Tau's.
+    - Each skill in `skills/` in `~/.agents` and Tau's folder. A skill in `~/.agents` hides one of the same name in Tau's folder, and the agent's own skill hides both.
+
+A file that's already one of the agent's context files or skills isn't listed again. The list supposes that Tau trusts the agent's folder, as `context_read` does; [if it doesn't](../troubleshooting.md), Tau skips the files in the project.
+
+About the routes:
+
+- `path` is an item's `path` from `context_auto`, or a file in a listed skill's folder (`~/.agents/skills/web-search/scripts/go.py`). It starts with `~/`, or `/` if it's outside your home folder. A skill's own path means its `SKILL.md`; the answer's `path` says so. `/dir` gives every `path` in the same form.
+- Anything that isn't listed is a 404 with `reason: "missing"`. In a skill, the rules of [a skill's files](#a-skills-files) apply: what leads out of its folder is a 403 (`outside`, or `linked`).
+- `file` is where the file is on disk. `link` is the real file, or the skill's real folder, if a link leads elsewhere, else `null`.
+- `editable` is `true` only for UTF-8 text files of up to 1 MB that are really in `~/.agents`. The note, Tau's folder, the folders above the agent's, and links that lead out of `~/.agents` are read-only: saving is a 403 with `reason: "read_only"`. Over 1 MB, `text` is the first MB and `hash` is `null`.
+- Saving answers `{"path", "hash", "commit": null}`. It never makes a commit, even if a git repository holds the file, so there's no history or undo in tlon. If the file changed since `base`, it's a 409 with `reason: "changed"` and the new `hash`. It can't create files.
+- A global file changes every agent that reads it: say so before saving.
 
 ### Undo a change
 
