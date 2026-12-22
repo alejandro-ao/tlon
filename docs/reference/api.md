@@ -1124,7 +1124,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ```json
 {"id": "dashboard", "title": "Finance dashboard", "description": "Spending by month",
- "kind": "server", "data": ["finance"], "command": "uv run dashboard/server.py",
+ "kind": "server", "data": ["finance"], "command": "uv run apps/dashboard/server.py",
  "status": "running", "port": 51234, "started_at": "2026-12-21T10:02:11+00:00",
  "last_used": "2026-12-21T10:02:11+00:00", "exit_code": null}
 ```
@@ -1138,7 +1138,7 @@ Then open `http://127.0.0.1:51234/`.
 | `POST /api/v1/agents/<name>/apps/<id>/start` `{}` | Starts a server app and answers once it's `running` or `failed` (about 30 seconds at most). If it's already starting or running, it's touched instead, and you get it as it is (a start already under way is waited for), so two windows share one server. |
 | `POST /api/v1/agents/<name>/apps/<id>/stop` `{}` | Stops it: SIGTERM to its process group, then SIGKILL after 5 seconds. Returns it. |
 | `POST /api/v1/agents/<name>/apps/<id>/touch` `{}` | Marks it used now. Send it every minute while a tab shows the app, so it isn't stopped as idle. Returns it. |
-| `GET /api/v1/agents/<name>/apps/<id>/log?lines=200` | The last lines (1–2000) it printed since its latest start, stdout and stderr together: `{"id": "dashboard", "status": "running", "lines": ["tlon: starting uv run dashboard/server.py on port 51234", "…"]}`. |
+| `GET /api/v1/agents/<name>/apps/<id>/log?lines=200` | The last lines (1–2000) it printed since its latest start, stdout and stderr together: `{"id": "dashboard", "status": "running", "lines": ["tlon: starting uv run apps/dashboard/server.py on port 51234", "…"]}`. |
 
 A page:
 

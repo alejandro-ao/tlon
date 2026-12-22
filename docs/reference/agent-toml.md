@@ -87,7 +87,7 @@ An **app** is something the agent made for you to open from tlon-app's Apps tab:
 [apps.dashboard]
 title = "Finance dashboard"
 description = "Spending by month, from the bank exports"
-server = "uv run dashboard/server.py"
+server = "uv run apps/dashboard/server.py"
 data = ["finance"]
 
 [apps.report]
@@ -97,12 +97,14 @@ page = "outputs/reports/2026-11.html"
 
 The id uses the same characters as agent names. Each app sets either `page` or `server`, not both.
 
+Keep an app's code in `apps/<id>/`, committed to git, and use `outputs/`, which isn't committed, only for one-off pages like the report above. The `workspace_prompt` instruction tells agents so. This is recommended, not enforced: an app works from anywhere in the agent's folder.
+
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `title` | string | Optional. The name the app shows, on one line. Default: the id. |
 | `description` | string | Optional. One line about it. |
 | `page` | path | An HTML file in the agent's folder, relative to it. It must stay inside the folder: no `..`, no `.git`, no link that leads out (the same rules as [`/raw`](api.md#fetching-files)). It doesn't have to exist yet: the [API](api.md#apps) says whether it does. |
-| `server` | string | A command that starts a web server, such as `uv run dashboard/server.py`. It's split like a shell would split it, but runs without a shell (no pipes, `&&` or `$VARS`), in the agent's folder. |
+| `server` | string | A command that starts a web server, such as `uv run apps/dashboard/server.py`. It's split like a shell would split it, but runs without a shell (no pipes, `&&` or `$VARS`), in the agent's folder. |
 | `data` | list of strings | Optional. The ids of the agent's databases the app uses. |
 
 ### How a server app runs
