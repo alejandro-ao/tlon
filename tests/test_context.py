@@ -837,6 +837,29 @@ def call(world):
     srv.server_close()
 
 
+@pytest.mark.parametrize("char", ["a", "\n", "\x01", "é"])  # 1, 2, 6 and 3 bytes of JSON a byte
+def test_a_full_size_file_can_be_saved(world, call, char):
+    file = "/agents/alpha/files"
+    size = context.MAX_TEXT // len(char.encode())
+    old, new = char * size, "b" + char * (size - 1)
+    (world.alpha / "MEMORY.md").write_text(old)
+    commit(world.home, "alpha: big", "2026-12-08T09:00:00+00:00")
+    code, data = call("GET", f"{file}?path=MEMORY.md")
+    assert code == 200 and data["editable"] is True and data["text"] == old
+    code, diff = call("POST", f"{file}/diff?path=MEMORY.md", {"text": new})
+    assert code == 200, diff
+    code, merged = call("POST", f"{file}/merge?path=MEMORY.md", {"base": old, "text": new})
+    assert code == 200 and merged["text"] == new, merged.get("error")
+    code, saved = call("PUT", f"{file}?path=MEMORY.md",
+                       {"text": new, "base": data["hash"], "message": "big"})
+    assert code == 200, saved
+    assert (world.alpha / "MEMORY.md").read_text() == new
+    # The limit on the text itself stays.
+    code, data = call("PUT", f"{file}?path=MEMORY.md",
+                      {"text": new + "b" * 2, "base": saved["hash"], "message": "bigger"})
+    assert code == 400 and "over the 1 MB limit" in data["error"]
+
+
 def test_read_routes(world, call):
     code, data = call("GET", "/agents/alpha/files?path=USER.md")
     assert code == 200 and data["shared"] is True and len(data["hash"]) == 64

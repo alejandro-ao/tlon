@@ -318,6 +318,17 @@ def test_save_checks_its_base_and_body(world, call, user):
     assert file.stat().st_mtime_ns == stamp
 
 
+def test_a_full_size_global_file_can_be_saved(world, call, user):
+    path, file = "~/.agents/AGENTS.md", user / ".agents" / "AGENTS.md"
+    file.write_bytes(b"\x01" * context.MAX_TEXT)  # 6 bytes each in JSON
+    data = call("GET", url(path))[1]
+    assert data["editable"] is True
+    new = "b" + data["text"][1:]
+    code, answer = save(call, path, new, data["hash"])
+    assert code == 200, answer
+    assert file.read_text() == new
+
+
 def test_only_files_really_in_agents_are_editable(world, call, user, tmp_path):
     dotfiles = tmp_path / "dotfiles"
     write(dotfiles / "AGENTS.md", "linked\n")

@@ -163,6 +163,17 @@ def test_save_a_shared_skill_commits_and_pushes_only_it(world, call):
     assert alpha.read_text().endswith("More.\n")
 
 
+def test_a_full_size_skill_file_can_be_saved(world, call):
+    notes = world.other / "skills" / "ledger" / "notes.md"
+    write(notes, "\x01" * context.MAX_TEXT)  # 6 bytes each in JSON
+    git(world.other, "add", "-A")
+    git(world.other, "commit", "-q", "-m", "notes")
+    new = "b" + "\x01" * (context.MAX_TEXT - 1)
+    code, data = _save(call, "alpha", "ledger", "notes.md", new)
+    assert code == 200, data
+    assert notes.read_text() == new
+
+
 def test_skill_files_that_cannot_be_saved(world, call):
     ledger = world.other / "skills" / "ledger"
     (ledger / "logo.bin").write_bytes(b"\xff\xfe\x00")

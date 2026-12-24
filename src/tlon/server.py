@@ -70,7 +70,10 @@ from tlon.manifest import Agent
 API = "v1"
 RUNS_LIMIT = 100
 AROUND = 2  # turns before and after the one `around_turn` asks for
-MAX_BODY = 1024 * 1024
+MAX_BODY = 1024 * 1024  # of JSON, beside the files' texts in it (`body_limit`)
+MAX_TEXT_JSON = 6 * context.MAX_TEXT  # an editable file's text as JSON: a byte is at most \u0001
+DRAIN_BYTES = 64 * 1024 * 1024  # read and dropped of a refused body, at most
+DRAIN_TIME = 5  # seconds spent on that, at most
 START_TIMEOUT = 15  # seconds for a started run to record itself
 # Starting runs (run now, retry, resume) and opening chats on a saved session. `_STARTS` is
 # held only to check that a target is free, claim it and (for a run) spawn the process, so two
@@ -1385,6 +1388,18 @@ def post_status(parts: list[str]) -> int:
     return 200
 
 
+def body_limit(parts: list[str]) -> int:
+    """The most bytes of JSON a route takes: more where a file's whole text is sent, so any
+    file that's `editable` can be saved (`context.MAX_TEXT` still limits the text itself)."""
+    match parts:
+        case ["agents", _, "files", "merge"]:  # `base` and `text`
+            return MAX_BODY + 2 * MAX_TEXT_JSON
+        case ["agents", _, "files"] | ["agents", _, "files", "diff"] \
+                | ["agents", _, "skills", _, "files"] | ["agents", _, "context", "auto"]:
+            return MAX_BODY + MAX_TEXT_JSON
+    return MAX_BODY
+
+
 def put(parts: list[str], body: dict, query: dict):
     """The JSON for a PUT under /api/v1."""
     match parts:
@@ -1565,6 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
     app_servers: apps.Servers
     max_upload = attachments.DEFAULT_LIMIT
     upload_timeout = 60  # seconds without bytes before an upload is dropped
+    body_refused = False  # answered without reading the body: `finish` drains it
 
     def log_message(self, format, *args):
         pass
@@ -1675,12 +1691,36 @@ class Handler(BaseHTTPRequestHandler):
         self._answer(200, lambda: route(parts, query, self.chats, self.max_upload,
                                         self.app_servers))
 
-    def _body(self) -> dict:
+    def finish(self):
+        super().finish()
+        if self.body_refused:
+            self._drain()
+
+    def _drain(self) -> None:
+        """Read and drop what the client still sends, within limits. Closing with bytes
+        unread resets the connection, and the client may lose the answer it was sent."""
+        end, left = time.monotonic() + DRAIN_TIME, DRAIN_BYTES
+        try:
+            self.connection.shutdown(socket.SHUT_WR)  # the answer is complete
+            while left > 0 and (wait := end - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                got = len(self.connection.recv(min(left, 65536)))
+                if not got:
+                    break
+                left -= got
+        except OSError:
+            pass  # too slow, or gone
+
+    def _body(self, parts: list[str]) -> dict:
+        self.body_refused = True  # until it's read
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             raise BadRequest("send JSON with Content-Type: application/json")
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
+        if length < 0:  # read(-1) would read without a limit
+            raise BadRequest("Content-Length must be a whole number")
+        if length > body_limit(parts):
             raise BadRequest("request body too large")
+        self.body_refused = False
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
@@ -1697,19 +1737,19 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
             return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
         self._answer(post_status(parts),
-                     lambda: post(self.chats, parts, self._body(), query, self.app_servers))
+                     lambda: post(self.chats, parts, self._body(parts), query, self.app_servers))
 
     def do_PUT(self):
         started = self._start()
         if not started:
             return
-        self._answer(200, lambda: put(started[0], self._body(), started[1]))
+        self._answer(200, lambda: put(started[0], self._body(started[0]), started[1]))
 
     def do_PATCH(self):
         started = self._start()
         if not started:
             return
-        self._answer(200, lambda: patch(started[0], self._body()))
+        self._answer(200, lambda: patch(started[0], self._body(started[0])))
 
     def _upload(self, agent: str, name: str) -> dict:
         """Save the raw request body as one of the agent's attachments."""

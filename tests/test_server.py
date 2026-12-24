@@ -2,9 +2,11 @@ import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -395,3 +397,42 @@ def test_download_errors_name_the_path_as_asked(tmp_path, api):
     registry.add(make_agent(tmp_path / "user" / "a"))
     got, data, _ = api("/api/v1/files/download?path=~/a/missing.txt")
     assert got == 404 and data["error"] == "no file '~/a/missing.txt' in the agent's folder"
+
+
+def put_head(port: int, length: int) -> bytes:
+    return (f"PUT /api/v1/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {length}\r\n\r\n").encode()
+
+
+def test_a_body_over_the_limit_still_gets_its_answer(api):
+    # Several times: closing with the body unread lost the answer in most tries, not all.
+    size = 8 * server.MAX_BODY
+    for _ in range(10):
+        with socket.create_connection(("127.0.0.1", api.port), timeout=10) as sock:
+            sock.sendall(put_head(api.port, size) + b"x" * size)
+            answer = sock.makefile("rb").read()
+        assert answer.startswith(b"HTTP/1.0 400") and b"request body too large" in answer
+
+
+@pytest.mark.parametrize("most_bytes, most_time, piece, pause", [
+    (100_000, 60, b"x" * 65536, 0),  # a body that never ends
+    (2 ** 40, 0.3, b"x", 0.02),  # one that trickles in
+])
+def test_a_refused_body_is_only_read_so_far(api, monkeypatch, most_bytes, most_time, piece, pause):
+    monkeypatch.setattr(server, "DRAIN_BYTES", most_bytes)
+    monkeypatch.setattr(server, "DRAIN_TIME", most_time)
+    with socket.create_connection(("127.0.0.1", api.port), timeout=10) as sock:
+        sock.sendall(put_head(api.port, 2 ** 40))
+        assert sock.recv(12) == b"HTTP/1.0 400"  # answered before the body ends
+        end = time.monotonic() + 10
+        with pytest.raises(ConnectionError):  # the server hangs up
+            while time.monotonic() < end:
+                sock.sendall(piece)
+                time.sleep(pause)
+
+
+def test_a_negative_content_length_is_refused(api):
+    with socket.create_connection(("127.0.0.1", api.port), timeout=10) as sock:
+        sock.sendall(put_head(api.port, -1))
+        assert sock.recv(12) == b"HTTP/1.0 400"  # not a read until the client hangs up
