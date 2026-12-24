@@ -33,6 +33,16 @@ def paused_file() -> Path:
     return home() / "paused.json"
 
 
+def backups_file() -> Path:
+    """Where agents' data is backed up, which agents, and the last results; machine-local."""
+    return home() / "backups.json"
+
+
+def backups_work() -> Path:
+    """Copies on their way to or from a backup; each run clears what an earlier one left."""
+    return cache_dir() / "backups"
+
+
 def logs_dir() -> Path:
     return home() / "logs"
 

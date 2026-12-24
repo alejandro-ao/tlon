@@ -10,7 +10,7 @@ from tlon import AgentError, look, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "title", "description", "harness", "context", "skills", "models", "thinking",
-        "jobs", "workspace_prompt", "subagents", "apps", "data", "look"}
+        "jobs", "workspace_prompt", "subagents", "apps", "data", "look", "private"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 # Tau's thinking levels (a model offers some of them; Tau falls back to the nearest it has).
@@ -60,6 +60,8 @@ class Agent:
     data: dict[str, dict[str, str]] = field(default_factory=dict)
     # `[look]`: the parts of the being apps draw for it (`look.check`); any may be missing.
     look: dict[str, str] = field(default_factory=dict)
+    # `private`: backups of its data are encrypted, or not made at all (`backups`).
+    private: bool = False
 
     def __post_init__(self):
         if not self.title:
@@ -173,6 +175,10 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
     if not isinstance(workspace_prompt, bool):
         raise AgentError(f"{file}: `workspace_prompt` must be true or false")
 
+    private = data.get("private", False)
+    if not isinstance(private, bool):
+        raise AgentError(f"{file}: `private` must be true or false")
+
     subagents = data.get("subagents", {})
     if not isinstance(subagents, dict):
         raise AgentError(f"{file}: `subagents` must be a table")
@@ -199,7 +205,8 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
 
     return Agent(name, root, description, harness, paths, skills, models, jobs,
                  workspace_prompt=workspace_prompt, subagents=dict(subagents),
-                 thinking=thinking, title=title, apps=apps, data=stores, look=parts)
+                 thinking=thinking, title=title, apps=apps, data=stores, look=parts,
+                 private=private)
 
 
 def is_model(value) -> bool:

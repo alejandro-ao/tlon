@@ -164,6 +164,50 @@ def remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+# The daily backup (`backups`): one job of tlon's own, not an agent's. Its label is outside
+# `PREFIX`, so `installed` never lists it and `tlon schedule` leaves it alone.
+BACKUP_LABEL = "com.alejandro.tlon-backup"
+
+
+def backup_path() -> Path:
+    return directory() / f"{BACKUP_LABEL}.plist"
+
+
+def backup_log(stream: str) -> Path:
+    return paths.logs_dir() / f"backup.{stream}.log"
+
+
+def install_backup(spec: str, exe: str, path_env: str) -> None:
+    """Write and load the job that runs `tlon backup --scheduled` at `spec`'s times (and at
+    login, to catch up: see `plist`)."""
+    env = {"PATH": path_env}
+    if os.environ.get("TLON_HOME"):
+        env["TLON_HOME"] = str(paths.home())
+    data = plistlib.dumps({
+        "Label": BACKUP_LABEL,
+        "ProgramArguments": [exe, "backup", "--scheduled"],
+        "WorkingDirectory": str(paths.home()),
+        "StartCalendarInterval": schedule.parse(spec).launchd(),
+        "RunAtLoad": True,
+        "EnvironmentVariables": env,
+        "StandardOutPath": str(backup_log("out")),
+        "StandardErrorPath": str(backup_log("err")),
+        "ProcessType": "Background",
+    })
+    path = backup_path()
+    if path.exists() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    paths.logs_dir().mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    load(path)
+
+
+def remove_backup() -> None:
+    if backup_path().exists():
+        remove(backup_path())
+
+
 def state(agent: Agent, job: str, exe: str | None) -> str:
     """`scheduled`, `not scheduled`, `out of date` (manifest changed since `tlon schedule`),
     or `unknown` when `tlon` isn't on PATH to compare against."""

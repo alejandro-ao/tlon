@@ -42,6 +42,7 @@ nav:
       - Scheduled jobs: guides/jobs.md
       - Skills and context: guides/context.md
       - Databases: guides/databases.md
+      - Backups: guides/backups.md
       - Apps: guides/apps.md
       - Run on a server: guides/server.md
   - Reference:

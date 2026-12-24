@@ -10,12 +10,16 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `agents/<name>/` | One agent each; found automatically | Yes |
 | `runs.jsonl` | Run history: a `start` and an `end` line per run | No |
 | `paused.json` | Paused jobs, by agent (`tlon pause`) | No |
+| `backups.json` | Where [backups](../guides/backups.md) go, which agents are on, and how each one's last backup went (only you can read it; no keys) | No |
 | `titles.json` | Conversation titles you set from an app, by session id ([rename](api.md#rename-a-conversation)). The names Tau gives new chats are kept in `runs.jsonl`, as `model_title` on the conversation's first run | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when the scheduler runs a job | No |
 | `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |
 | `logs/<agent>/apps/<id>.log` | Output of a server [app](agent-toml.md#appsid) since `tlon serve` last started it | No |
-| `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), `search.db` (the [search](api.md#the-index) index), and `schedules.json` (when each job was last installed or unpaused, and the time it last ran for, so a [missed time](../guides/jobs.md#when-the-machine-was-off) runs once) | No |
+| `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), `search.db` (the [search](api.md#the-index) index), and `schedules.json` (when each job was last installed or unpaused, and the time it last ran for, so a [missed time](../guides/jobs.md#when-the-machine-was-off) runs once), and `backups/` (copies on their way to or from a backup, removed after) | No |
+| `logs/backup.out.log`, `.err.log` | Output of the daily `tlon backup` | No |
+| `~/Library/LaunchAgents/com.alejandro.tlon-backup.plist`, or `~/.config/systemd/user/tlon-backup.service` and `.timer` | The daily backup (outside the home) | `tlon backup connect` and `disconnect` manage it |
+| The Keychain's `tlon-backups` items, or `~/.local/share/tlon/recovery-keys.json` on Linux | The [recovery key](../guides/backups.md#private-agents) of private agents' backups (outside the home) | Never in git |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs on macOS (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon.<agent>.<job>.service`, `.timer` | Generated systemd jobs on Linux (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon-serve.service` | `tlon serve` as a background service on Linux (outside the home) | Let `tlon service` manage it |

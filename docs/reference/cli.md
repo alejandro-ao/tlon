@@ -236,3 +236,77 @@ Make the scheduler match the manifests: add new jobs, update changed ones, and r
 | Option | |
 | --- | --- |
 | `--dry-run` | Print the changes without making them. |
+
+## Backups
+
+Copies of what git doesn't keep: agents' databases, and the files in their `outputs/` and `data/`. The [guide](../guides/backups.md) explains it step by step.
+
+### `tlon backup`
+
+Back up now: every agent that's on, or with `--agent`, only that one. It prints a line per agent, and exits with 1 if any wasn't backed up. One backup runs at a time. The scheduler runs the same command every day at 03:00.
+
+| Option | |
+| --- | --- |
+| `--agent NAME` | Only this agent. Repeat it for more. |
+
+### `tlon backup connect <place>`
+
+Choose where backups go, and make the first one. It lists your agents and asks before anything is copied.
+
+`<place>` is `hf` (the private bucket `you/tlon-backups`), `hf://buckets/you/name`, or a folder's path. The folder must exist.
+
+| Option | |
+| --- | --- |
+| `--command "…"` | Your own command instead of a place, with `{folder}` where the folder to copy goes. `{agent}` and `{machine}` are filled in too. |
+| `--restore-command "…"` | The command that copies back into `{folder}`. |
+| `--agents A,B` | Only these agents. |
+| `--all` | Every agent that isn't private. |
+| `--keep DAYS` | Days of dated copies to keep, from 1 to 365. Default: 7. |
+| `--no-new-agents` | Leave out agents made later, until you turn them on. |
+| `-y`, `--yes` | Don't ask. The first time, it needs `--agents` or `--all`. |
+
+### `tlon backup status`
+
+Where backups go, and each agent's sizes, last good copy and problem. `--json` prints [the API's JSON](api.md#backups).
+
+### `tlon backup on <agent>`, `off <agent>`
+
+Back up this agent too, starting now, or stop. Its copies stay. A private agent needs a recovery key first.
+
+### `tlon backup copies <agent>`
+
+List an agent's copies, newest first.
+
+| Option | |
+| --- | --- |
+| `--machine NAME` | The copies another machine made. |
+| `--json` | Print the API's JSON. |
+
+### `tlon backup restore <agent>`
+
+Bring back the newest copy of each database, and the files that aren't here. It asks first. The database that's there now is kept beside the restored one, as `<name>.before-restore.<ext>`. Files are never replaced.
+
+| Option | |
+| --- | --- |
+| `--database ID` | Only this database. |
+| `--copy ID` | This copy of it, from `tlon backup copies`, instead of the newest. |
+| `--files` | Only the missing files. |
+| `--machine NAME` | From the copies another machine made. |
+| `-y`, `--yes` | Don't ask. |
+
+### `tlon backup key`
+
+Show the recovery key that opens the backups of [private agents](../guides/backups.md#private-agents), making it the first time. Save it away from this machine.
+
+| Option | |
+| --- | --- |
+| `--enter` | Type in a key you already have, for a new machine. |
+| `--machine NAME` | Type in the key of another machine's backups, to restore from them. |
+
+### `tlon backup delete-plain <agent>`
+
+Delete the copies of a private agent that were made before it was private, so aren't encrypted. It asks first, and they can't be brought back. `-y` doesn't ask.
+
+### `tlon backup disconnect`
+
+Stop backing up. The copies stay where they are.

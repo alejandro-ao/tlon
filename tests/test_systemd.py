@@ -119,3 +119,20 @@ def test_linger_note(monkeypatch):
     assert "enable-linger" in systemd.note()
     monkeypatch.setattr(systemd, "linger", lambda: True)
     assert systemd.note() is None
+
+
+def test_the_daily_backup_is_a_timer_of_its_own(tmp_path, units):
+    scheduler.install_backup("daily 03:00")
+    service = systemd.backup_path().with_suffix(".service").read_text()
+    timer = systemd.backup_path().read_text()
+    assert " \"backup\" \"--scheduled\"" in service or "backup --scheduled" in service
+    assert "OnCalendar=*-*-* 03:00:00" in timer and "Persistent=true" in timer
+    assert scheduler.backup_installed()
+    assert systemd.installed() == {} or not any(
+        "backup" in str(k) for k in systemd.installed())  # not an agent's job
+    units.clear()
+    scheduler.install_backup("daily 03:00")  # the same: nothing to do
+    assert units == []
+    scheduler.remove_backup()
+    assert not scheduler.backup_installed()
+    assert not systemd.backup_path().with_suffix(".service").exists()

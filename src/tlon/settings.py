@@ -1,12 +1,11 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only these keys of agent.toml: `title`, `description` and `[look]` (any agent), and for Tau agents
-`[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents] enabled` and
-`max_depth`. A
-save rewrites just those lines (comments, jobs and order stay as written, as `jobs.rewrite`
-does for a job), checks that the result loads, and commits only agent.toml the way
-context-file saves are committed (`context.save`). Nothing else is written: never a context
-file, never CLAUDE.md. See docs/reference/api.md for the JSON.
+Only these keys of agent.toml: `title`, `description`, `private` and `[look]` (any agent), and for
+Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents] enabled`
+and `max_depth`. A save rewrites just those lines (comments, jobs and order stay as written, as
+`jobs.rewrite` does for a job), checks that the result loads, and commits only agent.toml the way
+context-file saves are committed (`context.save`). Nothing else is written: never a context file,
+never CLAUDE.md. See docs/reference/api.md for the JSON.
 """
 
 import copy
@@ -43,13 +42,13 @@ from tlon.context import (
 )
 
 FIELDS = ("title", "description", "model", "thinking", "context", "workspace_prompt", "subagents",
-          "subagents_depth", "look")  # in `changes` order
+          "subagents_depth", "look", "private")  # in `changes` order
 # Fields kept in a table of agent.toml: field -> (table, key).
 TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
           "subagents_depth": ("subagents", "max_depth")}
 BODY = {"base", "dry_run", "push", *FIELDS}
 TABLES = {"look", *(table for table, _ in TABLED.values())}  # gone from agent.toml once empty
-ANY_HARNESS = {"title", "description", "look"}  # the fields saved for agents not on Tau too
+ANY_HARNESS = {"title", "description", "look", "private"}  # saved for agents not on Tau too
 SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
 
 _SEEN: OrderedDict[str, str] = OrderedDict()
@@ -83,7 +82,8 @@ def _values(data: dict) -> dict:
             "workspace_prompt": data.get("workspace_prompt", True),
             "subagents": subagents.get("enabled"),
             "subagents_depth": subagents.get("max_depth"),
-            "look": data.get("look") or None}
+            "look": data.get("look") or None,
+            "private": data.get("private", False)}
 
 
 def _shown(folder: Path) -> str:
@@ -185,6 +185,7 @@ def read(name: str, folder: Path) -> dict:
         if isinstance(values["subagents_depth"], int) else None,
         "subagents_default": subagents.default_enabled(),
         "look": _look(values["look"]),
+        "private": values["private"] is True,
         "workspace_prompt_text": prompt.read_text(encoding="utf-8") if prompt.is_file()
         else None,
         "folder": _shown(root), "in_home": paths.in_home(root),
@@ -247,7 +248,8 @@ FIELD_OF_KEY = {"title": "title", "description": "description", "context": "cont
                 "tau": "model",
                 "thinking": "thinking",
                 "workspace_prompt": "workspace_prompt", "enabled": "subagents",
-                "max_depth": "subagents_depth", **dict.fromkeys(look.KEYS, "look")}
+                "max_depth": "subagents_depth", "private": "private",
+                **dict.fromkeys(look.KEYS, "look")}
 
 
 class Unsafe(AgentError):
@@ -406,6 +408,11 @@ def rewrite(text: str, changes: dict) -> str:
             _drop_top(lines, "workspace_prompt")
         else:
             _set_top(lines, "workspace_prompt", False, ())
+    if "private" in changes:
+        if changes["private"]:
+            _set_top(lines, "private", True, ("description", "title", "name"))
+        else:
+            _drop_top(lines, "private")
     for field in TABLED:
         if field in changes:
             _set_tabled(lines, field, *TABLED[field], changes[field])
@@ -431,6 +438,11 @@ def rewrite(text: str, changes: dict) -> str:
             expected.pop("workspace_prompt", None)
         else:
             expected["workspace_prompt"] = False
+    if "private" in changes:
+        if changes["private"]:
+            expected["private"] = True
+        else:
+            expected.pop("private", None)
     for field, (table, key) in TABLED.items():
         if field in changes:
             found = expected.setdefault(table, {})
@@ -471,7 +483,7 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     if unknown:
         raise _bad(f"unknown field `{unknown[0]}`; send base, title, description, model, "
                    "thinking, context, workspace_prompt, subagents, subagents_depth, "
-                   "look, dry_run or push")
+                   "look, private, dry_run or push")
     base = body.get("base")
     if not isinstance(base, str) or not base:
         raise _bad("`base` must be the `hash` the settings were read with")
@@ -498,6 +510,8 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
         raise _bad("`context` must be a list of paths")
     if "workspace_prompt" in sent and not isinstance(sent["workspace_prompt"], bool):
         raise _bad("`workspace_prompt` must be true or false")
+    if "private" in sent and not isinstance(sent["private"], bool):
+        raise _bad("`private` must be true or false")
     if "subagents" in sent and sent["subagents"] is not None \
             and not isinstance(sent["subagents"], bool):
         raise _bad("`subagents` must be true, false, or null for the default")
@@ -559,7 +573,7 @@ def _field_of(message: str, changed: list[str]) -> str | None:
                          ("workspace_prompt", ("`workspace_prompt`",)),
                          ("subagents", ("`subagents.enabled`", "`subagents`")),
                          ("subagents_depth", ("`subagents.max_depth`",)),
-                         ("look", ("`look`", "`look."))):
+                         ("look", ("`look`", "`look.")), ("private", ("`private`",))):
         if any(mark in message for mark in marks):
             return field if field in changed else None
     return None
@@ -637,7 +651,8 @@ def save(name: str, folder: Path, body: dict) -> dict:
         _remember(text)
         if data.get("harness", "tau") != "tau" and set(sent) - ANY_HARNESS:
             raise Invalid(f"{name} runs on {data.get('harness')}; settings here other than "
-                          "title, description and look are for Tau agents. Edit agent.toml",
+                          "title, description, look and private are for Tau agents. Edit "
+                          "agent.toml",
                           reason="not_tau")
         current = _values(data)
         if "title" in sent:  # blank, or the name itself: no title line (the default)

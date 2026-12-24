@@ -31,6 +31,7 @@ from tlon import AgentError, paths, runs, schedule
 from tlon.manifest import Agent
 
 LATE_AFTER = timedelta(minutes=5)  # a run this long after its time is a catch-up
+BACKUP = ("~tlon", "backup")  # the daily backup's stamps; `~` can't start an agent's name
 CATCH_UP_GAP = timedelta(hours=1)  # skip a catch-up when the next time is closer than this
 
 
@@ -148,6 +149,38 @@ def _ran_since(agent: str, job: str, when: datetime) -> dict | None:
         if started is not None and started >= when:
             return run
     return None
+
+
+def mark_backup(spec: str) -> None:
+    """Count the daily backup's times (`backups`) from now on: it was just installed."""
+    mark(*BACKUP, spec)
+
+
+def check_backup(spec: str, last_run: datetime | None, now: datetime | None = None) -> Decision:
+    """`check` for the daily backup: whether this scheduled start runs it now. `last_run` is
+    when the last backup of every agent started, whoever started it."""
+    now = (now or _now()).astimezone()
+    times = schedule.parse(spec)
+    with _locked():
+        data = _read()
+        entry = _entry(data, *BACKUP)
+        local = now.replace(tzinfo=None)
+        last = times.previous_run(local).astimezone()
+        upcoming = times.next_run(local).astimezone()
+        since, claimed = _stamp(entry.get("since")), _stamp(entry.get("claimed"))
+        if since is not None and last < since:
+            why = "came before backups were set up"
+        elif (last_run is not None and last_run >= last) \
+                or (claimed is not None and claimed >= last):
+            why = "was already backed up"
+        elif now - last > LATE_AFTER and upcoming - now < CATCH_UP_GAP:
+            why = "was missed, but the next one is soon"
+        else:
+            entry["claimed"] = last.isoformat()
+            _store(data, *BACKUP, entry)
+            return Decision(True, scheduled_for=last, late=now - last > LATE_AFTER)
+    return Decision(False, f"backup: {show(last)} {why}, so this scheduled backup was skipped; "
+                    f"next: {show(upcoming)}", last)
 
 
 def show(when: datetime) -> str:

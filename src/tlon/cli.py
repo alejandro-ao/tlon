@@ -1,9 +1,11 @@
 """`tlon`: create, run, resume, schedule and list autonomous agents."""
 
 import argparse
+import getpass
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -14,13 +16,16 @@ from datetime import UTC, datetime, timedelta
 from tlon import (
     AgentError,
     __version__,
+    backups,
     catchup,
     create,
     harnesses,
     home,
     jobs,
     paths,
+    recovery,
     registry,
+    restores,
     runs,
     schedule,
     scheduler,
@@ -549,6 +554,302 @@ def _marked(hit: dict, bold: bool) -> str:
     return "".join(out) + units[last * 2:].decode("utf-16-le")
 
 
+# Backups
+
+
+def cmd_backup(args, extra) -> int:
+    def stop(signum, frame):  # as Ctrl-C: end the commands it runs, and clear its copies
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        return _BACKUP[args.action](args)
+    except KeyboardInterrupt:
+        print("\ntlon: stopped; earlier copies are as they were", file=sys.stderr)
+        return 130
+
+
+def _backup_now(args) -> int:
+    results = backups.run(args.agents, args.scheduled, lambda line: print(line, flush=True))
+    if not results and not args.scheduled:
+        print("nothing to back up: no agent is on (`tlon backup on <agent>`)")
+    return 1 if any(results.values()) else 0
+
+
+def _backup_status(args) -> int:
+    data = backups.overview()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    place = data["place"]
+    if not place:
+        print("backups are off; set them up with `tlon backup connect`")
+        return 0
+    state = {"ok": "on", "running": "backing up now", "failing": "failing"}[data["state"]]
+    print(f"{state} · {place['to']} · as {place['machine']}")
+    print(f"every day at {data['time']} · keeps {data['keep']} days of databases"
+          + ("" if data["next"] else " · not scheduled: run `tlon backup connect` again"))
+    if data["error"]:
+        print(f"problem since {_local(data['error']['since'])}: {data['error']['message']}")
+    if not data["agents"]:
+        return 0
+    print()
+    rows = [["AGENT", "BACKUP", "DATABASES", "FILES", "SIZE", "LAST GOOD COPY", "PROBLEM"]]
+    for a in data["agents"]:
+        rows.append([a["name"], _switch(a, data["has_key"]), str(a["databases"]),
+                     str(a["files"]), backups.size_text(a["bytes"]), _local(a["last_ok"]),
+                     a["error"]["message"] if a["error"] else "-"])
+    _table(rows)
+    for a in data["agents"]:
+        if a["plain_copies"]:
+            print(f"\n{a['name']} is private now, but {a['plain_copies']} earlier copies aren't "
+                  f"encrypted; delete them with `tlon backup delete-plain {a['name']}`")
+    return 0
+
+
+def _switch(agent: dict, has_key: bool) -> str:
+    if agent["on"]:
+        return "encrypted" if agent["private"] else "on"
+    return "off (private)" if agent["private"] else "off"
+
+
+def _yes(question: str, args, needed: str = "pass --yes") -> bool:
+    if args.yes:
+        return True
+    if not sys.stdin.isatty():
+        raise AgentError(f"this needs a yes; {needed}")
+    return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
+
+
+def _backup_connect(args) -> int:
+    if args.command:
+        if args.place:
+            raise AgentError("pass a place or --command, not both")
+        place = {"kind": "command", "command": args.command,
+                 "restore_command": args.restore_command}
+    elif not args.place:
+        raise AgentError("where to? `hf` (a private Hugging Face bucket), a folder's path, or "
+                         "--command")
+    elif args.restore_command:
+        raise AgentError("--restore-command goes with --command")
+    elif args.place == "hf" or args.place.startswith("hf://"):
+        place = {"kind": "hf", "to": "" if args.place == "hf" else args.place}
+    else:
+        place = {"kind": "folder", "to": os.path.abspath(os.path.expanduser(args.place))}
+    before = backups.overview()
+    known = {a["name"]: a for a in before["agents"]}
+    if args.agents:
+        names = [n.strip() for n in args.agents.split(",") if n.strip()]
+    else:
+        names = [a["name"] for a in before["agents"] if a["on"]]
+        if args.yes and not args.all and not before["place"]:
+            raise AgentError("say which agents with --agents a,b, or --all")
+    for name in names:
+        if name not in known:
+            raise AgentError(f"unknown agent {name!r}; see `tlon ls`")
+    rows = [["AGENT", "BACKUP", "DATABASES", "FILES", "SIZE"]]
+    for name, a in known.items():
+        chosen = name in names or (bool(before["place"]) and a["on"])
+        rows.append([name, _switch({**a, "on": chosen}, before["has_key"]), str(a["databases"]),
+                     str(a["files"]), backups.size_text(a["bytes"])])
+    if known:
+        _table(rows)
+        print()
+    where = place.get("to") or place.get("command") or "a private bucket on Hugging Face"
+    if not _yes(f"back these up to {where}, now and every day at {backups.TIME}?", args,
+                "pass --yes, with --agents a,b or --all"):
+        print("nothing changed")
+        return 1
+    body = {"place": place, "agents": dict.fromkeys(names, True)}
+    if args.keep is not None:
+        body["keep"] = args.keep
+    if args.no_new_agents:
+        body["new_agents"] = False
+    warning = backups.configure(body)
+    print(f"connected: {backups.read()['place']['to']}")
+    if warning:
+        print(f"tlon: {warning}", file=sys.stderr)
+    results = backups.run(say=lambda line: print(line, flush=True))
+    return 1 if any(results.values()) else 0
+
+
+def _backup_disconnect(args) -> int:
+    where = (backups.read()["place"] or {}).get("to")
+    if not where:
+        print("backups are already off")
+        return 0
+    backups.disconnect()
+    print(f"backups are off; the copies stay in {where}")
+    return 0
+
+
+def _backup_switch(args) -> int:
+    on = args.action == "on"
+    if on and not backups.read()["place"]:
+        raise backups.NoPlace()
+    backups.configure({"agents": {args.name: on}})
+    print(f"{args.name}: backup {'on' if on else 'off; its copies stay'}")
+    if not on:
+        return 0
+    return 1 if any(backups.run([args.name], say=print).values()) else 0
+
+
+def _with_key(work, machine: str | None):
+    """`work()`, asking for the recovery key if it needs one that isn't here."""
+    try:
+        return work()
+    except backups.Error as exc:
+        if exc.reason != "key" or not sys.stdin.isatty():
+            raise
+        print(f"tlon: {exc}", file=sys.stderr)
+    own = (backups.read()["place"] or {}).get("machine")
+    other = machine if machine and machine != own else None
+    recovery.remember(getpass.getpass("recovery key (not shown): "), other)
+    return work()
+
+
+def _backup_copies(args) -> int:
+    found = _with_key(lambda: restores.copies(args.name, args.machine), args.machine)
+    if args.json:
+        print(json.dumps(found, indent=2))
+        return 0
+    rows = [["DATABASE", "COPY", "WHEN", "SIZE", "TABLES"]]
+    for store in found["databases"]:
+        for c in store["copies"]:
+            rows.append([store["id"], c["id"], _local(c["at"]), backups.size_text(c["size"]),
+                         "-" if c["tables"] is None else str(c["tables"])])
+    if len(rows) > 1:
+        _table(rows)
+    if found["files"]:
+        files = found["files"]
+        print(f"{backups.count(files['count'], 'file')}, {backups.size_text(files['bytes'])}, "
+              f"as of {_local(files['at'])}")
+    if len(rows) == 1 and not found["files"]:
+        print(f"no copies of {args.name} from {found['machine']}")
+    others = [m for m in found["machines"] if m != found["machine"]]
+    if others:
+        print(f"also from: {', '.join(others)} (--machine)")
+    return 0
+
+
+def _backup_restore(args) -> int:
+    name, machine = args.name, args.machine
+    found = _with_key(lambda: restores.copies(name, machine), machine)
+    stores = {s["id"]: s for s in found["databases"]}
+    if args.copy and not args.database:
+        if len(stores) != 1:
+            raise AgentError("--copy needs --database")
+        args.database = next(iter(stores))
+    if args.database and args.database not in stores:
+        raise AgentError(f"there are no copies of {args.database!r}; see "
+                         f"`tlon backup copies {name}`")
+    wanted = [args.database] if args.database else [] if args.files else list(stores)
+    plan = []
+    for id_ in wanted:
+        copy = next((c for c in stores[id_]["copies"] if args.copy in (None, c["id"])), None)
+        if copy is None:
+            raise AgentError(f"{id_} has no copy {args.copy!r}")
+        plan.append((id_, copy["id"]))
+        print(f"{id_}: the copy of {_local(copy['at'])} ({backups.size_text(copy['size'])}); "
+              "what's there now is kept beside it")
+    files = bool(found["files"]) and (args.files or not args.database)
+    if files:
+        print("files: only the ones that aren't here; nothing is replaced")
+    if not plan and not files:
+        print(f"no copies of {name} from {found['machine']}")
+        return 1
+    if not _yes(f"restore {name} from {found['machine']}?", args):
+        print("nothing changed")
+        return 1
+    for id_, copy in plan:
+        kept = restores.restore_database(name, id_, copy, machine)["kept"]
+        print(f"{id_}: restored" + (f"; the one before is {kept}" if kept else ""))
+    if files:
+        done = restores.restore_files(name, machine)
+        print(f"files: {done['restored']} put back, {done['different']} different ones left "
+              "as they are")
+    return 0
+
+
+def _backup_key(args) -> int:
+    if args.enter or args.machine:
+        typed = getpass.getpass("recovery key (not shown): ") if sys.stdin.isatty() \
+            else sys.stdin.readline()
+        recovery.remember(typed, args.machine)
+        print("saved")
+        return 0
+    print(recovery.ensure())
+    print("Save it somewhere safe, away from this machine: without it nobody can open the "
+          "backups of private agents.", file=sys.stderr)
+    return 0
+
+
+def _backup_delete_plain(args) -> int:
+    if not _yes(f"delete {args.name}'s copies that aren't encrypted? They can't be brought "
+                "back.", args):
+        print("nothing deleted")
+        return 1
+    backups.delete_plain(args.name)
+    print(f"{args.name}: its unencrypted copies are deleted")
+    return 0
+
+
+_BACKUP = {None: _backup_now, "status": _backup_status, "connect": _backup_connect,
+           "disconnect": _backup_disconnect, "on": _backup_switch, "off": _backup_switch,
+           "copies": _backup_copies, "restore": _backup_restore, "key": _backup_key,
+           "delete-plain": _backup_delete_plain}
+
+
+def _backup_parser(sub) -> None:
+    s = sub.add_parser("backup", help="back up agents' databases and files, now and every day, "
+                       "and restore them")
+    s.add_argument("--agent", action="append", dest="agents", metavar="NAME",
+                   help="only this agent (repeatable); without it, every agent that's on")
+    s.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(func=cmd_backup)
+    actions = s.add_subparsers(dest="action", metavar="ACTION")
+    a = actions.add_parser("status", help="where backups go, and each agent's last good copy")
+    a.add_argument("--json", action="store_true", help="print the API's JSON")
+    a = actions.add_parser("connect", help="choose where backups go, and start")
+    a.add_argument("place", nargs="?", help="`hf` for a private Hugging Face bucket (or "
+                   "hf://buckets/you/name), or a folder's path, such as on another disk")
+    a.add_argument("--command", help="your own command instead, with {folder} where the folder "
+                   "to copy goes, and {agent}")
+    a.add_argument("--restore-command", help="the command that copies back into {folder}")
+    which = a.add_mutually_exclusive_group()
+    which.add_argument("--agents", metavar="A,B", help="only these agents")
+    which.add_argument("--all", action="store_true", help="every agent that isn't private")
+    a.add_argument("--keep", type=int, metavar="DAYS",
+                   help=f"days of dated copies to keep (default {backups.KEEP})")
+    a.add_argument("--no-new-agents", action="store_true",
+                   help="leave out agents made later, until you turn them on")
+    a.add_argument("-y", "--yes", action="store_true", help="don't ask")
+    actions.add_parser("disconnect", help="stop; the copies stay where they are")
+    for name, words in (("on", "back up this agent too, starting now"),
+                        ("off", "stop backing up this agent; its copies stay")):
+        a = actions.add_parser(name, help=words)
+        a.add_argument("name", metavar="agent")
+    a = actions.add_parser("copies", help="list an agent's copies")
+    a.add_argument("name", metavar="agent")
+    a.add_argument("--machine", help="copies made on another machine")
+    a.add_argument("--json", action="store_true", help="print the API's JSON")
+    a = actions.add_parser("restore", help="bring back an agent's databases and missing files")
+    a.add_argument("name", metavar="agent")
+    a.add_argument("--database", metavar="ID", help="only this database")
+    a.add_argument("--copy", metavar="ID", help="this copy of it (default: the newest)")
+    a.add_argument("--files", action="store_true", help="only the files that aren't here")
+    a.add_argument("--machine", help="from copies made on another machine")
+    a.add_argument("-y", "--yes", action="store_true", help="don't ask")
+    a = actions.add_parser("key", help="show the recovery key of private agents' backups, "
+                           "making it the first time")
+    a.add_argument("--enter", action="store_true", help="type in a key you already have")
+    a.add_argument("--machine", help="type in the key of another machine's backups")
+    a = actions.add_parser("delete-plain", help="delete a private agent's copies made before "
+                           "it was private")
+    a.add_argument("name", metavar="agent")
+    a.add_argument("-y", "--yes", action="store_true", help="don't ask")
+
+
 def _run_id(value: str) -> str:
     try:
         return str(uuid.UUID(value))
@@ -683,6 +984,8 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("schedule", help="install, update or remove scheduled jobs from manifests")
     s.add_argument("--dry-run", action="store_true", help="show changes without making them")
     s.set_defaults(func=cmd_schedule)
+
+    _backup_parser(sub)
 
     s = sub.add_parser("search", help="search the conversations tlon started")
     s.add_argument("query", nargs="+", help='words, "exact phrases" and filters such as '

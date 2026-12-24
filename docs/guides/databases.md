@@ -38,7 +38,7 @@ To change something, ask the agent.
 
 ## It isn't in git
 
-`tlon new` gives each agent a `.gitignore` with `data/` in it. Databases change often and may be private, so they stay on this machine. That means **git doesn't back them up**, and neither does pushing your tlon home. Back up the ones you can't recreate.
+`tlon new` gives each agent a `.gitignore` with `data/` in it. Databases change often and may be private, so they stay on this machine. That means **git doesn't back them up**, and neither does pushing your tlon home. [`tlon backup`](backups.md) does: set it up once and it copies them every day.
 
 An agent made before tlon did this may not have that line. Add `data/` to the `.gitignore` in its folder.
 

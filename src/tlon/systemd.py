@@ -240,6 +240,63 @@ def remove(path: Path) -> None:
     _systemctl("daemon-reload")
 
 
+# The daily backup (`backups`): tlon's own units, outside `PREFIX`, so `installed` never
+# lists them and `tlon schedule` leaves them alone.
+BACKUP_UNIT = "tlon-backup"
+
+
+def backup_path() -> Path:
+    return directory() / f"{BACKUP_UNIT}.timer"
+
+
+def install_backup(spec: str, exe: str, path_env: str) -> None:
+    """Write and start the timer that runs `tlon backup --scheduled` at `spec`'s times."""
+    svc = "\n".join([
+        "# Written by tlon; `tlon backup connect` rewrites it.",
+        "[Unit]",
+        "Description=tlon: back up agents' data",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        f"WorkingDirectory={escape(str(paths.home()))}",
+        *_environment(path_env),
+        f"ExecStart={' '.join(quote(a) for a in (exe, 'backup', '--scheduled'))}",
+        f"StandardOutput=append:{escape(str(launchd.backup_log('out')))}",
+        f"StandardError=append:{escape(str(launchd.backup_log('err')))}",
+        "",
+    ])
+    tmr = "\n".join([
+        "# Written by tlon; `tlon backup connect` rewrites it.",
+        "[Unit]",
+        f"Description=tlon: back up agents' data ({escape(spec)})",
+        "",
+        "[Timer]",
+        f"OnCalendar={schedule.parse(spec).systemd()}",
+        "Persistent=true",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+        "",
+    ])
+    tmr_file = backup_path()
+    svc_file = tmr_file.with_suffix(".service")
+    if all(f.is_file() and f.read_text(encoding="utf-8", errors="replace") == text
+           for f, text in ((svc_file, svc), (tmr_file, tmr))):
+        return
+    directory().mkdir(parents=True, exist_ok=True)
+    paths.logs_dir().mkdir(parents=True, exist_ok=True)
+    svc_file.write_text(svc, encoding="utf-8")
+    tmr_file.write_text(tmr, encoding="utf-8")
+    systemctl("daemon-reload")
+    systemctl("enable", tmr_file.name)
+    systemctl("restart", tmr_file.name)
+
+
+def remove_backup() -> None:
+    if backup_path().exists() or backup_path().with_suffix(".service").exists():
+        remove(backup_path())
+
+
 def state(agent: Agent, job: str, exe: str | None) -> str:
     """`scheduled`, `not scheduled`, `out of date` (manifest changed since `tlon schedule`),
     or `unknown` when `tlon` isn't on PATH to compare against."""

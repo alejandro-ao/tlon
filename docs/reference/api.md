@@ -35,7 +35,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, [Context files](#context-files) `POST` and `PUT` routes, and [Databases](#databases) a `POST` for queries. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, [Context files](#context-files) `POST` and `PUT` routes, [Databases](#databases) a `POST` for queries, and [Backups](#backups) `PUT`, `POST` and `DELETE` routes. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -59,7 +59,8 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
 | `/api/v1/agents/<name>/apps` | Its [apps](#apps): pages and small servers to open, `{"apps": […]}` |
 | `/api/v1/agents/<name>/data` | Its [SQLite databases](#databases); `data/<id>/tables`, `data/<id>/rows` and `data/<id>/download` browse one |
-| `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: title, description, look, Tau model, context files, workspace prompt, subagents |
+| `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: title, description, private, look, Tau model, context files, workspace prompt, subagents |
+| `/api/v1/backups` | [Backups](#backups): where they go, and each agent's size, switch and last result |
 | `/api/v1/settings` | [tlon's settings](#tlons-settings): the defaults for agents that don't set their own |
 | `/api/v1/tau/models?agent=<name>&refresh=1` | [The models Tau can use](#taus-models), grouped by provider |
 | `/api/v1/runs/<id>` | A run: summary, prompt, final reply and transcript from its log (`id` may be a prefix), and the [subagents](#subagents) its agent started while it ran |
@@ -1218,6 +1219,75 @@ On a [remote server](../guides/server.md), the app listens on that machine's `12
 | 404 | No such agent. |
 | 503 `stopping` | `tlon serve` is exiting. |
 
+## Backups
+
+Copies of agents' databases and files: see the [guide](../guides/backups.md). `GET /api/v1/backups` answers from this machine alone, so it's quick and never asks the place:
+
+```json
+{"place": {"kind": "hf", "to": "hf://buckets/you/tlon-backups", "command": null, "restore_command": null,
+           "url": "https://huggingface.co/buckets/you/tlon-backups", "machine": "my-mac"},
+ "state": "ok", "bytes": 31412000, "error": null,
+ "keep": 7, "new_agents": true, "time": "03:00", "next": "2026-12-25T03:00:00+01:00", "has_key": false,
+ "agents": [{"name": "content-bot", "title": "Content Bot", "on": true, "private": false,
+             "databases": 0, "files": 48, "bytes": 31000000, "encrypted": false, "plain_copies": 0,
+             "last_ok": "2026-12-24T02:00:04+00:00", "last_try": "2026-12-24T02:00:01+00:00",
+             "error": null, "running": false}]}
+```
+
+- `place` is `null` when backups aren't set up. `kind` is `hf`, `folder` or `command` (then `to` is the command). `machine` is this machine's folder there.
+- `state` is `off`, `ok`, `running`, or `failing` as soon as an agent's last try failed.
+- `error`, the whole one and each agent's, is `{"kind", "message", "since"}` or `null`. `kind` is `auth`, `missing`, `public`, `space`, `network` or `other`. The first sentence of `message` says what's wrong. `since` is when it began. A backup that was cut short is an error too, until the next one.
+- `on` without a place is what would be chosen: every agent that isn't private. A private agent with no recovery key is `false`.
+- `next` is `null` if the daily backup isn't scheduled.
+- `plain_copies` is how many unencrypted copies a private agent has from before it was private.
+
+An agent's [status](#agent-status) has `backup`: `null` when it isn't backed up, else `{"failing": false, "since": null}`. It's failing after 36 hours without a good copy, and then `problems` has a line with the word "backup".
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/backups/hf` | Whether the `hf` command is ready: `{"installed": true, "signed_in": true, "user": "you", "install": "uv tool install huggingface_hub", "login": "hf auth login"}`. The last two are the commands to show. |
+| `PUT /api/v1/backups` | Any of `{"place": {"kind", "to", "command", "restore_command"}, "agents": {"diary": true}, "keep": 7, "new_agents": true}`. A place is checked, and its bucket made, before anything is saved (an empty `to` with `hf` is `you/tlon-backups`). Only agents sent as `true`, or already on, are backed up. The ones turned on get their first backup at once. Returns the same as `GET`, plus `warning` if the daily backup couldn't be scheduled. |
+| `DELETE /api/v1/backups/place` | Stops. The copies stay. |
+| `POST /api/v1/backups/run` `{"agents": ["diary"]}` | Backs up now, in the background (202). Without `agents`, every one that's on. |
+| `GET /api/v1/backups/key` | The recovery key, `{"key": "…"}`, or `null`. For the key's routes, the token must be in the `Authorization` header. |
+| `POST /api/v1/backups/key` `{}` | The same, making the key if there's none. |
+| `PUT /api/v1/backups/key` `{"key": "…", "machine": "old-mac"}` | Saves a key you already have: this machine's, or with `machine`, the one that opens that machine's backups. |
+| `GET /api/v1/backups/agents/<name>/copies?machine=` | [Its copies](#an-agents-copies). |
+| `POST /api/v1/backups/agents/<name>/restore` | `{"database": "books", "copy": "20261224T020001Z"}` restores that copy and answers `{"kept": "data/books.before-restore.db"}`, where the current one was saved (`null` if there was none). `{"files": true}` puts back the files that aren't here: `{"restored": 12, "different": 3}`, where `different` ones were left alone. `machine` is optional in both. |
+| `POST /api/v1/backups/agents/<name>/look` | `{"database", "copy", "machine"}` opens a copy to look inside: `{"look": "<id>"}`. |
+| `GET /api/v1/backups/looks/<id>/tables`, `/rows` | As the agent's [tables](#tables) and [rows](#rows). `POST …/query` as its [queries](#queries). A look ends half an hour after its last use (404 `ended`), or with `DELETE /api/v1/backups/looks/<id>`. |
+| `DELETE /api/v1/backups/agents/<name>/plain` | Deletes the unencrypted copies of a private agent. |
+
+### An agent's copies
+
+```json
+{"machine": "my-mac", "machines": ["my-mac", "old-mac"],
+ "databases": [{"id": "books", "title": "Books",
+                "copies": [{"id": "20261224T020001Z", "at": "2026-12-24T02:00:01+00:00", "size": 380928,
+                            "tables": 2, "encrypted": false}]}],
+ "files": {"count": 3, "bytes": 32000, "at": "2026-12-24T02:00:04+00:00"}}
+```
+
+Newest first. `machines` are the ones with copies of this agent, and always this one. `tables` is `null` when it isn't known. `files` is `null` when there are none.
+
+### When a backup route refuses
+
+| Answer | When |
+| --- | --- |
+| 400 `bad_args` | A field that's wrong or unknown. |
+| 400 `auth`, `missing`, `public`, `space`, `network`, `other` | The place in `PUT /backups` can't be used. Nothing was saved. |
+| 400 `typo` | That isn't a recovery key. |
+| 403 or 409 `outside` | The copy would go somewhere that isn't the agent's data. |
+| 404 `unknown_agent`, `missing`, `ended` | No such agent, copy or look. |
+| 409 `off` | Backups, or this agent's, are off. |
+| 409 `busy` | A backup is running, or the agent is working or in a chat, or its database is locked. |
+| 409 `key` | It needs a recovery key: turning on a private agent before there's one, or opening a copy locked with a key that isn't here. Ask for it and send it with `PUT /backups/key`. |
+| 409 `other_key` | This machine has another recovery key already, and its backups need it. |
+| 409 `manual` | Copies made by a command with no `restore_command`. `error` says where they are. |
+| 409 `not_private` | `DELETE …/plain` for an agent that isn't private. |
+| 422 `damaged` | The copy is damaged. Nothing was changed. |
+| 502 | The place can't be reached now; `reason` is the error's kind. |
+
 ## Create an agent
 
 `POST /api/v1/agents` does what [`tlon new`](cli.md#tlon-new-name) does, for apps:
@@ -1266,7 +1336,7 @@ Two requests at once (from the app and `tlon new` too) can't both take one name 
 
 ## Agent settings
 
-The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title` (the name it shows; renaming), `description` and `[look]` for any agent, and for Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt` and `[subagents]`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
+The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title` (the name it shows; renaming), `description`, `private` and `[look]` for any agent, and for Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt` and `[subagents]`. Everything else (name, harness, skills, jobs) stays read-only here; jobs have [their own route](#edit-a-job). tlon writes `agent.toml` and nothing else: never a context file, never `CLAUDE.md`.
 
 ### Read the settings
 
@@ -1285,6 +1355,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
  "workspace_prompt": true, "workspace_prompt_text": "<tlon's note on where files go>",
  "subagents": null, "subagents_depth": null, "subagents_default": true,
  "look": {"color": "orange", "top": "beanie", "eyes": "open", "mouth": "smile", "hands": "hug", "extra": "pencil"},
+ "private": false,
  "folder": "~/.tlon/agents/content-bot", "in_home": true, "git": true, "toml": "<agent.toml>"}
 ```
 
@@ -1295,6 +1366,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
 - `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 1 level.
 - `look` is the saved [`[look]`](agent-toml.md#look), with only the parts the file has, or `null` without one. [The agent's status](#agent-status) has all six parts to draw.
+- `private` is whether its data is only [backed up](#backups) encrypted (`private`).
 - `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
 - `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
@@ -1311,10 +1383,10 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
  "subagents": true, "subagents_depth": 2,
  "look": {"color": "teal", "top": "cap", "eyes": "happy", "mouth": "laugh", "hands": "wave", "extra": "book"},
- "dry_run": false, "push": false}
+ "private": true, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`title` and `description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `title` is trimmed; `null`, blank or the agent's `name` removes the line, so the title is the name again. Renaming never changes `name` or the folder. `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`. `look` is the whole look: `[look]` ends up with exactly the parts you send, and `null` removes the table (one with comments of its own stays, empty, which counts as no look).
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`title` and `description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `title` is trimmed; `null`, blank or the agent's `name` removes the line, so the title is the name again. Renaming never changes `name` or the folder. `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `private: true` adds `private = true`, and `false` (the default) removes the line. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`. `look` is the whole look: `[look]` ends up with exactly the parts you send, and `null` removes the table (one with comments of its own stays, empty, which counts as no look).
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`), or a look (`field: "look"`).
 
@@ -1326,7 +1398,7 @@ With `"dry_run": true` nothing is written:
 {"toml": "<the new agent.toml>", "diff": "--- a/agent.toml\n+++ b/agent.toml\n@@ -5,7 +5,7 @@\n…", "changes": ["model"]}
 ```
 
-`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `title`, `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`, `look`; a field sent with its current value isn't one.
+`diff` is a unified diff of `agent.toml` as one string (empty when nothing changes). `changes` lists the fields whose values change, in the order `title`, `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth`, `look`, `private`; a field sent with its current value isn't one.
 
 Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-file) does (in a temporary index, never touching other agents' work, with the `Edited-in: tlon-app` line and the same `push` flag), as `<name>: settings: <changes joined by ", ">`:
 
@@ -1341,7 +1413,7 @@ Otherwise tlon commits only `agent.toml`, the same way [saving a file](#save-a-f
 | --- | --- |
 | 400 `bad_args` | A field of the wrong type, an unknown field, `base` missing, or `dry_run`/`push` not a boolean. |
 | 400 `invalid` | The new `agent.toml` wouldn't load, or can't be edited safely: `{"error": "GONE.md doesn't exist", "reason": "invalid", "field": "context", "path": "GONE.md"}`. `field` is `title` (two lines, a control character, or over 200 characters), `description`, `model`, `thinking`, `context`, `workspace_prompt`, `subagents`, `subagents_depth` or `look` (an unknown or badly written part), or `null` when the problem is elsewhere in the file (or `agent.toml` is missing). `path` is there when the problem is one context entry: that entry, as you sent it. For example: a context file that doesn't exist, one listed twice, a file whose real place is outside the agent's folder (a link in the folder to a file elsewhere, such as `USER.md`, is fine; a file reached through a linked folder isn't, unless `agent.toml` already lists it), or an empty model. Nothing is written. |
-| 400 `not_tau` | The agent doesn't run on Tau, and you sent a field other than `title`, `description` and `look` (those save for any agent). |
+| 400 `not_tau` | The agent doesn't run on Tau, and you sent a field other than `title`, `description`, `private` and `look` (those save for any agent). |
 | 404 `unknown_agent` | No agent by that name is registered. |
 | 409 `changed` | `agent.toml` changed since `base`. Nothing is written. |
 | 409 `symlink` | `agent.toml` is a symlink (on disk, or in git's last commit): edit the file it points to by hand. |

@@ -82,6 +82,8 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | `tlon pause <name> [job]` | Skip a job's scheduled runs until `tlon unpause`. |
 | `tlon unpause <name> [job]` | Run paused jobs on schedule again. |
 | `tlon schedule` | Install or update scheduled jobs from the manifests. |
+| `tlon backup connect <place>` | Back up agents' databases and files every day, to a private Hugging Face bucket, a folder or your own command. |
+| `tlon backup restore <name>` | Bring them back. |
 
 Every command has `--help`. Anything after `--` goes straight to the harness, for example `tlon chat content-bot -- -t high`. See the [command reference](docs/reference/cli.md) for every option.
 
@@ -100,6 +102,7 @@ Every command has `--help`. Anything after `--` goes straight to the harness, fo
 | 9. Linux servers: systemd jobs, `tlon service`, API over SSH | ✅ Done |
 | 10. tlon-app, a desktop app on the API (not public yet) | ✅ Works; still growing |
 | 11. Agents' own apps and databases | ✅ Done |
+| 12. Backups of agents' data (`tlon backup`) | ✅ Done |
 
 Later: [ephemeral agents](https://github.com/alejandro-ao/tlon/issues/1), [evals](https://github.com/alejandro-ao/tlon/issues/2), and a [Slack gateway](https://github.com/alejandro-ao/tlon/issues/3) where agents talk in threads. See the [roadmap](docs/roadmap.md).
 
