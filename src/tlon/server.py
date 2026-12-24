@@ -39,6 +39,7 @@ from tlon import (
     apps,
     attachments,
     autocontext,
+    backups,
     changes,
     context,
     create,
@@ -52,7 +53,10 @@ from tlon import (
     manifest,
     mentions,
     paths,
+    places,
+    recovery,
     registry,
+    restores,
     runs,
     scheduler,
     scoped,
@@ -352,6 +356,68 @@ def _data(work, name: str, *args):
         return work(agent, *args)
     except databases.Error as exc:
         raise HTTPError(exc.code, scrub(str(exc), (agent.path, name)), **exc.extra) from None
+
+
+def _backup(work, *args):
+    """Run a `backups`, `restores` or `recovery` function, its refusals as errors with a
+    `reason` (`places.Failed`'s kind, for a place that can't be used)."""
+    try:
+        return work(*args)
+    except databases.Error as exc:  # looking inside a copy
+        raise HTTPError(exc.code, str(exc), **exc.extra) from None
+    except (backups.Error, places.Failed, recovery.WrongKey) as exc:
+        code, reason = 409, "key"
+        if isinstance(exc, backups.Error):
+            code, reason = exc.code, exc.reason
+        elif isinstance(exc, places.Failed):
+            code, reason = 400, exc.kind
+        elif isinstance(exc, recovery.Typo):
+            code, reason = 400, "typo"
+        elif isinstance(exc, recovery.OtherKey):
+            reason = "other_key"
+        raise HTTPError(code, backups.sentences(str(exc)), reason=reason) from None
+
+
+def set_backups(body: dict) -> dict:
+    """PUT /backups: save, start the first backup of what was turned on, and say how it is."""
+    warning = _backup(backups.configure, body)
+    _backup(backups.start_asked)
+    return {**_backup(backups.overview), **({"warning": warning} if warning else {})}
+
+
+def run_backup(body: dict) -> dict:
+    names = body.get("agents")
+    if names is not None and (not isinstance(names, list)
+                              or not all(isinstance(n, str) for n in names)):
+        raise BadRequest("`agents` must be a list of agents' names")
+    _backup(backups.start, names)
+    return {}
+
+
+def save_key(body: dict) -> dict:
+    """PUT /backups/key: a key you have, this machine's or (`machine`) another one's."""
+    machine = _optional_text(body, "machine")
+    if machine is not None and not places.MACHINE.fullmatch(machine):
+        raise BadRequest("`machine` must be a machine's name in the backups")
+    return {"key": _backup(recovery.remember, body.get("key"), machine)}
+
+
+def restore_backup(name: str, body: dict) -> dict:
+    """POST /backups/agents/<name>/restore: a database's copy, or the files that are missing."""
+    machine = _optional_text(body, "machine")
+    if body.get("files") is True and "database" not in body:
+        return _backup(restores.restore_files, name, machine, _optional_text(body, "copy"))
+    return _backup(restores.restore_database, name, _text(body, "database"),
+                   _text(body, "copy"), machine)
+
+
+def look_inside(name: str, body: dict) -> dict:
+    return _backup(restores.LOOKS.open, name, _text(body, "database"), _text(body, "copy"),
+                   _optional_text(body, "machine"))
+
+
+def _in_look(work, look: str, *args):
+    return _backup(lambda: work(restores.LOOKS.agent(look), *args))
 
 
 def data_download(name: str, database: str) -> tuple[BinaryIO, Path]:
@@ -1265,6 +1331,16 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None,
             return pause(name, job, action == "pause")
         case ["agents", name, "data", database, "query"]:
             return _data(databases.query, name, database, body.get("sql"))
+        case ["backups", "run"]:
+            return run_backup(body)
+        case ["backups", "key"]:
+            return {"key": _backup(recovery.ensure)}
+        case ["backups", "agents", name, "restore"]:
+            return restore_backup(name, body)
+        case ["backups", "agents", name, "look"]:
+            return look_inside(name, body)
+        case ["backups", "looks", look, "query"]:
+            return _in_look(databases.query, look, "copy", body.get("sql"))
         case ["runs", ref, "retry"]:
             return retry_run(chats, ref)
         case ["runs", ref, "resume"]:
@@ -1399,7 +1475,7 @@ def post_status(parts: list[str]) -> int:
         case ["agents"] | ["agents", _, "chats"]:
             return 201
         case ["agents", _, "runs"] | ["agents", _, "jobs", _, "run"] | ["runs", _, "retry"] \
-                | ["runs", _, "resume"]:
+                | ["runs", _, "resume"] | ["backups", "run"]:
             return 202
     return 200
 
@@ -1427,6 +1503,10 @@ def put(parts: list[str], body: dict, query: dict):
             return _auto(autocontext.save, name, _path(query), body)
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
+        case ["backups"]:
+            return set_backups(body)
+        case ["backups", "key"]:
+            return save_key(body)
         case ["settings"]:
             unknown = sorted(set(body) - {"subagents", "scoped_models"})
             if unknown:
@@ -1550,6 +1630,16 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return context_get(name, rest, query)
         case ["agents", name, "data", *rest]:
             return _data(databases.get, name, rest, query)
+        case ["backups"]:
+            return _backup(backups.overview)
+        case ["backups", "hf"]:
+            return places.hf_status()
+        case ["backups", "key"]:
+            return {"key": _backup(recovery.get)}
+        case ["backups", "agents", name, "copies"]:
+            return _backup(restores.copies, name, query.get("machine", [None])[0])
+        case ["backups", "looks", look, ("tables" | "rows") as what]:
+            return _in_look(databases.get, look, ["copy", what], query)
         case ["runs", ref]:
             return run_detail(ref)
         case ["threads", session_id]:
@@ -1656,6 +1746,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not self._token_ok(query):
             self._send(401, {"error": "missing or wrong token"})
+            return None
+        if parts[2:] == ["backups", "key"] and not self._token_ok(None):  # it's a secret
+            self._send(401, {"error": "send the token in the Authorization header"})
             return None
         return parts[2:], query
 
@@ -1873,6 +1966,16 @@ class Handler(BaseHTTPRequestHandler):
         parts = started[0]
 
         def end():
+            match parts:
+                case ["backups", "place"]:
+                    _backup(backups.disconnect)
+                    return _backup(backups.overview)
+                case ["backups", "agents", name, "plain"]:
+                    _backup(backups.delete_plain, name)
+                    return {}
+                case ["backups", "looks", look]:
+                    _backup(restores.LOOKS.close, look)
+                    return {}
             if len(parts) != 2 or parts[0] != "chats":
                 raise NotFound("not found")
             try:
@@ -1960,6 +2063,7 @@ def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
+    restores.LOOKS.forget_others()
     # A closed terminal too (unless started with nohup), so the app servers it started stop.
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
         signal.signal(signal.SIGHUP, stop)
@@ -1973,6 +2077,7 @@ def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
         server.server_close()
         server.RequestHandlerClass.app_servers.stop_all()  # apps never outlive the server
         server.RequestHandlerClass.chats.close_all()  # ends each chat's run record
+        restores.LOOKS.clear(everything=True)
         try:
             if json.loads(file.read_text()).get("pid") == os.getpid():
                 file.unlink()

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tlon import (
     AgentError,
+    backups,
     harnesses,
     home,
     jobs,
@@ -68,6 +69,10 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     running = any(run_summary(r, now, read_log=False)["status"] == "running"
                   for r in mine if "exit_code" not in r)
     problems, failing = _problems(jobs, recent, git)
+    backup = backups.agent_state(name, agent.private, now=now)
+    if backup and backup["failing"]:
+        problems.append(f"backup failing since {backup['since'][:10]}; see "
+                        "`tlon backup status`")
     if running:
         health = "running"
     elif failing:
@@ -101,6 +106,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "git": git,
         "context": [_file(agent.path, f) for f in agent.loaded],
         "workspace_prompt": agent.workspace_prompt,
+        "backup": backup,
         "skills": _skills(agent, owners),
     }
 
