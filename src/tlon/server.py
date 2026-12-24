@@ -71,6 +71,8 @@ API = "v1"
 RUNS_LIMIT = 100
 AROUND = 2  # turns before and after the one `around_turn` asks for
 MAX_BODY = 1024 * 1024
+DRAIN_BYTES = 64 * 1024 * 1024  # read and dropped of a refused body, at most
+DRAIN_TIME = 5  # seconds spent on that, at most
 START_TIMEOUT = 15  # seconds for a started run to record itself
 # Starting runs (run now, retry, resume) and opening chats on a saved session. `_STARTS` is
 # held only to check that a target is free, claim it and (for a run) spawn the process, so two
@@ -1565,6 +1567,7 @@ class Handler(BaseHTTPRequestHandler):
     app_servers: apps.Servers
     max_upload = attachments.DEFAULT_LIMIT
     upload_timeout = 60  # seconds without bytes before an upload is dropped
+    body_refused = False  # answered without reading the body: `finish` drains it
 
     def log_message(self, format, *args):
         pass
@@ -1675,12 +1678,36 @@ class Handler(BaseHTTPRequestHandler):
         self._answer(200, lambda: route(parts, query, self.chats, self.max_upload,
                                         self.app_servers))
 
+    def finish(self):
+        super().finish()
+        if self.body_refused:
+            self._drain()
+
+    def _drain(self) -> None:
+        """Read and drop what the client still sends, within limits. Closing with bytes
+        unread resets the connection, and the client may lose the answer it was sent."""
+        end, left = time.monotonic() + DRAIN_TIME, DRAIN_BYTES
+        try:
+            self.connection.shutdown(socket.SHUT_WR)  # the answer is complete
+            while left > 0 and (wait := end - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                got = len(self.connection.recv(min(left, 65536)))
+                if not got:
+                    break
+                left -= got
+        except OSError:
+            pass  # too slow, or gone
+
     def _body(self) -> dict:
+        self.body_refused = True  # until it's read
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             raise BadRequest("send JSON with Content-Type: application/json")
         length = int(self.headers.get("Content-Length") or 0)
+        if length < 0:  # read(-1) would read without a limit
+            raise BadRequest("Content-Length must be a whole number")
         if length > MAX_BODY:
             raise BadRequest("request body too large")
+        self.body_refused = False
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
