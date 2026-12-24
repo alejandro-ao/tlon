@@ -103,8 +103,12 @@ def _hatched(folder: Path) -> str | None:
 @functools.lru_cache(maxsize=256)
 def _added(folder: Path, dev: int, ino: int) -> str | None:
     """Kept for as long as it's the same folder: one made again is another folder."""
-    found = context._log(folder, "-n1", "--diff-filter=A", specs=["agent.toml"], stats=False,
-                         timeout=GIT_TIMEOUT)
+    def look(*args: str, merges: bool = False) -> list[dict]:
+        return context._log(folder, "-n1", "--diff-filter=A", *args, specs=["agent.toml"],
+                            merges=merges, stats=False, timeout=GIT_TIMEOUT)
+
+    # A folder brought in from another repository (`git subtree add`) is added by the merge itself
+    found = look() or look("--first-parent", "-m", merges=True)
     if not found:
         raise LookupError("not in git yet")  # (not kept, unlike None)
     return _iso(_when(found[0]["authored"]))

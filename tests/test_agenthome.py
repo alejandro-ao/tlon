@@ -295,6 +295,29 @@ def test_learned_in_its_own_repository(world, tmp_path):
     assert page["hatched"]
 
 
+def test_hatched_when_its_folder_came_in_through_a_merge(world, tmp_path):
+    """As `git subtree add` does: the other repository's commits have its files elsewhere."""
+    other, _ = create.create("guest", dream=False, path=str(tmp_path / "guest"))
+    git(world.home, "fetch", "-q", str(other.path), "HEAD")
+    git(world.home, "merge", "-q", "-s", "ours", "--no-commit", "--allow-unrelated-histories",
+        "FETCH_HEAD")
+    git(world.home, "read-tree", "--prefix=agents/guest/", "-u", "FETCH_HEAD")
+    git(world.home, "commit", "-q", "-m", "Add guest", date=stamp(50))
+    world.commit("guest: noted", world.home / "agents" / "guest" / "MEMORY.md", 90)
+    folder = world.home / "agents" / "guest"
+    assert len(git(world.home, "rev-list", "--merges", "HEAD").split()) == 1
+    page = agenthome.page("guest", folder, None, NOW)
+    assert datetime.fromisoformat(page["hatched"]) == datetime.fromisoformat(stamp(50))
+
+
+def test_hatched_is_null_until_it_is_in_git(world):
+    git(world.home, "rm", "-q", "--cached", "agents/demo/agent.toml")
+    git(world.home, "commit", "-q", "--amend", "-m", "without it")
+    assert world.page()["hatched"] is None
+    world.commit("demo: noted", world.root / "MEMORY.md", 10)  # adds agent.toml too
+    assert world.page()["hatched"]  # the miss wasn't kept
+
+
 def test_a_part_that_fails_is_empty(world, monkeypatch):
     world.run("posts", 0, 60, job="posts")
     world.session("s-posts", (0, user("go")), (50, reply("Done.")))
