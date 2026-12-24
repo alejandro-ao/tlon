@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from tlon import (
     AgentError,
     __version__,
+    agenthome,
     apps,
     attachments,
     autocontext,
@@ -130,6 +131,19 @@ def _known(name: str) -> None:
 def agent_status(name: str) -> dict:
     _known(name)
     return status.collect(name)["agents"][0]
+
+
+def agent_home(name: str, query: dict) -> dict:
+    """GET /agents/<name>/home?since=: what the agent did, made and learned lately."""
+    folder = agent_folder(name)
+    since = None
+    if "since" in query:
+        try:
+            since = agenthome.parse_since(query["since"][0])
+        except ValueError:
+            raise BadRequest("`since` must be an ISO 8601 time, such as "
+                             "2026-12-01T09:00:00Z") from None
+    return agenthome.page(name, folder, since)
 
 
 def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
@@ -1497,6 +1511,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return server_info()
         case ["agents", name]:
             return agent_status(name)
+        case ["agents", name, "home"]:
+            return agent_home(name, query)
         case ["agents", name, "runs"]:
             return agent_runs(name, _int(query, "limit", RUNS_LIMIT, 1, 1000))
         case ["agents", name, "threads"]:
