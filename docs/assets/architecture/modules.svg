@@ -29,10 +29,9 @@
   <text x="44" y="140" class="s">tlon new, chat, run, schedule…</text>
   <rect x="350" y="50" width="420" height="102" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
   <text x="364" y="74" class="h">Server and API</text>
-  <text x="364" y="98" class="m">server  apps  databases  attachments</text>
-  <text x="364" y="114" class="m">connections  postgres  vault  folders</text>
-  <text x="364" y="130" class="m">images  mentions  exports</text>
-  <text x="364" y="146" class="s">tlon serve: HTTP routes, SSE, files, apps</text>
+  <text x="364" y="98" class="m">server  apps  databases  connections  postgres</text>
+  <text x="364" y="116" class="m">vault  attachments  folders  images  mentions  exports</text>
+  <text x="364" y="140" class="s">tlon serve: HTTP routes, SSE, files, apps</text>
 
   <!-- features -->
   <rect x="30" y="188" width="132" height="188" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>

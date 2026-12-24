@@ -133,6 +133,9 @@ def forget(agent) -> None:
 def _failure(exc: Failed, **extra) -> Error:
     kind = Unreachable if exc.kind != "address" else Error
     text = str(exc)
+    if "." in text.split(" ")[0] or text.startswith("localhost"):  # a host's name stays as it is
+        text = text if text.endswith((".", "…")) else text + "."
+        return kind(text, reason=exc.kind, **extra)
     return kind(text[:1].upper() + text[1:] + ("" if text.endswith((".", "…")) else "."),
                 reason=exc.kind, **extra)
 
