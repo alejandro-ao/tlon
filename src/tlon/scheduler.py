@@ -56,6 +56,22 @@ def arguments(agent: str, job: str) -> list[str] | None:
     return found.arguments(agent, job) if found else None
 
 
+def install_backup(spec: str) -> None:
+    """Install (or update) the daily `tlon backup`; AgentError if this machine can't."""
+    require().install_backup(spec, executable(), durable_path())
+
+
+def remove_backup() -> None:
+    found = backend()
+    if found:
+        found.remove_backup()
+
+
+def backup_installed() -> bool:
+    found = backend()
+    return bool(found and found.backup_path().exists())
+
+
 def reinstall(agent, job: str) -> bool:
     found = backend()
     return found.reinstall(agent, job) if found else False
