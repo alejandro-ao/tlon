@@ -546,7 +546,7 @@ An app can chat with an agent: `tlon serve` starts the harness in its RPC mode a
 | `POST /api/v1/chats/<chat_id>/subagents/<id>/steer` `{"text": "…"}` | Sends a running subagent a message it reads before its next step. Returns its summary. |
 | `POST /api/v1/chats/<chat_id>/subagents/<id>/stop` `{}` | Stops a subagent and the ones it started (one that has finished stays as it is). Returns its summary as it is now, usually still `running`: its `subagent` event with `stopped` follows. |
 
-`POST` bodies must be JSON objects sent with `Content-Type: application/json` (1 MB at most).
+`POST`, `PUT` and `PATCH` bodies must be JSON objects sent with `Content-Type: application/json`, 1 MB at most. The routes that take a file's text ([saving](#save-a-file) a context file, a skill's file or a global file, and [`/files/diff` and `/files/merge`](#diff-and-merge)) leave room for a 1 MB text however JSON escapes it: 7 MB, or 13 MB for `/files/merge`. A larger body is a 400.
 
 A chat:
 
