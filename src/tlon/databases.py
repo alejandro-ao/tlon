@@ -26,6 +26,7 @@ left by a crash) is opened as usual, which reads the `-wal` through the `-shm`.
 """
 
 import contextlib
+import errno
 import math
 import os
 import re
@@ -51,6 +52,8 @@ TIMEOUT = 5.0  # seconds a query, or a page of rows, may run
 COUNT_TIME = 1.0  # seconds to count one table's rows
 COUNT_BUDGET = 3.0  # seconds to count all of a database's tables
 BUSY_TIMEOUT = 2.0  # seconds to wait for a writer's lock
+COPY_TRIES = 5  # times a copy is made again when the database changed meanwhile
+COPY_WAIT = 60.0  # seconds a copy waits for a writer's lock
 PAGE, PAGE_LIMIT = 50, 500  # rows per page: the default and the most
 REFUSED = "Only reading queries run here. This database is read-only."
 # The first word of a statement that can only read (the authorizer checks the rest).
@@ -228,9 +231,11 @@ def _entry(agent, id_: str) -> dict:
 
 class _Connection(sqlite3.Connection):
     """A connection that remembers whether its authorizer denied anything: SQLite reports a
-    denied function as a plain error, not SQLITE_AUTH."""
+    denied function as a plain error, not SQLITE_AUTH. `immutable`: it was opened so, and
+    doesn't see (or lock out) a writer."""
 
     denied = False
+    immutable = False
 
 
 def _authorize(action: int, arg1, arg2, db, trigger) -> int:
@@ -280,6 +285,7 @@ def _open(agent, entry: dict):
                                factory=_Connection)
     except sqlite3.Error as exc:
         raise Unreadable(f"couldn't open {path}: {exc}") from None
+    conn.immutable = immutable
     try:
         try:
             conn.execute("PRAGMA query_only=ON")
@@ -556,18 +562,55 @@ def download(agent, id_: str) -> tuple[BinaryIO, Path]:
     API (so a WAL database's `-wal` is in it), in a private temporary folder that's gone
     before the copy is sent; the open copy and the name to send it as."""
     entry = _entry(agent, id_)
-    with _open(agent, entry) as conn:
-        folder = tempfile.mkdtemp(prefix="tlon-data-")  # mode 0700
-        try:
-            copy = Path(folder) / "copy.sqlite3"
-            target = sqlite3.connect(copy)
-            try:
-                conn.backup(target)
-            finally:
-                target.close()
-            stream = open(copy, "rb")  # the server closes it once it's sent
-        except sqlite3.Error as exc:
-            raise Unreadable(f"couldn't copy {entry['path']}: {exc}") from None
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
+    folder = tempfile.mkdtemp(prefix="tlon-data-")  # mode 0700
+    try:
+        copy = Path(folder) / "copy.sqlite3"
+        copy_to(agent, entry, copy)
+        stream = open(copy, "rb")  # the server closes it once it's sent
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
     return stream, Path(Path(entry["path"]).name)
+
+
+def copy_to(agent, entry: dict, target: Path) -> None:
+    """Write a consistent copy of the entry's database to the new file `target`, with SQLite's
+    backup API from a read-only connection.
+
+    A WAL database with no `-wal` is read as `immutable`, which ignores a writer that starts
+    meanwhile: if the file changed during the copy, it's made again (the `-wal` is there now,
+    or the write is over)."""
+    path = entry["path"]
+    for _ in range(COPY_TRIES):
+        real, before, _ = _checked(agent, entry)
+        target.unlink(missing_ok=True)
+        try:
+            with _open(agent, entry) as conn:
+                immutable = conn.immutable
+                copy = sqlite3.connect(target)
+                try:
+                    conn.backup(copy, progress=_give_up(path))
+                finally:
+                    copy.close()
+        except sqlite3.Error as exc:
+            if _code(exc) == sqlite3.SQLITE_FULL:
+                raise OSError(errno.ENOSPC, "the disk is full") from None
+            raise Unreadable(f"couldn't copy {path}: {exc}") from None
+        if not immutable:  # SQLite's own locks kept it consistent
+            return
+        with contextlib.suppress(OSError):
+            after = os.stat(real)
+            if (after.st_ino, after.st_size, after.st_mtime_ns) == \
+                    (before.st_ino, before.st_size, before.st_mtime_ns):
+                return
+    raise Unreadable(f"couldn't copy {path}: it kept changing")
+
+
+def _give_up(path: str):
+    """A progress handler for `backup`, which otherwise waits for a lock without end."""
+    end = time.monotonic() + COPY_WAIT
+
+    def progress(status, remaining, total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > end:
+            raise Unreadable(f"couldn't copy {path}: something kept it locked")
+
+    return progress
