@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 620" width="800" height="620" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 770" width="800" height="770" role="img" aria-labelledby="title desc">
   <title id="title">What each lock protects</title>
-  <desc id="desc">Each lock in tlon and what it guards. Locks that work across processes (file locks, git's index.lock, SQLite) guard agent.toml edits, paused.json, the repository index and search.db. Thread locks inside tlon serve guard temp-index commits (job edits included), titles.json, the chat table, each chat's users, events and stdin, model switches, checking and claiming run starts and chat opens, and the models ask.</desc>
+  <desc id="desc">Each lock in tlon and what it guards. Locks that work across processes (file locks, git's index.lock, SQLite) guard agent.toml edits, config.toml, creating an agent, paused.json, schedules.json, the repository index and search.db. Thread locks inside tlon serve guard temp-index commits, titles.json, the chat table, each chat's users, events and stdin, model switches, checking and claiming run starts and chat opens, server apps, and the models ask.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
     .g { font-size: 11.5px; font-weight: 600; fill: #64748b; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -13,7 +13,8 @@
       <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
     </marker>
   </defs>
-  <rect x="1" y="1" width="798" height="618" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <rect x="1" y="1" width="798" height="768" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
   <rect x="30" y="22" width="16" height="16" rx="8" fill="#ffe4e6" stroke="#e11d48"/>
   <text x="54" y="35" class="s">across processes: file locks, git, SQLite</text>
   <rect x="330" y="22" width="16" height="16" rx="8" fill="#e0e7ff" stroke="#4f46e5"/>
@@ -22,7 +23,7 @@
   <rect x="30" y="82" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
   <text x="44" y="98" class="m">context.WRITING</text>
   <path class="ar" d="M264,94 H296" marker-end="url(#a)"/>
-  <text x="304" y="98">temp-index commits: save, revert, chat undo, settings, job edits</text>
+  <text x="304" y="98">temp-index commits: saves, reverts, undos, settings, jobs, defaults</text>
   <rect x="30" y="112" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
   <text x="44" y="128" class="m">git's index.lock</text>
   <path class="ar" d="M264,124 H296" marker-end="url(#a)"/>
@@ -30,58 +31,78 @@
   <rect x="30" y="142" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
   <text x="44" y="158" class="m">jobs._locked("edit")</text>
   <path class="ar" d="M264,154 H296" marker-end="url(#a)"/>
-  <text x="304" y="158">agent.toml: job edits and settings saves (.cache/edit.lock)</text>
+  <text x="304" y="158">agent.toml: job edits and settings saves</text>
   <rect x="30" y="172" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
-  <text x="44" y="188" class="m">jobs._locked("paused")</text>
+  <text x="44" y="188" class="m">jobs._locked("config")</text>
   <path class="ar" d="M264,184 H296" marker-end="url(#a)"/>
-  <text x="304" y="188">paused.json (.cache/paused.lock)</text>
-  <rect x="30" y="202" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="218" class="m">titles._LOCK</text>
+  <text x="304" y="188">config.toml: tlon's settings, and agents kept elsewhere</text>
+  <rect x="30" y="202" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
+  <text x="44" y="218" class="m">jobs._locked("create")</text>
   <path class="ar" d="M264,214 H296" marker-end="url(#a)"/>
-  <text x="304" y="218">titles.json; only the server writes it</text>
-  <rect x="30" y="232" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="248" class="m">settings._SEEN_LOCK</text>
+  <text x="304" y="218">creating an agent: its name and its dream slot</text>
+  <rect x="30" y="232" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
+  <text x="44" y="248" class="m">jobs._locked("paused")</text>
   <path class="ar" d="M264,244 H296" marker-end="url(#a)"/>
-  <text x="304" y="248">the agent.toml texts settings has seen</text>
+  <text x="304" y="248">paused.json</text>
   <rect x="30" y="262" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
-  <text x="44" y="278" class="m">search._LOCK + SQLite</text>
+  <text x="44" y="278" class="m">jobs._locked("schedules")</text>
   <path class="ar" d="M264,274 H296" marker-end="url(#a)"/>
-  <text x="304" y="278">search.db: one indexer per process, WAL across processes</text>
+  <text x="304" y="278">schedules.json: one run per scheduled time</text>
   <rect x="30" y="292" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="308" class="m">changes locks</text>
+  <text x="44" y="308" class="m">titles._LOCK</text>
   <path class="ar" d="M264,304 H296" marker-end="url(#a)"/>
-  <text x="304" y="308">caches of reconstructed files</text>
-  <text x="30" y="348" class="g">Chats and runs in tlon serve</text>
-  <rect x="30" y="360" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="376" class="m">Chats._lock</text>
-  <path class="ar" d="M264,372 H296" marker-end="url(#a)"/>
-  <text x="304" y="376">the table of open chats</text>
-  <rect x="30" y="390" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="406" class="m">Chats._opening[session]</text>
-  <path class="ar" d="M264,402 H296" marker-end="url(#a)"/>
-  <text x="304" y="406">one harness start per session</text>
-  <rect x="30" y="420" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="436" class="m">Chat._gate</text>
-  <path class="ar" d="M264,432 H296" marker-end="url(#a)"/>
-  <text x="304" y="436">who is using a chat: shared, or alone for a command</text>
+  <text x="304" y="308">titles.json; only the server writes it</text>
+  <rect x="30" y="322" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="338" class="m">settings._SEEN_LOCK</text>
+  <path class="ar" d="M264,334 H296" marker-end="url(#a)"/>
+  <text x="304" y="338">the agent.toml texts settings has seen</text>
+  <rect x="30" y="352" width="230" height="24" rx="12" fill="#ffe4e6" stroke="#e11d48"/>
+  <text x="44" y="368" class="m">search._LOCK + SQLite</text>
+  <path class="ar" d="M264,364 H296" marker-end="url(#a)"/>
+  <text x="304" y="368">search.db: one indexer per process, WAL across processes</text>
+  <rect x="30" y="382" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="398" class="m">changes locks</text>
+  <path class="ar" d="M264,394 H296" marker-end="url(#a)"/>
+  <text x="304" y="398">caches of reconstructed files</text>
+  <text x="30" y="438" class="g">Chats, runs and apps in tlon serve</text>
   <rect x="30" y="450" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="466" class="m">Chat._cond</text>
+  <text x="44" y="466" class="m">Chats._lock</text>
   <path class="ar" d="M264,462 H296" marker-end="url(#a)"/>
-  <text x="304" y="466">events, replies, the process and its generation</text>
+  <text x="304" y="466">the table of open chats</text>
   <rect x="30" y="480" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="496" class="m">Chat._write</text>
+  <text x="44" y="496" class="m">Chats._opening[session]</text>
   <path class="ar" d="M264,492 H296" marker-end="url(#a)"/>
-  <text x="304" y="496">writes to the harness's stdin</text>
+  <text x="304" y="496">one harness start per session</text>
   <rect x="30" y="510" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="526" class="m">chat._SWITCH</text>
+  <text x="44" y="526" class="m">Chat._gate</text>
   <path class="ar" d="M264,522 H296" marker-end="url(#a)"/>
-  <text x="304" y="526">model and thinking switches (and providers.json)</text>
+  <text x="304" y="526">who is using a chat: shared, or alone for a command</text>
   <rect x="30" y="540" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="556" class="m">server._STARTS</text>
+  <text x="44" y="556" class="m">Chat._cond</text>
   <path class="ar" d="M264,552 H296" marker-end="url(#a)"/>
-  <text x="304" y="556">check, spawn and claim a run start; chat opens on a session</text>
+  <text x="304" y="556">events, replies, the process and its generation</text>
   <rect x="30" y="570" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
-  <text x="44" y="586" class="m">taumodels._ONE, _LOCK</text>
+  <text x="44" y="586" class="m">Chat._write</text>
   <path class="ar" d="M264,582 H296" marker-end="url(#a)"/>
-  <text x="304" y="586">one models ask at a time; its cache</text>
+  <text x="304" y="586">writes to the harness's stdin</text>
+  <rect x="30" y="600" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="616" class="m">chat._SWITCH</text>
+  <path class="ar" d="M264,612 H296" marker-end="url(#a)"/>
+  <text x="304" y="616">model and thinking switches (and providers.json)</text>
+  <rect x="30" y="630" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="646" class="m">server._STARTS</text>
+  <path class="ar" d="M264,642 H296" marker-end="url(#a)"/>
+  <text x="304" y="646">check, spawn and claim a run start; chat opens on a session</text>
+  <rect x="30" y="660" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="676" class="m">apps.Servers._lock</text>
+  <path class="ar" d="M264,672 H296" marker-end="url(#a)"/>
+  <text x="304" y="676">the table of server apps: one process per app</text>
+  <rect x="30" y="690" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="706" class="m">apps.Process.cond</text>
+  <path class="ar" d="M264,702 H296" marker-end="url(#a)"/>
+  <text x="304" y="706">one server app's state, and signals to its processes</text>
+  <rect x="30" y="720" width="230" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5"/>
+  <text x="44" y="736" class="m">taumodels._ONE, _LOCK</text>
+  <path class="ar" d="M264,732 H296" marker-end="url(#a)"/>
+  <text x="304" y="736">one models ask at a time; its cache</text>
 </svg>

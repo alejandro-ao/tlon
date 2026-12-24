@@ -1,6 +1,6 @@
 # Concepts
 
-Seven ideas explain everything the CLI does.
+Nine ideas explain everything tlon does. To see how its programs work together first, read [How the pieces fit](how-it-fits.md).
 
 ## Agent
 
@@ -13,7 +13,10 @@ content-bot/
 ├── MISSION.md          ← what it's for: goals and standing rules
 ├── MEMORY.md           ← what it has learned, with dates and evidence
 ├── USER.md             ← who you are and what you like
-└── .agents/skills/     ← step-by-step procedures, e.g. dreaming
+├── .agents/skills/     ← step-by-step procedures, e.g. dreaming
+├── apps/               ← code of the apps it made for you, if any
+├── data/               ← its databases, if any (not in git)
+└── outputs/            ← plots, exports and one-off pages (not in git)
 ```
 
 Only `agent.toml` is required by the CLI. The Markdown files are a convention that works well:
@@ -93,6 +96,8 @@ Each harness loads an agent a little differently:
 
 pi reads its own `APPEND_SYSTEM.md` only when no `--append-system-prompt` is passed, so with the note on, a pi agent never gets it; Tau always reads its own. Claude Code keeps a session's system prompt from its first request (`--system-prompt-snapshot`), so a resumed session doesn't see a change to the note, or to the context files, until it's compacted.
 
+[Skills and context](guides/context.md) shows how to change what an agent reads.
+
 Tau also loads your own files for every agent: `AGENTS.md` and `skills/` in `~/.agents` and `~/.tau`, and `AGENTS.md` in the folders above the agent's, up to its project's root. A chat in the app says which ones it read ([What it reads automatically](reference/api.md#what-it-reads-automatically)).
 
 Claude Code also loads your own Claude setup (your `~/.claude/CLAUDE.md`, plugins and hooks), as it does in any folder.
@@ -150,7 +155,20 @@ title = "Finance dashboard"
 server = "uv run apps/dashboard/server.py"
 ```
 
-`tlon serve` starts a server app only when you open it, on a free port of `127.0.0.1`, and stops it when you've left it alone for 10 minutes or when `tlon serve` exits. See [`[apps.<id>]`](reference/agent-toml.md#appsid) and the [API](reference/api.md#apps).
+`tlon serve` starts a server app only when you open it, on a free port of `127.0.0.1`, and stops it when you've left it alone for 10 minutes or when `tlon serve` exits. See [Apps](guides/apps.md) to make one, and [`[apps.<id>]`](reference/agent-toml.md#appsid) for every key.
+
+## Database
+
+A **database** is an SQLite file in an agent's folder, for data that grows: transactions, a reading list, results over time. The agent creates it and writes to it. Apps such as tlon-app can browse it and run `SELECT` queries, but never change it.
+
+A file directly in the agent's `data/` folder is found on its own. Declare one kept anywhere else in the folder:
+
+```toml
+[data.finance]
+path = "outputs/finance/finance.sqlite3"
+```
+
+`data/` isn't in git for agents made with `tlon new`, so back up what you can't recreate. See [Databases](guides/databases.md).
 
 ## Dreaming
 

@@ -12,7 +12,7 @@ This guide takes you from nothing to a working agent that you can chat with, giv
 ## 1. Install the CLI
 
 ```bash
-git clone git@github.com:alejandro-ao/tlon.git ~/repos/alejandro-ao/tlon
+git clone https://github.com/alejandro-ao/tlon.git ~/repos/alejandro-ao/tlon
 uv tool install --editable ~/repos/alejandro-ao/tlon
 tlon --help
 ```
@@ -31,6 +31,7 @@ tlon new reading-buddy
 ```console
 tlon: created your tlon home at /Users/you/.tlon
 created reading-buddy in /Users/you/.tlon/agents/reading-buddy (committed to /Users/you/.tlon)
+dream job: daily 07:00
 add: reading-buddy dream (daily 07:00)
 
 next: `tlon chat reading-buddy`; it will ask what it's for
@@ -48,6 +49,7 @@ The new folder already has everything an agent needs:
 | `USER.md` | About you. A link to the shared file, so every agent knows you. |
 | `.agents/skills/dreaming` | The skill for its daily clean-up, "dreaming". |
 | `agent.toml` | Harness, model, files to load, and a daily `dream` job. |
+| `.gitignore` | Keeps the agent's databases (`data/`) out of git. |
 
 Already know what it's for? Pass `--mission "Keep my reading list in READING.md…"`, or `--edit` to write `MISSION.md` in your editor. To keep an agent somewhere else, use `--path ~/repos/reading-buddy`. Don't want a daily dream? Add `--no-dream`. Every option is in the [command reference](reference/cli.md#tlon-new-name).
 
@@ -142,5 +144,7 @@ It asks before deleting the folder, commits the deletion in `~/.tlon` and remove
 ## Next steps
 
 - Learn the [concepts](concepts.md) behind agents, runs and jobs.
+- See [how the pieces fit](how-it-fits.md): the CLI, `tlon serve`, tlon-app and the harness.
 - Keep the [everyday recipes](guides/everyday.md) handy.
+- Teach your agent more: [skills and context](guides/context.md), [databases](guides/databases.md), [apps](guides/apps.md).
 - Already have an agent folder? Register it with `tlon add <folder>`.

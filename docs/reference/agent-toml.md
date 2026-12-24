@@ -35,10 +35,10 @@ tlon-app can rename any agent (`title`) and edit its `description`; for Tau agen
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
 | `apps` | table | no | Pages and small servers to open from tlon-app, one sub-table each. See [below](#appsid). |
 | `data` | table | no | SQLite databases apps can browse, read-only, one sub-table each. See [below](#data). |
-
-The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
+
+The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
 
 ## `[models]`
 
@@ -80,6 +80,8 @@ The job name uses the same characters as agent names.
 After adding or removing jobs or changing a `schedule`, run `tlon schedule`. See [Scheduled jobs](../guides/jobs.md).
 
 ## `[apps.<id>]`
+
+New to this? [Apps](../guides/apps.md) makes one step by step.
 
 An **app** is something the agent made for you to open from tlon-app's Apps tab: an HTML page in its folder, or a small web server it runs. Declare each one under `[apps.<id>]`:
 
@@ -135,6 +137,8 @@ If `tlon serve` runs on a [server](../guides/server.md), so do the apps: each li
 An agent can point to an app in a reply with a link to `app:<id>`, like `[Finance dashboard](app:dashboard)`. On a line of its own, tlon-app shows it as a card with the app's status and Open beside chat; inside a sentence, as a chip. Nothing opens until you click it. The `workspace_prompt` instruction tells the agent so.
 
 ## `[data.<id>]` { #data }
+
+New to this? See [Databases](../guides/databases.md).
 
 tlon-app's Data tab shows an agent's SQLite databases, read-only: their tables, their rows, and the answers to `SELECT` queries. tlon finds the ones in the agent's [`data/` folder](#the-data-folder) on its own. Declare one that's kept anywhere else in the agent's folder:
 

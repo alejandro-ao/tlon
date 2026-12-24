@@ -34,11 +34,15 @@ theme:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - How the pieces fit: how-it-fits.md
   - Concepts: concepts.md
   - Architecture: architecture.md
   - Guides:
       - Everyday use: guides/everyday.md
       - Scheduled jobs: guides/jobs.md
+      - Skills and context: guides/context.md
+      - Databases: guides/databases.md
+      - Apps: guides/apps.md
       - Run on a server: guides/server.md
   - Reference:
       - Commands: reference/cli.md
