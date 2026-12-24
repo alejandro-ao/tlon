@@ -1,8 +1,14 @@
+import json
+import os
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from tlon import catchup, chat, home, launchd, runs
+
+FAKES = Path(__file__).parent / "fakes"
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +35,18 @@ def isolated(tmp_path, monkeypatch):
     exe.parent.mkdir()
     exe.touch()
     monkeypatch.setattr(launchd, "executable", lambda: str(exe))
+    # Fake `hf` and Keychain, for the processes a test starts too: never the real ones.
+    keychain, account = tmp_path / "keychain", tmp_path / "hf"
+    keychain.mkdir()
+    account.mkdir()
+    for name in ("hf", "security"):
+        script = exe.parent / name
+        script.write_text(f"#!{sys.executable}\n" + (FAKES / f"{name}.py").read_text())
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{exe.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("TLON_SECURITY", str(exe.parent / "security"))
+    monkeypatch.setenv("FAKE_KEYCHAIN", str(keychain / "items.json"))
+    monkeypatch.setenv("FAKE_HF", str(account))
     calls: list[tuple[str, ...]] = []
 
     def fake_launchctl(*args):
@@ -60,3 +78,27 @@ def clock(monkeypatch):
     monkeypatch.setattr(runs, "now",
                         lambda: fixed.now.astimezone(UTC).isoformat(timespec="seconds"))
     return fixed
+
+
+class FakeHf:
+    """The fake `hf`'s account: see tests/fakes/hf.py."""
+
+    def __init__(self, root: Path):
+        self.root, self.bucket = root, root / "bucket/you/tlon-backups"
+
+    def set(self, **settings) -> None:
+        (self.root / "settings.json").write_text(json.dumps(settings))
+
+    def calls(self, *commands: str) -> list[list[str]]:
+        file = self.root / "calls"
+        lines = file.read_text().splitlines() if file.exists() else []
+        found = [json.loads(line) for line in lines]
+        return [c for c in found if not commands or c[1] in commands]
+
+    def forget(self) -> None:
+        (self.root / "calls").unlink(missing_ok=True)
+
+
+@pytest.fixture
+def hf(tmp_path):
+    return FakeHf(tmp_path / "hf")
