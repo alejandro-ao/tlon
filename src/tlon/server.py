@@ -1149,7 +1149,7 @@ def edit_job(name: str, job: str, body: dict) -> dict:
 
 
 NEW_FIELDS = {"name", "title", "mission", "description", "harness", "model", "thinking", "dream",
-              "path", "push"}
+              "path", "push", "look"}
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -1165,7 +1165,8 @@ def create_agent(body: dict) -> dict:
     `description` (one line), `harness` (default: config.toml's,
     or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
     Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
-    folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
+    folder), `push` (default true) and `look` (all six parts; default: generated) are
+    optional. Returns the agent as `GET /agents/<name>`
     does, plus `committed`, `pushed`, `push_error` and, if launchd couldn't take its dream
     job, `warning`."""
     unknown = sorted(set(body) - NEW_FIELDS)
@@ -1192,7 +1193,8 @@ def create_agent(body: dict) -> dict:
         with context.WRITING:
             agent, note = create.create(name, mission=mission, description=description,
                                         path=path, dream=dream, harness=harness, push=False,
-                                        model=model, thinking=thinking, title=title)
+                                        model=model, thinking=thinking, title=title,
+                                        parts=body.get("look"))
     except create.Exists as exc:
         raise Conflict(scrub(str(exc), home), reason="exists") from None
     except AgentError as exc:  # a bad name, harness, model or thinking level

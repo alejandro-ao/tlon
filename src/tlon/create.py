@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tlon import AgentError, home, jobs, manifest, paths, registry, schedule
+from tlon import AgentError, home, jobs, look, manifest, paths, registry, schedule
 
 CONTEXT = ["MISSION.md", "USER.md", "MEMORY.md"]
 # The new agent's own .gitignore: its SQLite databases (`databases.FOLDER`) stay on this machine.
@@ -40,8 +40,15 @@ def dream_schedule() -> str:
     return f"daily {minute // 60:02d}:{minute % 60:02d}"
 
 
+def free_look(name: str, description: str = "") -> dict[str, str]:
+    """A look for a new agent, in a colour no other agent has while one is free."""
+    taken = {look.of_folder(n, folder)[0]["color"] for n, folder in registry.load().items()}
+    return look.generate(name, description, taken)
+
+
 def _manifest(name: str, description: str, dream: str | None, harness: str | None,
-              model: str | None = None, thinking: str | None = None, title: str = "") -> str:
+              parts: dict[str, str], model: str | None = None, thinking: str | None = None,
+              title: str = "") -> str:
     defaults = registry.defaults()
     harness = harness or defaults.get("harness", "tau")
     lines = [
@@ -61,6 +68,7 @@ def _manifest(name: str, description: str, dream: str | None, harness: str | Non
         models[harness] = model
     if models:
         lines += ["", "[models]"] + [f"{k} = {json.dumps(v)}" for k, v in models.items()]
+    lines += ["", "[look]"] + [f"{k} = {json.dumps(v)}" for k, v in parts.items()]
     if dream:
         lines += ["", "[jobs.dream]", f"schedule = {json.dumps(dream)}",
                   f"prompt = {json.dumps(DREAM_PROMPT)}"]
@@ -77,17 +85,19 @@ def _mission(text: str | None) -> str:
     page = home.template("MISSION.md")
     if text and text.strip():
         return page.split("\n", 1)[1].replace("{{mission}}", text.strip())
-    return page.replace("{{mission}}", "Not defined yet.")
+    return page.replace("{{mission}}", home.NO_MISSION)
 
 
 def create(name: str, *, mission: str | None = None, description: str = "",
            path: str | None = None, dream: bool = True, editor: str | None = None,
            harness: str | None = None, push: bool = True, model: str | None = None,
-           thinking: str | None = None, title: str = "") -> tuple[manifest.Agent, str]:
+           thinking: str | None = None, title: str = "",
+           parts: dict | None = None) -> tuple[manifest.Agent, str]:
     """Create the agent; returns it and a note about how it was committed. With `push` false,
     its commits aren't pushed (`tlon serve` pushes on its own terms). `model` is the harness's
     model (`[models] <harness>`; default: config.toml's), `thinking` Tau's thinking level
-    (Tau agents only; default: Tau's own), `title` the name apps show (default: `name`)."""
+    (Tau agents only; default: Tau's own), `title` the name apps show (default: `name`),
+    `parts` its whole look (default: a generated one, `free_look`)."""
     from tlon.harnesses import NAMES  # (harnesses imports manifest, which this file uses)
 
     if not manifest.NAME.match(name):
@@ -103,11 +113,13 @@ def create(name: str, *, mission: str | None = None, description: str = "",
         if thinking not in manifest.THINKING_LEVELS:
             raise AgentError(f"thinking must be one of {', '.join(manifest.THINKING_LEVELS)}")
     title = manifest.check_title(title or "")
+    if parts is not None:
+        parts = look.check(parts, whole=True)
     # One creation at a time, across the server's threads and CLI processes: two at once
     # could both find the name free, or pick the same dream slot.
     with jobs._locked("create"):
         agent, shared = _write(name, mission, description, path, dream, harness, push,
-                               model, thinking, title)
+                               model, thinking, title, parts)
     if editor:
         subprocess.run([*shlex.split(editor), str(agent.path / "MISSION.md")])
     return agent, _commit(agent, shared, push)
@@ -115,7 +127,8 @@ def create(name: str, *, mission: str | None = None, description: str = "",
 
 def _write(name: str, mission: str | None, description: str, path: str | None, dream: bool,
            harness: str, push: bool, model: str | None = None,
-           thinking: str | None = None, title: str = "") -> tuple[manifest.Agent, bool]:
+           thinking: str | None = None, title: str = "",
+           parts: dict | None = None) -> tuple[manifest.Agent, bool]:
     if name in registry.load():
         raise Exists(f"an agent named {name!r} already exists")
     target = Path(path).expanduser().resolve() if path else paths.agents_dir() / name
@@ -140,8 +153,8 @@ def _write(name: str, mission: str | None, description: str, path: str | None, d
     else:  # outside the shared repository: link to the shared USER.md, copy the skill
         (target / "USER.md").symlink_to(paths.user_file())
         shutil.copytree(paths.shared_skills() / "dreaming", skills / "dreaming")
-    text = _manifest(name, description, dream_schedule() if dream else None, harness, model,
-                     thinking, title)
+    text = _manifest(name, description, dream_schedule() if dream else None, harness,
+                     parts or free_look(name, description), model, thinking, title)
     (target / "agent.toml").write_text(text, encoding="utf-8")
 
     agent = manifest.load(target)

@@ -1,0 +1,1077 @@
+{
+ "hash": {
+  "": 372916599,
+  "a": 2264607636,
+  "reading-buddy#0/0/color": 754539951
+ },
+ "looks": [
+  {
+   "id": "reading-buddy",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "blue",
+    "top": "plain",
+    "eyes": "open",
+    "mouth": "smile",
+    "hands": "wave",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "orange",
+    "top": "bow",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "wave",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "pink",
+    "top": "bunny ears",
+    "eyes": "happy",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "plain",
+    "eyes": "wink",
+    "mouth": "cat",
+    "hands": "together",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "orange",
+    "top": "cat ears",
+    "eyes": "happy",
+    "mouth": "laugh",
+    "hands": "hug",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "purple",
+    "top": "bow",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "green",
+    "top": "bunny ears",
+    "eyes": "big",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "purple",
+    "top": "bow",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "beanie",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "wave",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "blue",
+    "top": "bow",
+    "eyes": "wink",
+    "mouth": "laugh",
+    "hands": "together",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "top": "sprout",
+    "eyes": "happy",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "magnifier"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Drafts posts",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "orange",
+    "top": "cap",
+    "eyes": "wink",
+    "mouth": "grin",
+    "hands": "together",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "beanie",
+    "eyes": "big",
+    "mouth": "laugh",
+    "hands": "hug",
+    "extra": "magnifier"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "sprout",
+    "eyes": "wink",
+    "mouth": "cat",
+    "hands": "hug",
+    "extra": "magnifier"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "teal",
+    "top": "bear ears",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "together",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "Drafts posts",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "party hat",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "FINANCE helper",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "green",
+    "top": "bow",
+    "eyes": "happy",
+    "mouth": "smile",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "party hat",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "bow",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "green",
+    "top": "bunny ears",
+    "eyes": "open",
+    "mouth": "smile",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "plant-care",
+   "description": "FINANCE helper",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "sprout",
+    "eyes": "open",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "plant-care",
+   "description": "",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "teal",
+    "top": "bow",
+    "eyes": "happy",
+    "mouth": "tongue",
+    "hands": "wave",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "plant-care",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "sprout",
+    "eyes": "open",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "plant-care",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "plain",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "hug",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "plant-care",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "blue",
+    "top": "party hat",
+    "eyes": "open",
+    "mouth": "smile",
+    "hands": "cheeks",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "a",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "plain",
+    "eyes": "wink",
+    "mouth": "tongue",
+    "hands": "cheeks",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "a",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "green",
+    "top": "beanie",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "together",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "a",
+   "description": "",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "plain",
+    "eyes": "wink",
+    "mouth": "tongue",
+    "hands": "cheeks",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "a",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "cat ears",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "wave",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "a",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "purple",
+    "top": "bow",
+    "eyes": "happy",
+    "mouth": "tongue",
+    "hands": "together",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "x1",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "cap",
+    "eyes": "big",
+    "mouth": "grin",
+    "hands": "together",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "x1",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "green",
+    "top": "cat ears",
+    "eyes": "wink",
+    "mouth": "cat",
+    "hands": "hug",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "x1",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "cap",
+    "eyes": "big",
+    "mouth": "grin",
+    "hands": "together",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "x1",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "curl",
+    "eyes": "happy",
+    "mouth": "smile",
+    "hands": "together",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "x1",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "orange",
+    "top": "party hat",
+    "eyes": "happy",
+    "mouth": "cat",
+    "hands": "wave",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "mail-sorter",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "beanie",
+    "eyes": "big",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "mail-sorter",
+   "description": "Drafts posts",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "orange",
+    "top": "bunny ears",
+    "eyes": "happy",
+    "mouth": "tongue",
+    "hands": "wave",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "mail-sorter",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "beanie",
+    "eyes": "big",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "mail-sorter",
+   "description": "",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "plain",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "hug",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "mail-sorter",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "purple",
+    "top": "bow",
+    "eyes": "happy",
+    "mouth": "grin",
+    "hands": "cheeks",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "podcast-notes",
+   "description": "Drafts posts",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "blue",
+    "top": "sprout",
+    "eyes": "happy",
+    "mouth": "smile",
+    "hands": "cheeks",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "podcast-notes",
+   "description": "FINANCE helper",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "orange",
+    "top": "cat ears",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "hug",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "podcast-notes",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "sprout",
+    "eyes": "open",
+    "mouth": "smile",
+    "hands": "cheeks",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "podcast-notes",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "cat ears",
+    "eyes": "happy",
+    "mouth": "laugh",
+    "hands": "wave",
+    "extra": "headphones"
+   }
+  },
+  {
+   "id": "podcast-notes",
+   "description": "",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "red",
+    "top": "curl",
+    "eyes": "open",
+    "mouth": "cat",
+    "hands": "hug",
+    "extra": "headphones"
+   }
+  },
+  {
+   "id": "budget-buddy",
+   "description": "FINANCE helper",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "curl",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "wave",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "budget-buddy",
+   "description": "",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "pink",
+    "top": "party hat",
+    "eyes": "wink",
+    "mouth": "smile",
+    "hands": "hug",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "budget-buddy",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "top": "curl",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "wave",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "budget-buddy",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "bear ears",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "together",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "budget-buddy",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "blue",
+    "top": "sprout",
+    "eyes": "wink",
+    "mouth": "laugh",
+    "hands": "wave",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "spreadsheet-helper",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "sprout",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "wave",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "spreadsheet-helper",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "pink",
+    "top": "beanie",
+    "eyes": "wink",
+    "mouth": "cat",
+    "hands": "hug",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "spreadsheet-helper",
+   "description": "",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "top": "sprout",
+    "eyes": "big",
+    "mouth": "cat",
+    "hands": "wave",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "spreadsheet-helper",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "beanie",
+    "eyes": "big",
+    "mouth": "grin",
+    "hands": "together",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "spreadsheet-helper",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "red",
+    "top": "beanie",
+    "eyes": "happy",
+    "mouth": "smile",
+    "hands": "wave",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "blue",
+    "top": "bunny ears",
+    "eyes": "big",
+    "mouth": "smile",
+    "hands": "together",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "red",
+    "top": "plain",
+    "eyes": "open",
+    "mouth": "smile",
+    "hands": "wave",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "purple",
+    "top": "cap",
+    "eyes": "open",
+    "mouth": "grin",
+    "hands": "hug",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "top": "curl",
+    "eyes": "wink",
+    "mouth": "grin",
+    "hands": "hug",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "blue",
+    "top": "party hat",
+    "eyes": "happy",
+    "mouth": "laugh",
+    "hands": "together",
+    "extra": "pencil"
+   }
+  }
+ ]
+}
