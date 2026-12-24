@@ -48,8 +48,10 @@
   <text x="560" y="130" class="s">paused jobs</text>
   <text x="446" y="154" class="m">titles.json</text>
   <text x="560" y="154" class="s">titles you set</text>
-  <text x="446" y="178" class="m">logs/&lt;agent&gt;/</text>
-  <text x="446" y="198" class="s">run, chat and job logs; apps/&lt;id&gt;.log</text>
+  <text x="446" y="178" class="m">backups.json</text>
+  <text x="560" y="178" class="s">where backups go, last results</text>
+  <text x="446" y="202" class="m">logs/&lt;agent&gt;/</text>
+  <text x="560" y="202" class="s">runs, chats, jobs, apps</text>
   <text x="446" y="226" class="m">.cache/</text>
   <text x="510" y="226" class="s">rebuildable</text>
   <path class="tree" d="M460,232 V318 M460,246 H470 M460,270 H470 M460,294 H470 M460,318 H470"/>

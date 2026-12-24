@@ -29,7 +29,7 @@ Only `agent.toml` is required by the CLI. The Markdown files are a convention th
 | `MEMORY.md` | Verified lessons and results | Often |
 | Skills | Procedures for specific tasks | When a procedure improves |
 
-Agents are meant to **edit their own files** and commit every change. Git is both the backup and the undo button: `git log` shows what an agent learned and when, and `git revert` takes it back.
+Agents are meant to **edit their own files** and commit every change. Git is both their backup and the undo button (for databases and made files, there's [`tlon backup`](guides/backups.md)): `git log` shows what an agent learned and when, and `git revert` takes it back.
 
 `tlon new` (or **New agent** in tlon-app, through [`POST /agents`](reference/api.md#create-an-agent)) creates all of these from a template. If you don't give a mission, `MISSION.md` starts empty and the agent interviews you the first time you chat with it.
 
@@ -168,7 +168,7 @@ A file directly in the agent's `data/` folder is found on its own. Declare one k
 path = "outputs/finance/finance.sqlite3"
 ```
 
-`data/` isn't in git for agents made with `tlon new`, so back up what you can't recreate. See [Databases](guides/databases.md).
+`data/` isn't in git for agents made with `tlon new`, so turn on [backups](guides/backups.md) for what you can't recreate. See [Databases](guides/databases.md).
 
 ## Dreaming
 

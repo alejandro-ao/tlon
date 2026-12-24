@@ -28,13 +28,14 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-tlon-app can rename any agent (`title`) and edit its `description` and [`[look]`](#look); for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+tlon-app can rename any agent (`title`) and edit its `description`, `private` and [`[look]`](#look); for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | The name used in every command. Lowercase letters, digits and hyphens; must start with a letter or digit. |
 | `title` | string | no | The name apps show, any text on one line (up to 200 characters), such as `Content Bot ✨`. Default: `name`. Renaming changes only this: `name` and the folder stay, so commands, jobs and history keep working. |
 | `description` | string | no | One line about what the agent does. |
+| `private` | bool | no | Default `false`. With `true`, its databases and files are only ever [backed up](../guides/backups.md#private-agents) encrypted, and only once you turn that on. |
 | `harness` | string | no | `tau` (default), `pi` or `claude`. See [how each loads an agent](../concepts.md#harness). |
 | `context` | list of paths | no | Files appended to the system prompt at every start, in order. Relative to the agent's folder; `~` is expanded. Each must exist. |
 | `skills` | path | no | Folder of skills. Must exist. Tau finds them on its own; pi and Claude Code are pointed here. |
