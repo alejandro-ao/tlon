@@ -147,6 +147,7 @@ def test_listing(call, agent):
     assert finance["mtime"].endswith("+00:00")
     assert by_id["gone"] == {"id": "gone", "title": "gone", "description": "",
                              "path": "outputs/missing.db", "origin": "declared",
+                             "kind": "sqlite",
                              "exists": False, "size": None, "mtime": None, "tables": None,
                              "error": None}
     assert not (agent / "outputs" / "missing.db").exists()  # never created

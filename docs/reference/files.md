@@ -19,6 +19,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `.cache/` | Files tlon can rebuild: Claude Code plugin folders, `serve.json` (the running `tlon serve`'s URL and token), `search.db` (the [search](api.md#the-index) index), and `schedules.json` (when each job was last installed or unpaused, and the time it last ran for, so a [missed time](../guides/jobs.md#when-the-machine-was-off) runs once), and `backups/` (copies on their way to or from a backup, removed after) | No |
 | `logs/backup.out.log`, `.err.log` | Output of the daily `tlon backup` | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon-backup.plist`, or `~/.config/systemd/user/tlon-backup.service` and `.timer` | The daily backup (outside the home) | `tlon backup connect` and `disconnect` manage it |
+| The Keychain's `tlon-secrets` items, or `~/.local/share/tlon/secrets.json` on Linux | The addresses, passwords included, of agents' [Postgres databases](../guides/databases.md#postgres) (outside the home) |
 | The Keychain's `tlon-backups` items, or `~/.local/share/tlon/recovery-keys.json` on Linux | The [recovery key](../guides/backups.md#private-agents) of private agents' backups (outside the home) | Never in git |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs on macOS (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon.<agent>.<job>.service`, `.timer` | Generated systemd jobs on Linux (outside the home) | Let `tlon schedule` manage them |

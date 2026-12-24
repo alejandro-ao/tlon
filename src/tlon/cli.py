@@ -18,6 +18,7 @@ from tlon import (
     __version__,
     backups,
     catchup,
+    connections,
     create,
     harnesses,
     home,
@@ -60,7 +61,7 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str |
     runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
     code = 1
     try:
-        env = subagents.environ(agent, harness_name)
+        env = subagents.environ(agent, harness_name, connections.environ(agent))
         code = subprocess.run(cmd, cwd=agent.path, env=env).returncode
     except FileNotFoundError:
         code = 127
@@ -89,7 +90,7 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     try:
         with log.open("w", encoding="utf-8") as out, subprocess.Popen(
             cmd, cwd=agent.path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
-            env=subagents.environ(agent, harness.name)
+            env=subagents.environ(agent, harness.name, connections.environ(agent))
         ) as proc:
             for line in proc.stdout:
                 out.write(line)
@@ -170,7 +171,13 @@ def cmd_remove(args, extra) -> int:
         if reply.strip().lower() not in {"y", "yes"}:
             print("nothing removed")
             return 1
+    try:
+        agent = registry.get(args.name)
+    except AgentError:  # its agent.toml doesn't load: nothing says what it had
+        agent = None
     commit = registry.delete(args.name, force=args.force)
+    if agent:
+        connections.forget(agent)
     print(f"deleted {args.name} in {commit}; to bring it back: "
           f"`git -C {paths.home()} revert {commit}`")
     _sync_jobs()

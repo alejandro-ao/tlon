@@ -1,4 +1,5 @@
-"""An agent's SQLite databases, read-only, for apps' Data tab (`/agents/<name>/data`).
+"""An agent's databases, read-only, for apps' Data tab (`/agents/<name>/data`): SQLite files,
+read here, and Postgres servers, handed to `connections`.
 
 Which databases an agent has: the ones its `agent.toml` declares under `[data.<id>]` (a file
 anywhere in its folder), then the SQLite files directly in its `data/` folder, recognised by
@@ -40,13 +41,13 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import quote
 
-from tlon import AgentError, attachments
+from tlon import AgentError, attachments, vault
 from tlon.manifest import NAME, check_title
 
 FOLDER = "data"
 HEADER = b"SQLite format 3\x00"
 SIDE_FILES = ("-wal", "-shm", "-journal")  # SQLite's own files beside a database
-SPEC_KEYS = {"path", "title", "description"}
+SPEC_KEYS = {"path", "url", "read_url", "title", "description"}
 MAX_ROWS = 1000  # a query's rows; past them, `truncated`
 TIMEOUT = 5.0  # seconds a query, or a page of rows, may run
 COUNT_TIME = 1.0  # seconds to count one table's rows
@@ -111,8 +112,9 @@ class Unreadable(Error):
 
 def declared(root: Path, table, where: str) -> dict[str, dict[str, str]]:
     """`[data.*]` of agent.toml, checked: {id: {"path", "title", "description"}}, `path`
-    relative to the agent's folder. AgentError if an entry is wrong; the files aren't looked at
-    (a missing one is listed with `exists` false)."""
+    relative to the agent's folder; for a Postgres one, `path` is "" and `url` and `read_url`
+    (or None) name its addresses in `vault`. AgentError if an entry is wrong; the files and
+    servers aren't looked at (a missing file is listed with `exists` false)."""
     if not isinstance(table, dict):
         raise AgentError(f"{where}: `data` must be a table of databases")
     found = {}
@@ -123,16 +125,8 @@ def declared(root: Path, table, where: str) -> dict[str, dict[str, str]]:
                              "hyphens)")
         if set(spec) - SPEC_KEYS:
             raise AgentError(f"{at}: unknown keys: {', '.join(sorted(set(spec) - SPEC_KEYS))}")
-        path = spec.get("path")
-        if not isinstance(path, str) or not path.strip():
-            raise AgentError(f"{at}: `path` must be a non-empty string")
-        try:
-            relative = attachments.relative(root, path)
-        except (attachments.Outside, FileNotFoundError):
-            raise AgentError(f"{at}: `path` must be a file in the agent's folder, outside .git") \
-                from None
-        if relative == ".":
-            raise AgentError(f"{at}: `path` must be a file in the agent's folder")
+        place = _addresses(spec, at) if "url" in spec or "read_url" in spec \
+            else {"path": _declared_path(root, spec.get("path"), at)}
         try:
             title = check_title(spec.get("title", ""))
         except AgentError as exc:
@@ -140,9 +134,41 @@ def declared(root: Path, table, where: str) -> dict[str, dict[str, str]]:
         description = spec.get("description", "")
         if not isinstance(description, str):
             raise AgentError(f"{at}: `description` must be a string")
-        found[id_] = {"path": Path(relative).as_posix(), "title": title,
-                      "description": description}
+        found[id_] = {**place, "title": title, "description": description}
     return found
+
+
+def _declared_path(root: Path, path, at: str) -> str:
+    if not isinstance(path, str) or not path.strip():
+        raise AgentError(f"{at}: `path` must be a non-empty string")
+    try:
+        relative = attachments.relative(root, path)
+    except (attachments.Outside, FileNotFoundError):
+        raise AgentError(f"{at}: `path` must be a file in the agent's folder, outside .git") \
+            from None
+    if relative == ".":
+        raise AgentError(f"{at}: `path` must be a file in the agent's folder")
+    return Path(relative).as_posix()
+
+
+def _addresses(spec: dict, at: str) -> dict:
+    """A Postgres database's `url` and `read_url`: names of secrets, never the addresses."""
+    if "path" in spec:
+        raise AgentError(f"{at}: set either `path` (a file) or `url` (a server), not both")
+    if "url" not in spec:
+        raise AgentError(f"{at}: `read_url` needs a `url` too")
+    names = {"read_url": None}
+    for key in ("url", "read_url"):
+        if key in spec:
+            names[key] = vault.reference(spec[key])
+            if names[key] is None:
+                raise AgentError(f"{at}: `{key}` must name a secret, never hold the address, "
+                                 "which has a password: \"secret:\" and a name in capitals "
+                                 "that ends in DATABASE_URL or DATABASE_READ_URL, such as "
+                                 "\"secret:CRM_DATABASE_URL\"")
+    if names["url"] == names["read_url"]:
+        raise AgentError(f"{at}: `url` and `read_url` must name different secrets")
+    return {"path": "", **names}
 
 
 # Which databases
@@ -162,6 +188,9 @@ def _entries(agent) -> list[dict]:
         entries.append({"id": id_, "title": spec["title"] or id_,
                         "description": spec["description"], "path": spec["path"],
                         "origin": "declared"})
+        if spec.get("url"):
+            entries[-1].update(url=spec["url"], read_url=spec["read_url"])
+            continue
         with contextlib.suppress(OSError, RuntimeError):
             info = (root / spec["path"]).stat()
             seen.add((info.st_dev, info.st_ino))
@@ -377,8 +406,19 @@ def listing(agent) -> dict:
     return {"databases": [_describe(agent, e) for e in _entries(agent)]}
 
 
+def _remote(entry: dict):
+    """`connections`, for an entry that's on a server; None for a file."""
+    if not entry.get("url"):
+        return None
+    from tlon import connections  # (it imports this)
+
+    return connections
+
+
 def _describe(agent, entry: dict) -> dict:
-    found = {**entry, "exists": True, "size": None, "mtime": None, "tables": None,
+    if remote := _remote(entry):
+        return remote.describe(agent, entry)
+    found = {**entry, "kind": "sqlite", "exists": True, "size": None, "mtime": None, "tables": None,
              "error": None}
     try:
         real, info, _ = _checked(agent, entry)
@@ -434,6 +474,8 @@ def tables(agent, id_: str) -> dict:
     """GET …/data/<id>/tables: each table and view, its columns, and its rows (counted for at
     most `COUNT_TIME` seconds each and `COUNT_BUDGET` in all; null past that)."""
     entry = _entry(agent, id_)
+    if remote := _remote(entry):
+        return remote.tables(agent, entry)
     found = []
     with _open(agent, entry) as conn:
         end = time.monotonic() + COUNT_BUDGET
@@ -467,6 +509,9 @@ def rows(agent, id_: str, table: str, *, offset: int = 0, limit: int = PAGE, sor
     if not table:
         raise Error("pass the table's name as `table`")
     entry = _entry(agent, id_)
+    if remote := _remote(entry):
+        return remote.rows(agent, entry, table, offset=offset, limit=limit, sort=sort,
+                           desc=desc, text=text)
     with _open(agent, entry) as conn:
         known = _schema(conn)
         name = next((n for n in known if n == table), None)
@@ -539,6 +584,8 @@ def query(agent, id_: str, sql) -> dict:
     if not isinstance(sql, str) or not sql.strip():
         raise Error("send the query as `sql`")
     entry = _entry(agent, id_)
+    if remote := _remote(entry):
+        return remote.query(agent, entry, sql)
     if _keyword(sql) not in READING:
         raise Refused()
     with _open(agent, entry) as conn:
@@ -562,6 +609,8 @@ def download(agent, id_: str) -> tuple[BinaryIO, Path]:
     API (so a WAL database's `-wal` is in it), in a private temporary folder that's gone
     before the copy is sent; the open copy and the name to send it as."""
     entry = _entry(agent, id_)
+    if _remote(entry):
+        raise Error(f"{id_} is on a server: there's no file to download", reason="remote")
     folder = tempfile.mkdtemp(prefix="tlon-data-")  # mode 0700
     try:
         copy = Path(folder) / "copy.sqlite3"

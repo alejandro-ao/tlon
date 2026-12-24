@@ -41,6 +41,7 @@ from tlon import (
     autocontext,
     backups,
     changes,
+    connections,
     context,
     create,
     databases,
@@ -356,6 +357,17 @@ def _data(work, name: str, *args):
         return work(agent, *args)
     except databases.Error as exc:
         raise HTTPError(exc.code, scrub(str(exc), (agent.path, name)), **exc.extra) from None
+
+
+def _connection(work, name: str, *args):
+    """`_data`, for the `connections` that change agent.toml: git's refusals too."""
+    try:
+        roots = _folder_of(name)
+        return scrub_push(_data(work, name, *args), *roots)
+    except context.Refused as exc:
+        reason = {context.Busy: "busy", context.Failed: "failed"}.get(type(exc), "bad_args")
+        raise HTTPError(exc.code, _scrubbed(exc, name), **{"reason": reason, **exc.extra}) \
+            from None
 
 
 def _backup(work, *args):
@@ -1329,6 +1341,14 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None,
             return run_job(name, job)
         case ["agents", name, "jobs", job, ("pause" | "resume") as action]:
             return pause(name, job, action == "pause")
+        case ["agents", name, "data"]:
+            return _connection(connections.connect, name, body)
+        case ["agents", name, "data", "test"]:
+            return _data(connections.test, name, body)
+        case ["agents", name, "data", "reader"]:
+            return _data(connections.make_reader, name, body)
+        case ["agents", name, "data", database, "check"]:
+            return _data(connections.check, name, database)
         case ["agents", name, "data", database, "query"]:
             return _data(databases.query, name, database, body.get("sql"))
         case ["backups", "run"]:
@@ -1472,7 +1492,7 @@ def run_command(chat: Chat, name: str, body: dict) -> dict:
 def post_status(parts: list[str]) -> int:
     """201 for a new agent or chat, 202 for a run started in the background, else 200."""
     match parts:
-        case ["agents"] | ["agents", _, "chats"]:
+        case ["agents"] | ["agents", _, "chats"] | ["agents", _, "data"]:
             return 201
         case ["agents", _, "runs"] | ["agents", _, "jobs", _, "run"] | ["runs", _, "retry"] \
                 | ["runs", _, "resume"] | ["backups", "run"]:
@@ -1503,6 +1523,8 @@ def put(parts: list[str], body: dict, query: dict):
             return _auto(autocontext.save, name, _path(query), body)
         case ["agents", name, "settings"]:
             return _settings(name, settings.save, body)
+        case ["agents", name, "data", database]:
+            return _connection(connections.update, name, database, body)
         case ["backups"]:
             return set_backups(body)
         case ["backups", "key"]:
@@ -1967,6 +1989,8 @@ class Handler(BaseHTTPRequestHandler):
 
         def end():
             match parts:
+                case ["agents", name, "data", database]:
+                    return _connection(connections.disconnect, name, database)
                 case ["backups", "place"]:
                     _backup(backups.disconnect)
                     return _backup(backups.overview)

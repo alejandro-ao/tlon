@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tlon import catchup, chat, home, launchd, runs
+from tests.pg import cluster, pg  # noqa: F401  (fixtures)
+from tlon import catchup, chat, connections, home, launchd, runs
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -54,6 +55,7 @@ def isolated(tmp_path, monkeypatch):
         return launchd.subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
+    connections._STATES.clear()
     home.ensure()
     yield calls
     chat.wait_for_names()  # chats waiting for a session's name end while its homes exist

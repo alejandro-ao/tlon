@@ -57,7 +57,7 @@ Already have an agent folder somewhere? `tlon add <folder>` registers it. The [g
 | **Job** | A prompt on a schedule, like "dream every day at 07:00". launchd (macOS) or systemd (Linux) starts it, even if no terminal is open. |
 | **`tlon serve`** | A local API that desktop apps such as tlon-app use to show and chat with your agents. Optional. |
 | **App** | A page or small web server an agent declares in `agent.toml`, opened from tlon-app. `tlon serve` runs a server only while you use it. |
-| **Database** | An SQLite file in an agent's folder. Apps can browse it, but never change it. |
+| **Database** | An SQLite file in an agent's folder, or a Postgres database you connected. Apps can browse it, but never change it. |
 
 [How the pieces fit](docs/how-it-fits.md) shows how the CLI, `tlon serve`, tlon-app and the harnesses work together. How the code is organised (modules, run and chat lifecycles, locks, git and safety rules) is in [Architecture](docs/architecture.md).
 

@@ -157,6 +157,7 @@ Keep an app's code in `apps/<id>/`, committed to git, and use `outputs/`, which 
 | `PORT` | The port to listen on, such as `51234`. |
 | `HOST` | `127.0.0.1`. Listen there, not on `0.0.0.0`, so nothing else on the network can reach the app. |
 | `TLON_AGENT` | The agent's name. |
+| Such as `SUBSCRIBERS_DATABASE_URL` | The address of each [Postgres database](#postgres) the agent has, by its secret's name. |
 
 The server must listen on `$HOST:$PORT` within 30 seconds and keep running in the foreground. A small Python one:
 
@@ -192,9 +193,32 @@ The id (`finance` here) uses the same characters as agent names. An agent can ha
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `path` | string | Required. The database file, relative to the agent's folder (or absolute inside it). It must stay in the folder and out of `.git`: a path with `../` that leaves it is rejected when `agent.toml` loads. When it's read, the [`/raw`](api.md#fetching-files) rules apply, so a link that leads out of the folder, or a file with other hard links, isn't read. The file may not exist yet: apps show it as missing. |
+| `path` | string | Required, unless there's a `url`. The database file, relative to the agent's folder (or absolute inside it). It must stay in the folder and out of `.git`: a path with `../` that leaves it is rejected when `agent.toml` loads. When it's read, the [`/raw`](api.md#fetching-files) rules apply, so a link that leads out of the folder, or a file with other hard links, isn't read. The file may not exist yet: apps show it as missing. |
 | `title` | string | Optional. The name apps show, one line. Default: the id. |
 | `description` | string | Optional. A line about what's in it. |
+
+### A Postgres database { #postgres }
+
+With `url` in place of `path`, it's a [Postgres database](../guides/databases.md#postgres) on a server:
+
+```toml
+[data.subscribers]
+title = "Subscribers"
+url = "secret:SUBSCRIBERS_DATABASE_URL"
+read_url = "secret:SUBSCRIBERS_DATABASE_READ_URL"
+```
+
+tlon-app writes these lines when you connect one. `title` and `description` are as above.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `url` | string | Required. The name of the secret with the database's address, after `secret:`. The agent uses this address. |
+| `read_url` | string | Optional. The name of the one with a read-only login. The Data tab uses it. Without it, the tab uses `url`. |
+
+- The address itself never goes here: `agent.toml` is in git, and the address has a password. An `agent.toml` with one doesn't load.
+- A secret's name is `DATABASE_URL` or ends in `_DATABASE_URL` (`_DATABASE_READ_URL` for a read-only one), in capitals, digits and underscores.
+- The secrets are in the macOS Keychain, or on Linux in `~/.local/share/tlon/secrets.json`. They belong to one agent on one machine: `tlon remove` deletes them, and on another machine you enter them again.
+- The agent, its jobs and its [apps](#appsid) get each address in an environment variable with the secret's name.
 
 ### The `data/` folder
 
