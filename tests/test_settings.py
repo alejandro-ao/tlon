@@ -376,7 +376,7 @@ def test_read_settings(api, env, agent):
                           {"path": "MEMORY.md", "link": False, "shared": False}],
         "skills": {"path": ".agents/skills", "count": 1},
         "workspace_prompt": True, "workspace_prompt_text": data["workspace_prompt_text"],
-        "subagents": None, "subagents_depth": None, "subagents_default": True,
+        "subagents": None, "subagents_depth": None, "subagents_default": True, "look": None,
         "folder": data["folder"], "in_home": True,
         "git": True, "toml": toml}
     assert data["hash"] == hashlib.sha256(toml.encode()).hexdigest()
@@ -832,3 +832,101 @@ def test_title_for_any_harness(api, env, tmp_path):
     code, data = put(api, {"base": settings(api, "pia")["hash"], "title": "Pi helper"}, "pia")
     assert code == 200, data
     assert settings(api, "pia")["title"] == "Pi helper"
+
+
+LOOK = {"color": "teal", "top": "beanie", "eyes": "wink", "mouth": "cat", "hands": "wave",
+        "extra": "none"}
+
+
+def test_look_is_added_changed_and_removed(api, env, agent):
+    file = agent / "agent.toml"
+    before = file.read_text()
+    assert settings(api)["look"] is None
+    base = settings(api)["hash"]
+    code, data = put(api, {"base": base, "look": LOOK, "dry_run": True})
+    assert code == 200 and data["changes"] == ["look"] and '+[look]\n+color = "teal"\n' \
+        in data["diff"]
+    assert file.read_text() == before
+    code, data = put(api, {"base": base, "look": LOOK})
+    assert code == 200 and data["changes"] == ["look"] and data["committed"], data
+    assert git(paths.home(), "log", "-1", "--format=%s") == "demo: settings: look"
+    assert settings(api)["look"] == LOOK
+    shown = api("GET", "/api/v1/agents/demo")[1]
+    assert (shown["look"], shown["look_saved"]) == (LOOK, True)
+    # The same look: nothing to save.
+    code, data = put(api, {"base": settings(api)["hash"], "look": LOOK})
+    assert code == 200 and data["changes"] == [] and not data["committed"]
+    # null, or no parts, takes the table out: the file is as it was.
+    code, data = put(api, {"base": settings(api)["hash"], "look": None})
+    assert code == 200 and data["changes"] == ["look"]
+    assert file.read_text() == before
+    assert api("GET", "/api/v1/agents/demo")[1]["look_saved"] is False
+    assert put(api, {"base": settings(api)["hash"], "look": {}})[1]["changes"] == []
+
+
+def test_look_keeps_comments_and_what_a_newer_app_wrote(api, env, tmp_path):
+    folder = make_agent(tmp_path / "x", """\
+name = "ext"
+# how it looks
+[look]
+# picked together
+color = "teal"  # my favourite
+extra = "jet pack 2"
+
+# every morning
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream"
+""")
+    registry.add(folder)
+    assert settings(api, "ext")["look"] == {"color": "teal", "extra": "jet pack 2"}
+    code, data = put(api, {"base": settings(api, "ext")["hash"],
+                           "look": {"color": "pink", "top": "cap"}}, "ext")
+    assert code == 200, data
+    assert (folder / "agent.toml").read_text() == """\
+name = "ext"
+# how it looks
+[look]
+# picked together
+color = "pink"  # my favourite
+top = "cap"
+
+# every morning
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream"
+"""
+    # A comment inside stays, and so does its (empty) table, which counts as no look.
+    code, data = put(api, {"base": settings(api, "ext")["hash"], "look": None}, "ext")
+    assert code == 200, data
+    assert "[look]\n# picked together\n\n# every" in (folder / "agent.toml").read_text()
+    assert settings(api, "ext")["look"] is None
+
+
+def test_look_for_any_harness_and_refusals(api, env, tmp_path):
+    pi = make_agent(tmp_path / "pi-agent", 'name = "pia"\nharness = "pi"\n')
+    registry.add(pi)
+    base = settings(api, "pia")["hash"]
+    for value, reason in (("teal", "bad_args"), ({"hat": "cap"}, "invalid"),
+                          ({"top": "CAP"}, "invalid"), ({"top": None}, "invalid")):
+        code, data = put(api, {"base": base, "look": value}, "pia")
+        assert (code, data["reason"]) == (400, reason), data
+        assert reason == "bad_args" or data["field"] == "look"
+    code, data = put(api, {"base": base, "look": LOOK}, "pia")
+    assert code == 200, data
+    assert manifest.load(pi).look == LOOK
+    inline = make_agent(tmp_path / "in", 'name = "inl"\nlook = { color = "teal" }\n')
+    registry.add(inline)
+    code, data = put(api, {"base": settings(api, "inl")["hash"], "look": LOOK}, "inl")
+    assert (code, data["field"]) == (400, "look") and "by hand" in data["error"]
+
+
+def test_look_conflicts(api, env, agent):
+    file, base = agent / "agent.toml", settings(api)["hash"]
+    assert put(api, {"base": base, "description": "Changed"})[0] == 200
+    code, data = put(api, {"base": base, "look": LOOK})
+    assert (code, data["reason"], data["overlap"]) == (409, "changed", False)
+    assert put(api, {"base": settings(api)["hash"], "look": LOOK})[0] == 200
+    code, data = put(api, {"base": base, "look": {**LOOK, "eyes": "big"}})
+    assert (code, data["reason"], data["overlap"]) == (409, "changed", True)
+    assert manifest.load(agent, text=file.read_text()).look == LOOK

@@ -48,7 +48,7 @@ The new folder already has everything an agent needs:
 | `MEMORY.md` | Lessons it learns while working. |
 | `USER.md` | About you. A link to the shared file, so every agent knows you. |
 | `.agents/skills/dreaming` | The skill for its daily clean-up, "dreaming". |
-| `agent.toml` | Harness, model, files to load, and a daily `dream` job. |
+| `agent.toml` | Harness, model, files to load, its [look](reference/agent-toml.md#look) in tlon-app, and a daily `dream` job. |
 | `.gitignore` | Keeps the agent's databases (`data/`) out of git. |
 
 Already know what it's for? Pass `--mission "Keep my reading list in READING.md…"`, or `--edit` to write `MISSION.md` in your editor. To keep an agent somewhere else, use `--path ~/repos/reading-buddy`. Don't want a daily dream? Add `--no-dream`. Every option is in the [command reference](reference/cli.md#tlon-new-name).

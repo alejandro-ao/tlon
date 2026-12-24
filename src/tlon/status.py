@@ -9,7 +9,18 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, registry, runs, schedule, scheduler, skills
+from tlon import (
+    AgentError,
+    harnesses,
+    home,
+    jobs,
+    look,
+    registry,
+    runs,
+    schedule,
+    scheduler,
+    skills,
+)
 from tlon.manifest import Agent
 
 # A run with no recorded end after this long was killed (machine slept, process lost). One
@@ -44,8 +55,10 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
     try:
         agent = registry.get(name)
     except AgentError as exc:
+        parts, saved = look.of_folder(name, path)
         return {"name": name, "title": name, "path": str(path), "health": "invalid",
-                "problems": [str(exc)]}
+                "problems": [str(exc)], "look": parts, "look_saved": saved,
+                "has_mission": home.has_mission(path)}
     mine = [r for r in history if r.get("agent") == name]
     recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
     jobs = [_job(agent, job, mine, now, exe, job in paused) for job in sorted(agent.jobs)]
@@ -75,6 +88,9 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "model": agent.models.get(agent.harness),
         "last_model": next((r["usage"]["model"] for r in recent
                             if r.get("usage", {}).get("model")), None),
+        "look": look.shown(name, agent.description, agent.look),
+        "look_saved": bool(agent.look),
+        "has_mission": home.has_mission(agent.path),
         "health": health,
         "paused": bool(jobs) and all(j["paused"] for j in jobs),
         "problems": problems,

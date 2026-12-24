@@ -1,5 +1,6 @@
 """Create the home folder."""
 
+import re
 import subprocess
 import sys
 import time
@@ -36,6 +37,20 @@ harness = "tau"
 
 def template(name: str) -> str:
     return resources.files("tlon").joinpath("templates", name).read_text(encoding="utf-8")
+
+
+NO_MISSION = "Not defined yet."  # MISSION.md's text until the agent has a mission
+
+
+def has_mission(folder: Path) -> bool | None:
+    """False while the agent's MISSION.md says nothing but what `tlon new` writes without a
+    mission (its heading, `NO_MISSION`, comments); None if there's none to read."""
+    try:
+        text = (folder / "MISSION.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
+    return text.removeprefix("# Mission").strip() not in ("", NO_MISSION)
 
 
 def git(*args: str, cwd: Path) -> subprocess.CompletedProcess | None:

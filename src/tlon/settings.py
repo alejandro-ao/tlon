@@ -1,6 +1,6 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only these keys of agent.toml: `title` and `description` (any agent), and for Tau agents
+Only these keys of agent.toml: `title`, `description` and `[look]` (any agent), and for Tau agents
 `[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents] enabled` and
 `max_depth`. A
 save rewrites just those lines (comments, jobs and order stay as written, as `jobs.rewrite`
@@ -17,7 +17,7 @@ import tomllib
 from collections import OrderedDict
 from pathlib import Path
 
-from tlon import AgentError, harnesses, jobs, manifest, paths, subagents
+from tlon import AgentError, harnesses, jobs, look, manifest, paths, subagents
 from tlon.context import (
     TRAILER,
     WRITING,
@@ -43,12 +43,13 @@ from tlon.context import (
 )
 
 FIELDS = ("title", "description", "model", "thinking", "context", "workspace_prompt", "subagents",
-          "subagents_depth")  # in `changes` order
+          "subagents_depth", "look")  # in `changes` order
 # Fields kept in a table of agent.toml: field -> (table, key).
 TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
           "subagents_depth": ("subagents", "max_depth")}
 BODY = {"base", "dry_run", "push", *FIELDS}
-ANY_HARNESS = {"title", "description"}  # the fields saved for agents not on Tau too
+TABLES = {"look", *(table for table, _ in TABLED.values())}  # gone from agent.toml once empty
+ANY_HARNESS = {"title", "description", "look"}  # the fields saved for agents not on Tau too
 SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
 
 _SEEN: OrderedDict[str, str] = OrderedDict()
@@ -81,7 +82,8 @@ def _values(data: dict) -> dict:
             "context": data.get("context", []),
             "workspace_prompt": data.get("workspace_prompt", True),
             "subagents": subagents.get("enabled"),
-            "subagents_depth": subagents.get("max_depth")}
+            "subagents_depth": subagents.get("max_depth"),
+            "look": data.get("look") or None}
 
 
 def _shown(folder: Path) -> str:
@@ -182,6 +184,7 @@ def read(name: str, folder: Path) -> dict:
         "subagents_depth": values["subagents_depth"]
         if isinstance(values["subagents_depth"], int) else None,
         "subagents_default": subagents.default_enabled(),
+        "look": _look(values["look"]),
         "workspace_prompt_text": prompt.read_text(encoding="utf-8") if prompt.is_file()
         else None,
         "folder": _shown(root), "in_home": paths.in_home(root),
@@ -195,6 +198,14 @@ def read(name: str, folder: Path) -> dict:
 def _title(value, name: str) -> str:
     """The title apps show: agent.toml's, else the name."""
     return value.strip() if isinstance(value, str) and value.strip() else name
+
+
+def _look(value) -> dict | None:
+    """The saved look (the parts agent.toml has); None if there's none, or it isn't one."""
+    try:
+        return look.check(value) if value else None
+    except AgentError:
+        return None
 
 
 # Rewriting agent.toml
@@ -236,7 +247,7 @@ FIELD_OF_KEY = {"title": "title", "description": "description", "context": "cont
                 "tau": "model",
                 "thinking": "thinking",
                 "workspace_prompt": "workspace_prompt", "enabled": "subagents",
-                "max_depth": "subagents_depth"}
+                "max_depth": "subagents_depth", **dict.fromkeys(look.KEYS, "look")}
 
 
 class Unsafe(AgentError):
@@ -315,10 +326,17 @@ def _table_header(lines: list[str], table: str) -> int | None:
     return next((i for i, line in enumerate(lines) if jobs._header(line) == table), None)
 
 
-def _set_tabled(lines: list[str], field: str, value) -> None:
+def _set_look(lines: list[str], parts: dict[str, str] | None) -> None:
+    """Make `[look]` hold just these parts; the ones it keeps first, so the table and its
+    comments stay where they are."""
+    parts = parts or {}
+    for part in sorted(look.KEYS, key=lambda part: part not in parts):
+        _set_tabled(lines, "look", "look", part, parts.get(part))
+
+
+def _set_tabled(lines: list[str], field: str, table: str, key: str, value) -> None:
     """Set (or, with None, drop) a key of a table such as `[models]`; an emptied table
     goes, unless it keeps comments."""
-    table, key = TABLED[field]
     header = _table_header(lines, table)
     if header is None:
         top, last, nxt = _region(lines, -1)
@@ -390,7 +408,9 @@ def rewrite(text: str, changes: dict) -> str:
             _set_top(lines, "workspace_prompt", False, ())
     for field in TABLED:
         if field in changes:
-            _set_tabled(lines, field, changes[field])
+            _set_tabled(lines, field, *TABLED[field], changes[field])
+    if "look" in changes:
+        _set_look(lines, changes["look"])
     new = eol.join(lines)
     expected = copy.deepcopy(tomllib.loads(text))
     if "title" in changes:
@@ -418,12 +438,14 @@ def rewrite(text: str, changes: dict) -> str:
                 found.pop(key, None)
             else:
                 found[key] = changes[field]
+    if "look" in changes:
+        expected["look"] = changes["look"] or {}
     try:
         after = tomllib.loads(new)
     except tomllib.TOMLDecodeError:
         after = None
     for data in (expected, after or {}):
-        for table in {t for t, _ in TABLED.values()}:
+        for table in TABLES:
             if data.get(table) == {}:
                 del data[table]
     if after != expected:
@@ -449,7 +471,7 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     if unknown:
         raise _bad(f"unknown field `{unknown[0]}`; send base, title, description, model, "
                    "thinking, context, workspace_prompt, subagents, subagents_depth, "
-                   "dry_run or push")
+                   "look, dry_run or push")
     base = body.get("base")
     if not isinstance(base, str) or not base:
         raise _bad("`base` must be the `hash` the settings were read with")
@@ -479,6 +501,8 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     if "subagents" in sent and sent["subagents"] is not None \
             and not isinstance(sent["subagents"], bool):
         raise _bad("`subagents` must be true, false, or null for the default")
+    if sent.get("look") is not None and not isinstance(sent["look"], dict):
+        raise _bad("`look` must be a table of parts, or null for the generated one")
     depth = sent.get("subagents_depth")
     if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int)
                               or not subagents.MIN_DEPTH <= depth <= subagents.MAX_DEPTH):
@@ -494,6 +518,11 @@ def _check(root: Path, sent: dict, current: dict) -> None:
             manifest.check_title(sent["title"])
         except AgentError as exc:
             raise _invalid("title", str(exc)) from None
+    if sent.get("look"):
+        try:
+            look.check(sent["look"])
+        except AgentError as exc:
+            raise _invalid("look", str(exc)) from None
     model = sent.get("model")
     if "model" in sent and model is not None:
         if not model.strip():
@@ -529,7 +558,8 @@ def _field_of(message: str, changed: list[str]) -> str | None:
                          ("thinking", ("`thinking`",)),
                          ("workspace_prompt", ("`workspace_prompt`",)),
                          ("subagents", ("`subagents.enabled`", "`subagents`")),
-                         ("subagents_depth", ("`subagents.max_depth`",))):
+                         ("subagents_depth", ("`subagents.max_depth`",)),
+                         ("look", ("`look`", "`look."))):
         if any(mark in message for mark in marks):
             return field if field in changed else None
     return None
@@ -607,12 +637,14 @@ def save(name: str, folder: Path, body: dict) -> dict:
         _remember(text)
         if data.get("harness", "tau") != "tau" and set(sent) - ANY_HARNESS:
             raise Invalid(f"{name} runs on {data.get('harness')}; settings here other than "
-                          "title and description are for Tau agents. Edit agent.toml",
+                          "title, description and look are for Tau agents. Edit agent.toml",
                           reason="not_tau")
         current = _values(data)
         if "title" in sent:  # blank, or the name itself: no title line (the default)
             wanted = (sent["title"] or "").strip()
             sent = {**sent, "title": None if wanted in ("", data.get("name")) else wanted}
+        if "look" in sent:  # {}: no look of its own, as null
+            sent = {**sent, "look": sent["look"] or None}
         if now != base:
             was = _base_values(root, base)
             overlap = was is None or any(was[k] != current[k] for k in sent)

@@ -6,11 +6,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tlon import AgentError, schedule
+from tlon import AgentError, look, schedule
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 KEYS = {"name", "title", "description", "harness", "context", "skills", "models", "thinking",
-        "jobs", "workspace_prompt", "subagents", "apps", "data"}
+        "jobs", "workspace_prompt", "subagents", "apps", "data", "look"}
 SUBAGENT_KEYS = {"enabled", "max_depth"}
 JOB_KEYS = {"schedule", "prompt", "retries"}
 # Tau's thinking levels (a model offers some of them; Tau falls back to the nearest it has).
@@ -58,6 +58,8 @@ class Agent:
     # `[data.<id>]`: the SQLite databases agent.toml declares (`databases.declared`):
     # {id: {"path" (relative to the folder), "title", "description"}}.
     data: dict[str, dict[str, str]] = field(default_factory=dict)
+    # `[look]`: the parts of the being apps draw for it (`look.check`); any may be missing.
+    look: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.title:
@@ -190,10 +192,14 @@ def load(directory: str | Path, text: str | None = None) -> Agent:
 
     apps = declared_apps.parse(root, data.get("apps", {}), file)
     stores = declared(root, data.get("data", {}), str(file))
+    try:
+        parts = look.check(data.get("look", {}))
+    except AgentError as exc:
+        raise AgentError(f"{file}: {exc}") from None
 
     return Agent(name, root, description, harness, paths, skills, models, jobs,
                  workspace_prompt=workspace_prompt, subagents=dict(subagents),
-                 thinking=thinking, title=title, apps=apps, data=stores)
+                 thinking=thinking, title=title, apps=apps, data=stores, look=parts)
 
 
 def is_model(value) -> bool:

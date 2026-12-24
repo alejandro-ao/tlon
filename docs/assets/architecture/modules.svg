@@ -47,6 +47,7 @@
   <text x="188" y="254" class="m">threads</text>
   <text x="188" y="272" class="m">changes  titles</text>
   <text x="188" y="290" class="m">search</text>
+  <text x="188" y="308" class="m">agenthome</text>
   <text x="188" y="352" class="s">history, views</text>
   <rect x="326" y="188" width="148" height="176" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
   <text x="340" y="212" class="h">Jobs</text>
@@ -65,7 +66,7 @@
   <text x="500" y="352" class="s">reads, commits</text>
   <rect x="630" y="188" width="140" height="176" rx="12" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
   <text x="644" y="212" class="h">Agents</text>
-  <text x="644" y="236" class="m">manifest</text>
+  <text x="644" y="236" class="m">manifest  look</text>
   <text x="644" y="254" class="m">registry</text>
   <text x="644" y="272" class="m">harnesses</text>
   <text x="644" y="290" class="m">settings</text>

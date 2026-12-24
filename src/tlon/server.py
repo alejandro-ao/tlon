@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from tlon import (
     AgentError,
     __version__,
+    agenthome,
     apps,
     attachments,
     autocontext,
@@ -130,6 +131,19 @@ def _known(name: str) -> None:
 def agent_status(name: str) -> dict:
     _known(name)
     return status.collect(name)["agents"][0]
+
+
+def agent_home(name: str, query: dict) -> dict:
+    """GET /agents/<name>/home?since=: what the agent did, made and learned lately."""
+    folder = agent_folder(name)
+    since = None
+    if "since" in query:
+        try:
+            since = agenthome.parse_since(query["since"][0])
+        except ValueError:
+            raise BadRequest("`since` must be an ISO 8601 time, such as "
+                             "2026-12-01T09:00:00Z") from None
+    return agenthome.page(name, folder, since)
 
 
 def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
@@ -1149,7 +1163,7 @@ def edit_job(name: str, job: str, body: dict) -> dict:
 
 
 NEW_FIELDS = {"name", "title", "mission", "description", "harness", "model", "thinking", "dream",
-              "path", "push"}
+              "path", "push", "look"}
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -1165,7 +1179,8 @@ def create_agent(body: dict) -> dict:
     `description` (one line), `harness` (default: config.toml's,
     or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
     Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
-    folder) and `push` (default true) are optional. Returns the agent as `GET /agents/<name>`
+    folder), `push` (default true) and `look` (all six parts; default: generated) are
+    optional. Returns the agent as `GET /agents/<name>`
     does, plus `committed`, `pushed`, `push_error` and, if launchd couldn't take its dream
     job, `warning`."""
     unknown = sorted(set(body) - NEW_FIELDS)
@@ -1192,7 +1207,8 @@ def create_agent(body: dict) -> dict:
         with context.WRITING:
             agent, note = create.create(name, mission=mission, description=description,
                                         path=path, dream=dream, harness=harness, push=False,
-                                        model=model, thinking=thinking, title=title)
+                                        model=model, thinking=thinking, title=title,
+                                        parts=body.get("look"))
     except create.Exists as exc:
         raise Conflict(scrub(str(exc), home), reason="exists") from None
     except AgentError as exc:  # a bad name, harness, model or thinking level
@@ -1495,6 +1511,8 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
             return server_info()
         case ["agents", name]:
             return agent_status(name)
+        case ["agents", name, "home"]:
+            return agent_home(name, query)
         case ["agents", name, "runs"]:
             return agent_runs(name, _int(query, "limit", RUNS_LIMIT, 1, 1000))
         case ["agents", name, "threads"]:
