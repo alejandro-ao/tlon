@@ -13,6 +13,14 @@ skills = ".agents/skills"
 [models]
 tau = "openai-codex/gpt-6.2-sol"
 
+[look]
+color = "orange"
+top = "beanie"
+eyes = "open"
+mouth = "smile"
+hands = "hug"
+extra = "pencil"
+
 [jobs.dream]
 schedule = "daily 07:00"
 prompt = "Dream: follow the dreaming skill."
@@ -20,7 +28,7 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-tlon-app can rename any agent (`title`) and edit its `description`; for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+tlon-app can rename any agent (`title`) and edit its `description` and [`[look]`](#look); for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -35,6 +43,7 @@ tlon-app can rename any agent (`title`) and edit its `description`; for Tau agen
 | `jobs` | table | no | Scheduled jobs, one sub-table each. |
 | `apps` | table | no | Pages and small servers to open from tlon-app, one sub-table each. See [below](#appsid). |
 | `data` | table | no | SQLite databases apps can browse, read-only, one sub-table each. See [below](#data). |
+| `look` | table | no | How the small being apps draw for the agent looks. See [below](#look). |
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
 
@@ -66,6 +75,35 @@ max_depth = 1    # 1 or 2: levels of subagents below the agent; default 1
 With `max_depth = 1` (the default) only the agent itself starts subagents, and they can't start their own; with 2, its subagents may start one more level. tlon always passes the depth, so Tau's own setting doesn't apply. At most 4 run at once. Applies to chats and scheduled runs; a run ends only after its background subagents finish. Other harnesses ignore it.
 
 tlon always starts Tau with its `subagents` extension loaded and with this setting, so turning subagents off in Tau's own UI (`/extensions`, or `~/.tau/settings.json`) only affects `tau` itself, not tlon's agents. That needs a Tau that knows `TAU_ENABLED_EXTENSIONS`; an older one ignores it.
+
+## `[look]` { #look }
+
+tlon-app draws each agent as a small round being with a yellow face. `[look]` says which parts it has:
+
+```toml
+[look]
+color = "teal"      # its hat and hands
+top = "party hat"
+eyes = "wink"
+mouth = "grin"
+hands = "wave"
+extra = "book"      # what it holds or wears; "none" for nothing
+```
+
+| Key | Parts |
+| --- | --- |
+| `color` | `orange`, `pink`, `red`, `purple`, `blue`, `teal`, `green` |
+| `top` | `bear ears`, `cat ears`, `bunny ears`, `beanie`, `cap`, `party hat`, `sprout`, `bow`, `curl`, `plain` |
+| `eyes` | `open`, `happy`, `big`, `wink` |
+| `mouth` | `laugh`, `smile`, `grin`, `tongue`, `cat` |
+| `hands` | `hug`, `wave`, `cheeks`, `together` |
+| `extra` | `none`, `glasses`, `pencil`, `headphones`, `book`, `magnifier`, `calendar`, `heart` |
+
+`tlon new` writes one for you, worked out from the agent's name and description, in a color no other agent has while there's one free. Change any line you like.
+
+Without `[look]`, or for a key it leaves out, tlon works out the part from the name and description. It's the same one every time, and nothing is written to the file. `extra` comes from what the agent is for: one that "drafts posts" gets a pencil, and `none` if no word fits.
+
+A value is lowercase letters, digits and spaces, starting with a letter, 24 characters at most. tlon doesn't check it against the lists above, so an agent with a part from a newer app still loads; an app that doesn't know a part draws the worked-out one. An unknown key is an error.
 
 ## `[jobs.<name>]`
 

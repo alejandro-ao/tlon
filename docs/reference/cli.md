@@ -26,6 +26,8 @@ Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the h
 
 The dream time is the first free 15-minute slot from 07:00, so agents don't dream at the same moment.
 
+The agent also gets a look, the small being tlon-app draws for it: parts worked out from its name and description, in a color your other agents don't have while one is free. They're in [`[look]`](agent-toml.md#look) in its `agent.toml`; change them there or in the app.
+
 ### `tlon add <folder>`
 
 Register an agent whose folder is outside the tlon home. The folder must contain a valid `agent.toml`, and its `name` must not already be taken. Registering the same folder again is harmless. Agents inside `~/.tlon/agents/` are found automatically and need no registering.
