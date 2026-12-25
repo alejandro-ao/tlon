@@ -6,6 +6,7 @@ One of the two scheduler backends (`scheduler`); `systemd` is the other. Both of
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -206,6 +207,61 @@ def install_backup(spec: str, exe: str, path_env: str) -> None:
 def remove_backup() -> None:
     if backup_path().exists():
         remove(backup_path())
+
+
+# `tlon serve` in the background (`service`): one job of tlon's own too, outside `PREFIX`.
+SERVE_LABEL = "com.alejandro.tlon-serve"
+
+
+def serve_path() -> Path:
+    return directory() / f"{SERVE_LABEL}.plist"
+
+
+def serve_log() -> Path:
+    return paths.logs_dir() / "serve.err.log"
+
+
+def serve_plist(exe: str, port: int, path_env: str) -> dict:
+    env = {"PATH": path_env}
+    if os.environ.get("TLON_HOME"):
+        env["TLON_HOME"] = str(paths.home())
+    if os.environ.get("XDG_DATA_HOME"):  # where `remote`'s files are: the CLI's and its own
+        env["XDG_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
+    return {
+        "Label": SERVE_LABEL,
+        "ProgramArguments": [exe, "serve", "--port", str(port)],
+        "WorkingDirectory": str(Path.home()),
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},  # start again if it fails, not when stopped
+        "AbandonProcessGroup": True,  # runs it started outlive it
+        "SoftResourceLimits": {"NumberOfFiles": 4096},  # launchd's 256 is few for a server
+        "ExitTimeOut": 30,  # it ends its chats and apps first
+        "EnvironmentVariables": env,
+        "StandardOutPath": "/dev/null",  # its first line has the token: never in a log
+        "StandardErrorPath": str(serve_log()),
+        "ProcessType": "Interactive",  # you're waiting for its answers: no throttling
+    }
+
+
+def loaded(name: str) -> dict | None:
+    """What launchd knows of a job by its label: its `pid` (None if it isn't running) and
+    whether its last run `failed`. None if the job isn't loaded."""
+    result = _launchctl("print", f"{_domain()}/{name}")
+    if result.returncode:
+        return None
+    pid = re.search(r"^\tpid = (\d+)$", result.stdout, re.MULTILINE)
+    code = re.search(r"^\tlast exit code = (\d+)", result.stdout, re.MULTILINE)
+    return {"pid": int(pid[1]) if pid else None, "failed": bool(code and int(code[1]))}
+
+
+def enabled(name: str) -> bool:
+    """False if it's switched off, as in System Settings › Login Items."""
+    listed = _launchctl("print-disabled", _domain()).stdout
+    return not re.search(rf'"{re.escape(name)}" => (disabled|true)', listed)
+
+
+def enable(name: str) -> None:
+    _launchctl("enable", f"{_domain()}/{name}")
 
 
 def state(agent: Agent, job: str, exe: str | None) -> str:

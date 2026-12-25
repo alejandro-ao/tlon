@@ -72,7 +72,7 @@ Cost is shown only when the harness reports a price (Claude Code does; subscript
 
 ### `tlon serve`
 
-Serve the local JSON API that apps such as tlon-app use: status, runs, threads (full conversations from the harness's session files), context files, and chat with Tau and Claude Code agents. It listens on `127.0.0.1` and every request needs the token it prints at startup. See the [API reference](api.md).
+Serve the local JSON API that apps such as tlon-app use: status, runs, threads (full conversations from the harness's session files), context files, and chat with Tau and Claude Code agents. It listens on `127.0.0.1` and every request needs the token it prints at startup. While [remote access](#tlon-remote-action) is on, it also listens for your paired phones. See the [API reference](api.md).
 
 | Option | |
 | --- | --- |
@@ -82,7 +82,7 @@ Serve the local JSON API that apps such as tlon-app use: status, runs, threads (
 
 ### `tlon service <action>`
 
-Run `tlon serve` in the background as a systemd user service, on Linux, so it keeps running after you disconnect and starts again at boot. tlon-app uses it to connect to a server over SSH; see [Run on a server](../guides/server.md).
+Keep `tlon serve` running in the background, without a terminal or tlon-app open. On Linux it's a systemd user service, which keeps running after you disconnect and starts again at boot; tlon-app uses it to connect to a server over SSH (see [Run on a server](../guides/server.md)). On macOS it's a launchd LaunchAgent, which starts when you log in; it's what lets [your phone](../guides/remote.md) reach your agents while tlon-app is closed.
 
 ```bash
 tlon service install
@@ -94,9 +94,11 @@ unit: ~/.config/systemd/user/tlon-serve.service (enabled)
 url: http://127.0.0.1:7777/api/v1 (token in ~/.tlon/.cache/serve.json)
 ```
 
+On macOS, the second line is `unit: ~/Library/LaunchAgents/com.alejandro.tlon-serve.plist (enabled)`.
+
 | Action | |
 | --- | --- |
-| `install` | Write the unit `tlon-serve.service`, enable it and start it. Run again, it only reports (`changed: null`); with a new `--port` or `tlon` path, it rewrites the unit and restarts. It also turns lingering on if you're allowed to, else it warns with the command to run. |
+| `install` | Write the unit (`tlon-serve.service`, or the plist), enable it and start it. Run again, it only reports (`changed: null`); with a new `--port` or `tlon` path, it rewrites the unit and restarts. On Linux it also turns lingering on if you're allowed to, else it warns with the command to run. |
 | `start`, `stop`, `restart` | Start, stop or restart the installed service. |
 | `status` | Show whether it's installed, enabled and running, and its URL. |
 | `uninstall` | Stop and disable it, and delete the unit. Nothing happens if it isn't installed. |
@@ -126,9 +128,34 @@ url: http://127.0.0.1:7777/api/v1 (token in ~/.tlon/.cache/serve.json)
 }
 ```
 
-`changed` is `installed`, `updated` or `removed` when the command changed something, else `null`. `url` and `pid` are set once the service's `tlon serve` has written `serve.json`; read the token from that file. `linger` is `null` when `loginctl` can't tell. `install`, `start` and `restart` exit with 1 if the server isn't running afterwards (a warning says where to look); other failures exit with 1 too.
+`changed` is `installed`, `updated` or `removed` when the command changed something, else `null`. `url` and `pid` are set once the service's `tlon serve` has written `serve.json`; read the token from that file. `linger` is `null` when `loginctl` can't tell, and on macOS. There `unit` is `com.alejandro.tlon-serve`, `file` its plist, and `enabled` is `false` if you switched it off in System Settings › General › Login Items. `install`, `start` and `restart` exit with 1 if the server isn't running afterwards (a warning says where to look); other failures exit with 1 too.
 
-The service runs with the `PATH` of your login shell, so the harnesses you installed are found; run `tlon service install` again after installing one somewhere new. It never prompts, so apps can run it over SSH. Not on macOS: there, tlon-app starts `tlon serve` itself.
+The service runs with the `PATH` of your login shell, so the harnesses you installed are found; run `tlon service install` again after installing one somewhere new. It never prompts, so apps can run it over SSH. On macOS, what `tlon serve` says goes to `~/.tlon/logs/serve.err.log`, never its token.
+
+### `tlon remote <action>`
+
+Let your phone reach this machine's agents over the network. Off by default. See [Use your phone](../guides/remote.md), which also says what a paired phone can do.
+
+```bash
+tlon remote on
+```
+
+```console
+remote access is on, port 7443
+a paired phone can do what you can do in tlon-app, and agents run commands on this machine: pair only your own
+pair one with `tlon remote pair`
+```
+
+| Action | |
+| --- | --- |
+| `on [--port N]` | Listen for paired phones, with TLS (port 7443, or the last one you chose). A running `tlon serve` starts listening at once; else the next one does. |
+| `off` | Stop listening and end every phone's connections. Devices stay paired for next time. |
+| `status` | Whether it's on, the addresses it listens on and how many devices are paired. |
+| `pair` | Print a one-time link that pairs a phone, for 5 minutes. Needs a running `tlon serve`. In a terminal it waits until the phone is paired; Ctrl-C cancels the link. |
+| `devices` | List the paired devices, and when each was last here. |
+| `remove <id>` | Unpair a device. Its connections end at once and its token never works again. |
+
+`status`, `pair` and `devices` take `--json`. `status --json` prints what [`GET /remote`](api.md#remote-access) answers, with `serving`: whether a `tlon serve` is running. `pair --json` prints the code, when it expires and the link, and doesn't wait.
 
 ## Conversations
 

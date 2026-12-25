@@ -10,6 +10,8 @@ EventSource). See docs/reference/api.md for the routes and their JSON.
 
 It binds to 127.0.0.1 and rejects other Host headers (DNS rebinding). CORS allows any
 origin: the token, not the origin, is what grants access, and no cookies are involved.
+Paired phones reach the same routes through a second listener, with TLS and rules of its own,
+only while remote access is on (`gateway`).
 """
 
 import functools
@@ -47,6 +49,7 @@ from tlon import (
     drivers,
     exports,
     folders,
+    gateway,
     harnesses,
     images,
     jobs,
@@ -1686,6 +1689,7 @@ class Handler(BaseHTTPRequestHandler):
     token = ""  # set by make_server
     chats: Chats
     app_servers: apps.Servers
+    gateway: gateway.Gateway
     max_upload = attachments.DEFAULT_LIMIT
     upload_timeout = 60  # seconds without bytes before an upload is dropped
     body_refused = False  # answered without reading the body: `finish` drains it
@@ -1747,16 +1751,21 @@ class Handler(BaseHTTPRequestHandler):
         if not self._token_ok(query):
             self._send(401, {"error": "missing or wrong token"})
             return None
-        if parts[2:] == ["backups", "key"] and not self._token_ok(None):  # it's a secret
+        if (parts[2:] == ["backups", "key"] or parts[2:3] == ["remote"]) \
+                and not self._token_ok(None):  # a secret, or who may use this machine
             self._send(401, {"error": "send the token in the Authorization header"})
             return None
         return parts[2:], query
 
     def _answer(self, code: int, work) -> None:
-        """Send `work()`'s JSON, or its error. Routes scrub their own errors (`_send` also
-        shortens the home folders in every one)."""
+        """Send `work()`'s JSON, or its error."""
+        self._attempt(lambda: self._send(code, work()))
+
+    def _attempt(self, work) -> None:
+        """Do `work`, or send its error. Routes scrub their own errors (`_send` also shortens
+        the home folders in every one)."""
         try:
-            self._send(code, work())
+            work()
         except NotFound as exc:
             self._send(404, {"error": str(exc).strip("'\"")})
         except BadRequest as exc:
@@ -1765,6 +1774,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"error": str(exc)})
         except HTTPError as exc:
             self._send(exc.code, {"error": str(exc), **exc.extra})
+        except gateway.Refused as exc:
+            self._send(exc.code, {"error": str(exc), "reason": exc.reason})
         except Busy as exc:  # a command that needs the agent idle, or one holding the chat
             self._send(409, {"error": str(exc), "reason": "busy",
                              **({"command": exc.command} if exc.command else {})})
@@ -1777,11 +1788,29 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # a bug: answer it rather than drop the connection
             self._send(500, {"error": f"tlon failed: {type(exc).__name__}"})
 
+    def _app_port(self, agent: str, app_id: str) -> int:
+        """Where a running server app listens, for `gateway`'s tunnel."""
+        return agent_apps(self.app_servers, "port", agent, app_id)
+
+    def _remote(self, rest: list[str]) -> None:
+        """The routes under `/remote`, which only this machine has: `gateway` answers them."""
+        def work():
+            sent = int(self.headers.get("Content-Length") or 0) or self.command == "PUT"
+            body = self._body(["remote", *rest]) if sent else {}
+            found = self.gateway.route(self.command, rest, body)
+            if found is None:
+                raise NotFound("not found")
+            return found
+
+        self._answer(200, work)
+
     def do_GET(self):
         started = self._start()
         if not started:
             return
         parts, query = started
+        if parts[:1] == ["remote"]:
+            return self._remote(parts[1:])
         if len(parts) == 3 and parts[0] == "chats" and parts[2] == "events":
             return self._events(parts[1], query)
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "raw":
@@ -1845,6 +1874,8 @@ class Handler(BaseHTTPRequestHandler):
         if not started:
             return
         parts, query = started
+        if parts[:1] == ["remote"]:
+            return self._remote(parts[1:])
         if len(parts) == 3 and parts[0] == "agents" and parts[2] == "attachments":
             return self._answer(201, lambda: self._upload(parts[1], query.get("name", [""])[0]))
         self._answer(post_status(parts),
@@ -1854,6 +1885,8 @@ class Handler(BaseHTTPRequestHandler):
         started = self._start()
         if not started:
             return
+        if started[0][:1] == ["remote"]:
+            return self._remote(started[0][1:])
         self._answer(200, lambda: put(started[0], self._body(started[0]), started[1]))
 
     def do_PATCH(self):
@@ -1964,6 +1997,8 @@ class Handler(BaseHTTPRequestHandler):
         if not started:
             return
         parts = started[0]
+        if parts[:1] == ["remote"]:
+            return self._remote(parts[1:])
 
         def end():
             match parts:
@@ -2032,6 +2067,7 @@ def make_server(port: int, token: str, chats: Chats | None = None,
     handler = type("TokenHandler", (Handler,), {"token": token, "chats": chats or Chats(),
                                                 "max_upload": max_upload,
                                                 "app_servers": app_servers or apps.Servers()})
+    handler.gateway = gateway.Gateway(handler)  # closed until its `start`
     try:
         return Server(("127.0.0.1", port), handler)
     except OSError as exc:
@@ -2067,6 +2103,7 @@ def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
     # A closed terminal too (unless started with nohup), so the app servers it started stop.
     if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
         signal.signal(signal.SIGHUP, stop)
+    server.RequestHandlerClass.gateway.start()  # listens only if remote access is on
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -2075,6 +2112,7 @@ def serve(port: int, max_upload: int = attachments.DEFAULT_LIMIT,
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # a second one mustn't
             signal.signal(sig, signal.SIG_IGN)  # cut cleanup short
         server.server_close()
+        server.RequestHandlerClass.gateway.close()
         server.RequestHandlerClass.app_servers.stop_all()  # apps never outlive the server
         server.RequestHandlerClass.chats.close_all()  # ends each chat's run record
         restores.LOOKS.clear(everything=True)
