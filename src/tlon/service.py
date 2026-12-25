@@ -1,16 +1,18 @@
-"""`tlon service`: keep `tlon serve` running in the background as a systemd user service
-(Linux), so it outlives the terminal or SSH connection that started it and starts again at
-boot (with lingering on). Apps install and query it over SSH: every command is
-non-interactive, safe to repeat, and prints JSON with `--json`.
+"""`tlon service`: keep `tlon serve` running in the background, so it outlives the terminal,
+app or SSH connection that started it: as a systemd user service on Linux (it starts again at
+boot, with lingering on), as a launchd LaunchAgent on macOS (at login). Apps install and query
+it: every command is non-interactive, safe to repeat, and prints JSON with `--json`.
 
-The unit is `~/.config/systemd/user/tlon-serve.service`. It runs `tlon serve --port <port>`
-with the PATH of your login shell, so the harnesses you installed are found. The server
-still listens on 127.0.0.1 only; clients reach it through an SSH tunnel, and read its URL
-and token from `~/.tlon/.cache/serve.json` as they do on a Mac.
+The unit is `~/.config/systemd/user/tlon-serve.service`, the LaunchAgent
+`~/Library/LaunchAgents/com.alejandro.tlon-serve.plist`. Either runs `tlon serve --port <port>`
+with the PATH of your login shell, so the harnesses you installed are found. The service opens
+nothing to the network by itself (`remote` does, once you turn it on); clients read its URL and
+token from `~/.tlon/.cache/serve.json`, over SSH for another machine's.
 """
 
 import json
 import os
+import plistlib
 import pwd
 import subprocess
 import sys
@@ -22,11 +24,16 @@ from tlon import AgentError, launchd, paths, systemd
 UNIT = "tlon-serve.service"
 DEFAULT_PORT = 7777
 WAIT = 20.0  # seconds to wait for a started server to write serve.json
+STOP_WAIT = 35.0  # and for a stopped one to end its chats and apps (launchd's ExitTimeOut is 30)
 HEADER = "# Written by `tlon service install`; run it again to update this file."
 
 
+def _mac() -> bool:
+    return not os.environ.get("TLON_SYSTEMD_DIR") and sys.platform == "darwin"
+
+
 def unit_file() -> Path:
-    return systemd.directory() / UNIT
+    return launchd.serve_path() if _mac() else systemd.directory() / UNIT
 
 
 def _shown(path: Path | str) -> str:
@@ -36,10 +43,12 @@ def _shown(path: Path | str) -> str:
 
 
 def check() -> None:
-    """systemd must be there: `tlon service` is for Linux servers."""
+    """There must be something to run it: launchd (macOS) or systemd (Linux)."""
+    if _mac():
+        return
     if not os.environ.get("TLON_SYSTEMD_DIR") and not sys.platform.startswith("linux"):
-        raise AgentError("`tlon service` runs tlon serve with systemd, on Linux; on a Mac, "
-                         "tlon-app starts `tlon serve` itself")
+        raise AgentError("`tlon service` runs tlon serve with launchd on macOS and systemd on "
+                         "Linux, not here")
     systemd.check()
 
 
@@ -121,6 +130,8 @@ def _port_of(text: str) -> int | None:
 
 def state(warnings: list[str] | None = None, changed: str | None = None) -> dict:
     """What `tlon service status` reports."""
+    if _mac():
+        return _mac_state(warnings, changed)
     file = unit_file()
     installed = file.is_file()
     text = file.read_text(encoding="utf-8", errors="replace") if installed else ""
@@ -144,6 +155,73 @@ def state(warnings: list[str] | None = None, changed: str | None = None) -> dict
         "linger": None if os.environ.get("TLON_SYSTEMD_DIR") else systemd.linger(),
         "warnings": warnings or [],
     }
+
+
+def _mac_state(warnings: list[str] | None = None, changed: str | None = None) -> dict:
+    """`state` with launchd, in systemd's words."""
+    file = unit_file()
+    plist = launchd.read(file)
+    job = launchd.loaded(launchd.SERVE_LABEL) if plist else None
+    pid = job["pid"] if job else None
+    info = _serve_info()
+    served = info if info and pid and info.get("pid") == pid else None
+    args = (plist or {}).get("ProgramArguments") or []
+    port = args[args.index("--port") + 1] if "--port" in args[:-1] else ""
+    return {
+        "unit": launchd.SERVE_LABEL,
+        "file": _shown(file),
+        "installed": plist is not None,
+        "enabled": plist is not None and launchd.enabled(launchd.SERVE_LABEL),
+        "running": pid is not None,
+        "state": ("not installed" if plist is None else "active" if pid
+                  else "failed" if job and job["failed"] else "inactive"),
+        "changed": changed,
+        "port": int(port) if port.isdigit() else None,
+        "pid": pid,
+        "url": served.get("url") if served else None,
+        "serve_json": _shown(paths.cache_dir() / "serve.json"),
+        "linger": None,
+        "warnings": warnings or [],
+    }
+
+
+def _mac_stop() -> None:
+    """Unload it and wait until it's gone: launchd refuses to load a job that's still ending."""
+    launchd.unload(launchd.serve_path())
+    deadline = time.monotonic() + STOP_WAIT
+    while launchd.loaded(launchd.SERVE_LABEL) and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+
+def _mac_start(wait: float, again: bool = False) -> list[str]:
+    """Load it if it isn't running (or `again`), and wait for its server; what went wrong."""
+    job = launchd.loaded(launchd.SERVE_LABEL)
+    if again or not (job and job["pid"]):
+        _mac_stop()
+        launchd.enable(launchd.SERVE_LABEL)
+        launchd.load(launchd.serve_path())
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        job, info = launchd.loaded(launchd.SERVE_LABEL), _serve_info()
+        if job and job["pid"] and info and info.get("pid") == job["pid"]:
+            return []
+        if job and job["failed"]:
+            break
+        time.sleep(0.2)
+    return [f"tlon serve didn't start; see {_shown(launchd.serve_log())}"]
+
+
+def _mac_install(port: int, wait: float) -> dict:
+    exe = launchd.executable()
+    data = plistlib.dumps(launchd.serve_plist(exe, port, service_path(exe)))
+    file = unit_file()
+    old = file.read_bytes() if file.is_file() else None
+    changed = None if old == data else ("updated" if old is not None else "installed")
+    if changed:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        launchd.serve_log().parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    return _mac_state(_mac_start(wait, again=changed is not None), changed)
 
 
 def _wait_for_server(deadline: float) -> bool:
@@ -186,6 +264,8 @@ def install(port: int = DEFAULT_PORT, wait: float = WAIT) -> dict:
     check()
     if not 0 < port < 65536:
         raise AgentError("--port must be from 1 to 65535: clients find the server by it")
+    if _mac():
+        return _mac_install(port, wait)
     exe = launchd.executable()
     text = unit(exe, port, service_path(exe))
     file = unit_file()
@@ -214,6 +294,8 @@ def _installed() -> None:
 
 def start(wait: float = WAIT) -> dict:
     _installed()
+    if _mac():
+        return _mac_state(_mac_start(wait))
     systemd.systemctl("start", UNIT)
     warnings: list[str] = []
     _started(warnings, wait)
@@ -222,12 +304,17 @@ def start(wait: float = WAIT) -> dict:
 
 def stop() -> dict:
     _installed()
+    if _mac():
+        _mac_stop()
+        return _mac_state()
     systemd.systemctl("stop", UNIT)
     return state()
 
 
 def restart(wait: float = WAIT) -> dict:
     _installed()
+    if _mac():
+        return _mac_state(_mac_start(wait, again=True))
     systemd.systemctl("restart", UNIT)
     warnings: list[str] = []
     _started(warnings, wait)
@@ -245,6 +332,10 @@ def uninstall() -> dict:
     file = unit_file()
     if not file.is_file():
         return state(changed=None)
+    if _mac():
+        _mac_stop()
+        file.unlink(missing_ok=True)
+        return _mac_state(changed="removed")
     systemd._systemctl("disable", "--now", UNIT)
     file.unlink(missing_ok=True)
     systemd._systemctl("daemon-reload")
