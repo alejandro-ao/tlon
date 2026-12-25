@@ -20,6 +20,8 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `logs/backup.out.log`, `.err.log` | Output of the daily `tlon backup` | No |
 | `~/Library/LaunchAgents/com.alejandro.tlon-backup.plist`, or `~/.config/systemd/user/tlon-backup.service` and `.timer` | The daily backup (outside the home) | `tlon backup connect` and `disconnect` manage it |
 | The Keychain's `tlon-backups` items, or `~/.local/share/tlon/recovery-keys.json` on Linux | The [recovery key](../guides/backups.md#private-agents) of private agents' backups (outside the home) | Never in git |
+| `~/.local/share/tlon/remote/` | [Remote access](../guides/remote.md) (outside the home, only you can read it): `config.json` (on or off, and the port), `cert.pem` and `key.pem` (the certificate your phones trust, and its key), `devices.json` (the paired devices, with a hash of each one's token). With `TLON_HOME` set, the folder is `remote@<id>`, one per home | Never in git. Deleting it unpairs every phone |
+| `~/Library/LaunchAgents/com.alejandro.tlon-serve.plist`, or `~/.config/systemd/user/tlon-serve.service` | `tlon serve` in the background (outside the home) | `tlon service` manages it |
 | `~/Library/LaunchAgents/com.alejandro.tlon.<agent>.<job>.plist` | Generated launchd jobs on macOS (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon.<agent>.<job>.service`, `.timer` | Generated systemd jobs on Linux (outside the home) | Let `tlon schedule` manage them |
 | `~/.config/systemd/user/tlon-serve.service` | `tlon serve` as a background service on Linux (outside the home) | Let `tlon service` manage it |

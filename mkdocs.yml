@@ -45,6 +45,7 @@ nav:
       - Backups: guides/backups.md
       - Apps: guides/apps.md
       - Run on a server: guides/server.md
+      - Use your phone: guides/remote.md
   - Reference:
       - Commands: reference/cli.md
       - agent.toml: reference/agent-toml.md
