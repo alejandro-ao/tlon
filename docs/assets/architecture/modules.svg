@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 494" width="800" height="494" role="img" aria-labelledby="title desc">
   <title id="title">How the code is organised</title>
-  <desc id="desc">Three layers of modules in src/tlon. On top, the entry points: cli and create for the command line; server, apps, databases, attachments, folders, images, mentions and exports for the API. In the middle, five areas: chats, runs and threads, jobs, schedulers and backups, context and git, agents and settings. At the bottom, the helpers paths, prompts and templates. Imports mostly point down; features also use each other.</desc>
+  <desc id="desc">Three layers of modules in src/tlon. On top, the entry points: cli and create for the command line; server, gateway, remote, apps, databases, attachments, folders, images, mentions and exports for the API. In the middle, five areas: chats, runs and threads, jobs, schedulers and backups, context and git, agents and settings. At the bottom, the helpers paths, prompts and templates. Imports mostly point down; features also use each other.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1e293b; font-size: 13px; }
     .h { font-size: 14px; font-weight: 600; }
@@ -29,8 +29,8 @@
   <text x="44" y="140" class="s">tlon new, chat, run, schedule…</text>
   <rect x="350" y="50" width="420" height="102" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
   <text x="364" y="74" class="h">Server and API</text>
-  <text x="364" y="98" class="m">server  apps  databases  attachments</text>
-  <text x="364" y="116" class="m">folders  images  mentions  exports</text>
+  <text x="364" y="98" class="m">server  gateway  remote  apps  databases</text>
+  <text x="364" y="116" class="m">attachments  folders  images  mentions  exports</text>
   <text x="364" y="140" class="s">tlon serve: HTTP routes, SSE, files, apps</text>
 
   <!-- features -->

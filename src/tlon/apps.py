@@ -451,6 +451,15 @@ class Servers:
             proc.touch()
         return self.item(agent, app_id)
 
+    def port(self, agent: manifest.Agent, app_id: str) -> int:
+        """Where a running server app listens; asking counts as using it."""
+        _server(agent, app_id)
+        proc = self._get(agent.name, app_id)
+        if proc is None or proc.status != "running":
+            raise Refused(409, f"{app_id!r} isn't running: start it first", "not_running")
+        proc.touch()
+        return proc.port
+
     def log(self, agent: manifest.Agent, app_id: str, count: int = LOG_LINES) -> dict:
         """The last lines of a server app's output, from its latest start."""
         _server(agent, app_id)
