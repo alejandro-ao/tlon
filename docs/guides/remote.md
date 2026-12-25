@@ -37,7 +37,7 @@ pair one with `tlon remote pair`
 
 Until you do this, `tlon serve` can't be reached from the network at all. From now on it listens on port 7443 (`--port` picks another), encrypted, for paired phones only.
 
-If macOS asks whether to accept incoming connections, allow it: that's this.
+If your Mac's firewall is on, macOS asks whether `python` may accept incoming connections: allow it. That's the program tlon runs in, and until you do, phones can't connect.
 
 ## 3. Pair your phone
 
@@ -100,7 +100,7 @@ Whatever it had open ends at once. What it had already started, such as a run, g
 1. `tlon remote status` on the computer: it should say it's on, with its addresses.
    "Nothing is listening" comes with the reason, such as another program using the port.
 2. Is the computer awake, and on the same Wi-Fi or VPN as the phone? Some guest and office networks keep devices apart; use a VPN there.
-3. Is a firewall in the way? On a Mac, see System Settings › Network › Firewall.
+3. Is a firewall in the way? On a Mac, open System Settings › Network › Firewall › Options, and set `python` (the one `tlon serve` runs in) to "Allow incoming connections". `tlon remote status` can't see this: it says it's on while the firewall turns phones away.
 4. New address, port or VPN since you paired? Remove the phone and pair it again.
 
 If two `tlon serve` are running (tlon-app's and the service's), the first one has the port, and phones see the chats open in that one. The other takes over when it stops.

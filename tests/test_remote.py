@@ -94,7 +94,7 @@ class Mac:
 
     def __init__(self, chats=None):
         self.srv = server.make_server(0, TOKEN, chats)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, args=(0.05,), daemon=True).start()
         self.loopback = self.srv.server_address[1]
         self.gateway = self.srv.RequestHandlerClass.gateway
         self.port = free_port()
