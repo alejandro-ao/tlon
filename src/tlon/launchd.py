@@ -225,6 +225,8 @@ def serve_plist(exe: str, port: int, path_env: str) -> dict:
     env = {"PATH": path_env}
     if os.environ.get("TLON_HOME"):
         env["TLON_HOME"] = str(paths.home())
+    if os.environ.get("XDG_DATA_HOME"):  # where `remote`'s files are: the CLI's and its own
+        env["XDG_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
     return {
         "Label": SERVE_LABEL,
         "ProgramArguments": [exe, "serve", "--port", str(port)],

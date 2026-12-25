@@ -86,6 +86,16 @@ def test_path_includes_login_shell(fake, tmp_path, monkeypatch):
     assert line.startswith(f'Environment="PATH={tools.resolve()}:')
 
 
+def test_the_service_finds_the_same_data_folder(fake, monkeypatch):
+    """Else `tlon remote off` would write one folder and the service read another."""
+    monkeypatch.setenv("XDG_DATA_HOME", "/data")
+    assert 'Environment="XDG_DATA_HOME=/data"' in service.unit("tlon", 7777, "/bin")
+    assert launchd.serve_plist("tlon", 7777, "/bin")["EnvironmentVariables"][
+        "XDG_DATA_HOME"] == "/data"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert "XDG_DATA_HOME" not in service.unit("tlon", 7777, "/bin")
+
+
 def test_stop_start_status_uninstall(fake, capsys):
     code, data = run(capsys, "status")
     assert code == 0 and not data["installed"] and data["state"] == "not installed"

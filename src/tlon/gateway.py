@@ -61,8 +61,8 @@ class Refused(Exception):
 class Connection:
     """One open connection; a stranger's until `device` is set."""
 
-    def __init__(self, sock: ssl.SSLSocket, address: str):
-        self.sock, self.address = sock, address
+    def __init__(self, sock: ssl.SSLSocket, host: str):
+        self.sock, self.host, self.address = sock, host, address_of(host)
         self.since = time.monotonic()
         self.device: str | None = None
         self.gone = threading.Event()
@@ -87,6 +87,15 @@ def address_of(host: str) -> str:
             return str(address.ipv4_mapped)
         return str(ipaddress.ip_network((address, 64), strict=False))
     return str(address)
+
+
+def _most(connections: list[Connection], by: str) -> list[Connection]:
+    """The connections of whichever `address` or `host` has the most; if several do, of the
+    one that's been there longest."""
+    found: dict[str, list[Connection]] = {}
+    for connection in connections:
+        found.setdefault(getattr(connection, by), []).append(connection)
+    return max(found.values(), key=lambda some: (len(some), -min(c.since for c in some)))
 
 
 class Failures:
@@ -189,11 +198,13 @@ class Listener(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.RequestHandlerClass(request, client_address, self)
 
     def shutdown_request(self, request) -> None:
-        self.gateway.left(request)
-        with contextlib.suppress(OSError, ValueError):  # say goodbye, so nothing looks cut off
-            request.settimeout(GOODBYE_S)
-            request.unwrap()
-        request.close()
+        try:
+            with contextlib.suppress(OSError, ValueError):  # goodbye, so nothing looks cut off
+                request.settimeout(GOODBYE_S)
+                request.unwrap()
+            request.close()
+        finally:  # only now: until it's closed, it counts towards the limits
+            self.gateway.left(request)
 
     def handle_error(self, request, client_address) -> None:
         """A connection that broke, or a stranger who doesn't speak TLS, is no news. For a
@@ -335,20 +346,18 @@ class Gateway:
     def arrived(self, sock: ssl.SSLSocket, host: str) -> None:
         """Note a new connection, dropping the oldest stranger's if there are too many: a real
         phone shows its token at once, so it isn't the one that waits. Room is made at the
-        address with the most of them."""
-        new = Connection(sock, address_of(host))
+        address with the most of them; in a crowded IPv6 network, which a phone at home shares
+        with everyone there, at the one machine with the most."""
+        new = Connection(sock, host)
         with self._lock:
-            strangers: dict[str, list[Connection]] = {}
-            for c in self._connections.values():
-                if c.device is None and not c.gone.is_set():
-                    strangers.setdefault(c.address, []).append(c)
-            same = strangers.get(new.address, [])
-            crowd = same if len(same) >= STRANGERS_EACH else []
-            if not crowd and sum(map(len, strangers.values())) >= STRANGERS:
-                crowd = max(strangers.values(), key=len)
+            strangers = [c for c in self._connections.values()
+                         if c.device is None and not c.gone.is_set()]
+            crowd = [c for c in strangers if c.address == new.address]
+            if len(crowd) < STRANGERS_EACH:
+                crowd = _most(strangers, "address") if len(strangers) >= STRANGERS else []
             self._connections[sock] = new
         if crowd:
-            min(crowd, key=lambda c: c.since).drop()
+            min(_most(crowd, "host"), key=lambda c: c.since).drop()
 
     def left(self, sock: ssl.SSLSocket) -> None:
         with self._lock:
@@ -613,11 +622,15 @@ def pipe(peer: Connection, app: socket.socket, early: bytes = b"") -> None:
         if down_open and len(down) < PIPE_BYTES and (data := _receive(app)) is not None:
             down += data
             down_open, moved = bool(data), True
-        if up:
-            moved = _send(app, up) or moved
-        elif not up_open and not told:
-            told = moved = True
-            app.shutdown(socket.SHUT_WR)
+        try:
+            if up:
+                moved = _send(app, up) or moved
+            elif not up_open and not told:
+                told = moved = True
+                app.shutdown(socket.SHUT_WR)
+        except OSError:  # the app stopped reading, but may have answered: pass that on
+            up.clear()
+            up_open, told, moved = False, True, True
         if down:
             moved = _send(phone, down) or moved
         elif not down_open:

@@ -82,6 +82,9 @@ def unit(exe: str, port: int, path_env: str) -> str:
     if os.environ.get("TLON_HOME"):
         environment.append(
             f"Environment={systemd.quote('TLON_HOME=' + str(paths.home()), command=False)}")
+    if os.environ.get("XDG_DATA_HOME"):  # where `remote`'s files are: the CLI's and its own
+        value = f"XDG_DATA_HOME={os.environ['XDG_DATA_HOME']}"
+        environment.append(f"Environment={systemd.quote(value, command=False)}")
     args = [exe, "serve", "--port", str(port)]
     return "\n".join([
         HEADER,

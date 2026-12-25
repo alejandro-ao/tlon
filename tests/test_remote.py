@@ -548,6 +548,38 @@ def test_a_new_connection_takes_the_oldest_strangers_place(on, monkeypatch):
     assert ended(held[0]) and not ended(held[2], 0.2)
 
 
+def test_a_connection_counts_until_its_closed(on):
+    """One that got its answer and never says goodbye still holds a thread and a socket."""
+    rude = tls(on.port)
+    rude.sendall(b"x\r\n\r\n")
+    assert b"400" in rude.recv(4096)
+    time.sleep(0.2)
+    assert len(on.gateway._connections) == 1
+    until(lambda: not on.gateway._connections)
+
+
+class Fake:
+    """Stands in for a socket, to count connections from other addresses."""
+
+    def __init__(self, on, host):
+        on.gateway.arrived(self, host)
+        self.connection = on.gateway._connections[self]
+        self.connection.drop = self.connection.gone.set
+
+
+def test_a_crowded_ipv6_network_makes_room_at_the_crowder(on, monkeypatch):
+    monkeypatch.setattr(gateway, "STRANGERS_EACH", 4)
+    monkeypatch.setattr(gateway, "STRANGERS", 6)
+    phone = Fake(on, "2001:db8::1")  # the oldest, and alone at its address
+    crowd = [Fake(on, "2001:db8::bad") for _ in range(5)]
+    assert [c.connection.gone.is_set() for c in crowd] == [True, True, False, False, False]
+    elsewhere = [Fake(on, "192.0.2.1"), Fake(on, "192.0.2.2"), Fake(on, "192.0.2.3")]
+    assert crowd[2].connection.gone.is_set()  # six in all: again, the one with the most
+    assert not any(f.connection.gone.is_set() for f in (phone, *elsewhere))
+    for fake in (phone, *crowd, *elsewhere):
+        on.gateway.left(fake)
+
+
 def test_endless_headers_are_cut_off(on):
     conn = tls(on.port)
     with contextlib.suppress(OSError):
@@ -657,6 +689,9 @@ def talk(conn):
     for line in conn.makefile("rb"):
         if line == b"big\\n":
             conn.sendall(b"x" * 3_000_000 + b"\\n")
+        elif line == b"refuse\\n":
+            conn.sendall(b"no\\n")
+            break
         elif line == b"bye\\n":
             break
         else:
@@ -712,6 +747,17 @@ def test_a_tunnel_goes_both_ways(with_app):
     assert stream.readline() == b"Y" * 2_000_000 + b"\n"
     sock.sendall(b"bye\n")
     assert stream.read() == b""
+
+
+def test_a_tunnel_passes_on_an_answer_given_before_the_end(with_app):
+    """An app may refuse an upload and close without reading it all."""
+    _, token = with_app.pair()
+    for _ in range(5):
+        sock, stream = tunnel(with_app, token, early=b"refuse\n")
+        with contextlib.suppress(OSError):
+            sock.sendall(b"y" * 200_000)
+        assert stream.readline() == b"welcome\n"
+        assert stream.readline() == b"no\n"
 
 
 def test_a_tunnel_ends_with_its_device_and_its_app(with_app):
