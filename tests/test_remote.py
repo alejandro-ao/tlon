@@ -374,6 +374,29 @@ def test_settings_from_before_and_odd_ones():
                                "phone_addresses": []}
 
 
+def test_strangers_through_the_forwarder_lock_nobody_out(forwarded, monkeypatch):
+    """Everyone has the address 127.0.0.1 there: one's failures and connections mustn't cost
+    another's phone more than a stranger elsewhere could."""
+    _, token = forwarded.pair()
+    for _ in range(20):
+        forwarded.gateway.failures.delay("127.0.0.1")
+    monkeypatch.setattr(gateway, "FIRST_DELAY_S", 5)
+    start = time.monotonic()
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+    forwarded.pair("Another phone")
+    assert time.monotonic() - start < 3
+
+    monkeypatch.setattr(gateway, "STRANGERS_EACH", 2)
+    monkeypatch.setattr(gateway, "STRANGERS", 5)
+    until(lambda: not forwarded.gateway._connections)
+    crowd = [Fake(forwarded, "127.0.0.1") for _ in range(5)]
+    assert not any(f.connection.gone.is_set() for f in crowd)  # no limit for the address...
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+    assert [f.connection.gone.is_set() for f in crowd] == [True] + [False] * 4  # ...but in all
+    for fake in crowd:
+        forwarded.gateway.left(fake)
+
+
 # The certificate and TLS
 
 
@@ -658,7 +681,7 @@ def test_strangers_are_let_go(on, monkeypatch):
 
 
 def test_a_new_connection_takes_the_oldest_strangers_place(on, monkeypatch):
-    monkeypatch.setattr(gateway, "STRANGERS_EACH", 3)
+    monkeypatch.setattr(gateway, "STRANGERS", 3)
     _, token = on.pair()
     until(lambda: not on.gateway._connections)
     held = []

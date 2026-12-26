@@ -37,7 +37,7 @@ IO_S = 60  # a read or write that gets nowhere for this long ends the connection
 STRANGER_S = 15  # from connecting to showing a token, handshake and headers included
 STRANGER_BYTES = 64 * 1024  # of request line and headers, at most
 STRANGERS = 96  # connections without a token yet, in all
-STRANGERS_EACH = 32  # and from one address
+STRANGERS_EACH = 32  # and from one address, except the forwarder's
 FORWARDER = "127.0.0.1"  # everyone who comes through `tailscale serve` has this address
 DEVICE_CONNECTIONS = 64  # of one device
 FIRST_DELAY_S, MAX_DELAY_S = 0.25, 5.0  # before a wrong token's answer; doubles each time
@@ -371,13 +371,14 @@ class Gateway:
         """Note a new connection, dropping the oldest stranger's if there are too many: a real
         phone shows its token at once, so it isn't the one that waits. Room is made at the
         address with the most of them; in a crowded IPv6 network, which a phone at home shares
-        with everyone there, at the one machine with the most."""
+        with everyone there, at the one machine with the most. A forwarder's address is
+        everyone's who comes through it, so it has no limit of its own."""
         new = Connection(sock, host)
         with self._lock:
             strangers = [c for c in self._connections.values()
                          if c.device is None and not c.gone.is_set()]
             crowd = [c for c in strangers if c.address == new.address]
-            if len(crowd) < STRANGERS_EACH:
+            if len(crowd) < (STRANGERS if new.address == FORWARDER else STRANGERS_EACH):
                 crowd = _most(strangers, "address") if len(strangers) >= STRANGERS else []
             self._connections[sock] = new
         if crowd:
