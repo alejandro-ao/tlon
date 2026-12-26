@@ -484,7 +484,7 @@ def until(call, status, seconds=10):  # noqa: F811
 def test_the_list_never_waits_and_never_polls(connected, call, monkeypatch):  # noqa: F811
     looks = []
     real = connections.probe
-    monkeypatch.setattr(connections, "probe", lambda a: looks.append(a) or real(a))
+    monkeypatch.setattr(connections, "probe", lambda a, *more: looks.append(a) or real(a, *more))
     connections._STATES.clear()  # as after a restart
     assert call("GET", "/agents/demo/data")[1]["databases"][0]["status"] == "checking"
     assert until(call, "ok")["tables"] == 3
