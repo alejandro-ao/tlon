@@ -26,6 +26,7 @@ PREFIX = "secret:"
 # changes how programs run (PATH, ANTHROPIC_BASE_URL).
 NAME = re.compile(r"(?:[A-Z][A-Z0-9_]*_)?DATABASE(?:_READ)?_URL")
 SAFE = re.compile(r"[!$-&(-~]+")  # printable ASCII without spaces, quotes, `#` or, below, `\`
+MAX_LINE = 4000  # characters: `security -i` cuts a longer line (at about 4096) into commands
 
 
 class Locked(AgentError):
@@ -88,14 +89,17 @@ def put(agent: str, name: str, value: str) -> None:
             _write({**_stored(), account: value})
         return
     # Through stdin (`-i`), so it's on no command line.
-    recovery._keychain("-i", typed=f'add-generic-password -U -s {SERVICE} -a "{account}" '
-                                   f'-l "tlon: {account}" -w "{value}"\n')
+    line = (f'add-generic-password -U -s {SERVICE} -a "{account}" -l "tlon: {account}" '
+            f'-w "{value}"\n')
+    if len(line) > MAX_LINE:
+        raise Locked("couldn't save the address in the Keychain: it's too long")
+    recovery._keychain("-i", typed=line)
     if get(agent, name) != value:
         raise Locked("couldn't save the address in the Keychain")
 
 
 def forget(agent: str, name: str) -> None:
-    """Delete a secret, if it's there."""
+    """Delete a secret, if it's there. Locked if that can't be done."""
     account = _account(agent, name)
     if not recovery._security():
         with _locked():
@@ -103,7 +107,9 @@ def forget(agent: str, name: str) -> None:
             if stored.pop(account, None) is not None:
                 _write(stored)
         return
-    recovery._keychain("delete-generic-password", "-s", SERVICE, "-a", account)
+    result = recovery._keychain("delete-generic-password", "-s", SERVICE, "-a", account)
+    if result.returncode not in (0, recovery.NOT_FOUND):
+        raise Locked("couldn't delete the address from the Keychain")
 
 
 def _write(stored: dict) -> None:

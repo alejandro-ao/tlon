@@ -6,6 +6,7 @@ import os
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -103,6 +104,12 @@ def test_secrets_belong_to_one_agent(store):
     else:
         calls = (Path(os.environ["FAKE_KEYCHAIN"]).parent / "calls").read_text()
         assert "postgresql" not in calls  # never on a command line
+
+
+def test_a_line_security_would_cut_is_never_sent(monkeypatch):
+    with pytest.raises(vault.Locked, match="too long"):
+        vault.put("demo", "CRM_DATABASE_URL", "x" * vault.MAX_LINE)
+    assert not (Path(os.environ["FAKE_KEYCHAIN"]).parent / "calls").exists()
 
 
 def test_a_locked_keychain_isnt_an_empty_one(tmp_path):
@@ -370,6 +377,128 @@ def test_accepting_is_true_or_false(agent, call, elsewhere):  # noqa: F811
         assert (code, said["reason"]) == (400, "bad_args") and not server.logins
 
 
+# Changing one
+
+
+@pytest.fixture
+def crm(agent, call, elsewhere):  # noqa: F811
+    """The `crm` database, on a fake server."""
+    server = elsewhere()
+    assert call("POST", "/agents/demo/data", {"title": "CRM", "url": server.url(),
+                                              "accept_unverified": True})[0] == 201
+    return server
+
+
+def test_a_new_name_doesnt_ask_the_server(crm, agent, call):  # noqa: F811
+    crm.close()
+    vault.forget("demo", "CRM_DATABASE_URL")  # nor its address
+    crm.logins.clear()
+    code, now, _ = call("PUT", "/agents/demo/data/crm", {"title": "Customers"})
+    assert code == 200 and now["committed"] and now["database"]["title"] == "Customers"
+    assert now["database"]["status"] == "ok" and not crm.logins
+    assert 'certificate = "unchecked"' in (agent / "agent.toml").read_text()
+
+
+def test_two_changes_at_once_dont_undo_each_other(crm, agent, call, elsewhere):  # noqa: F811
+    other, answers = elsewhere(), []
+    crm.gate.clear()  # the first change waits while it tries the address it has
+    first = threading.Thread(target=lambda: answers.append(call(
+        "PUT", "/agents/demo/data/crm", {"read_url": crm.url(password="reads")})))
+    tries = len(crm.logins)
+    first.start()
+    wait(lambda: len(crm.logins) > tries)
+    assert call("PUT", "/agents/demo/data/crm", {"url": other.url(),
+                                                 "accept_unverified": True})[0] == 200
+    crm.gate.set()
+    first.join(20)
+    assert answers[0][0] == 409 and answers[0][1]["reason"] == "changed"
+    assert vault.get("demo", "CRM_DATABASE_URL") == other.url()
+    assert vault.get("demo", "CRM_DATABASE_READ_URL") is None
+
+
+def wait(check, seconds=10):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "it didn't happen in time"
+        time.sleep(0.01)
+
+
+def test_an_old_look_says_nothing_of_the_new_address(crm, call, elsewhere,  # noqa: F811
+                                                     monkeypatch):
+    other, ended = elsewhere(), threading.Event()
+    real = connections.look
+    monkeypatch.setattr(connections, "look", lambda *a: (real(*a), ended.set()))
+    connections._STATES.clear()
+    crm.gate.clear()
+    tries = len(crm.logins)
+    call("GET", "/agents/demo/data")
+    wait(lambda: len(crm.logins) > tries)
+    assert call("PUT", "/agents/demo/data/crm", {"url": other.url(),
+                                                 "accept_unverified": True})[0] == 200
+    crm.broken = True
+    crm.gate.set()
+    assert ended.wait(10)
+    assert call("GET", "/agents/demo/data")[1]["databases"][0]["status"] == "ok"
+
+
+def test_a_server_thats_back_isnt_shown_as_failed(crm, call, monkeypatch):  # noqa: F811
+    connections._STATES.clear()
+    crm.broken = True
+    call("GET", "/agents/demo/data")
+    db = until(call, "failed")
+    assert db["reason"] == "no_answer" and "made no sense" in db["error"]
+    crm.broken = False
+    assert call("POST", "/agents/demo/data/crm/query", {"sql": "SELECT 42"})[0] == 200
+    assert until(call, "ok")["tables"] == 3
+
+
+def test_databases_dont_share_a_secret_by_accident(agent, call, elsewhere):  # noqa: F811
+    server = elsewhere()
+    file = agent / "agent.toml"
+    file.write_text(file.read_text() + '\n[data.sales]\nurl = "secret:CRM_DATABASE_URL"\n'
+                                       '\n[data.db-1x]\nurl = "secret:DB_1X_DATABASE_URL"\n')
+    git("commit", "-qam", "demo: by hand")
+    vault.put("demo", "CRM_DATABASE_URL", "postgresql://me@h/sales")
+    vault.put("demo", "DB_1X_DATABASE_URL", "postgresql://me@h/x")
+    ids = [call("POST", "/agents/demo/data", {
+        "title": title, "url": server.url(), "accept_unverified": True})[1]["database"]["id"]
+        for title in ("CRM", "1x")]
+    assert ids == ["crm-2", "1x-2"]
+    assert vault.get("demo", "CRM_DATABASE_URL") == "postgresql://me@h/sales"
+    assert vault.get("demo", "DB_1X_DATABASE_URL") == "postgresql://me@h/x"
+    # Two that share one on purpose: it goes with the last.
+    file.write_text(file.read_text() + '\n[data.leads]\nurl = "secret:CRM_DATABASE_URL"\n')
+    git("commit", "-qam", "demo: by hand")
+    assert call("DELETE", "/agents/demo/data/sales")[0] == 200
+    assert vault.get("demo", "CRM_DATABASE_URL")
+    assert call("DELETE", "/agents/demo/data/leads")[0] == 200
+    assert vault.get("demo", "CRM_DATABASE_URL") is None
+
+
+def test_a_locked_keychain_changes_nothing(crm, agent, call):  # noqa: F811
+    before = (agent / "agent.toml").read_text(), stored()
+    Path(os.environ["FAKE_KEYCHAIN"]).with_name("locked").touch()
+    for method, body in (("DELETE", None), ("PUT", {"url": crm.url(password="new")})):
+        code, said, _ = call(method, "/agents/demo/data/crm", body)
+        assert (code, said["reason"]) == (400, "locked")
+        assert ((agent / "agent.toml").read_text(), stored()) == before
+
+
+def test_the_new_logins_password_isnt_in_an_error(agent, call, elsewhere):  # noqa: F811
+    server = elsewhere()
+    code, said, _ = call("POST", "/agents/demo/data/reader", {
+        "url": server.url(), "accept_unverified": True})
+    sent = next(sql for sql in server.sql if sql.startswith("CREATE ROLE"))
+    password = sent.split("'")[1]
+    assert code == 502 and "CREATE ROLE" in said["error"] and len(password) > 20
+    assert password not in json.dumps(said)
+
+
+def test_the_example_of_an_address_is_shown_whole(agent, call):  # noqa: F811
+    code, said, _ = call("POST", "/agents/demo/data/test", {"url": "nope"})
+    assert code == 400 and "postgres://user:password@host/database" in said["error"]
+
+
 # Browsing
 
 
@@ -484,7 +613,7 @@ def until(call, status, seconds=10):  # noqa: F811
 def test_the_list_never_waits_and_never_polls(connected, call, monkeypatch):  # noqa: F811
     looks = []
     real = connections.probe
-    monkeypatch.setattr(connections, "probe", lambda a: looks.append(a) or real(a))
+    monkeypatch.setattr(connections, "probe", lambda *a: looks.append(a) or real(*a))
     connections._STATES.clear()  # as after a restart
     assert call("GET", "/agents/demo/data")[1]["databases"][0]["status"] == "checking"
     assert until(call, "ok")["tables"] == 3
@@ -580,3 +709,22 @@ def test_backups_leave_it_out_and_removing_the_agent_forgets_it(agent, connected
     assert databases._entries(loaded)[0]["url"] == "CRM_DATABASE_URL"
     assert cli.main(["remove", "demo", "--yes"]) == 0
     assert stored() == "{}"
+
+
+def test_removing_an_agent_forgets_its_addresses_wherever_it_lives(tmp_path, agent, capsys):
+    outside = make_agent(tmp_path / "outside", DECLARED.replace("demo", "outside"))
+    registry.add(outside)
+    vault.put("outside", "CRM_DATABASE_URL", "postgresql://me@h/crm")
+    assert cli.main(["remove", "outside"]) == 0 and stored() == "{}"
+    # One whose agent.toml doesn't load still says what it had.
+    vault.put("demo", "CRM_DATABASE_URL", "postgresql://me@h/crm")
+    vault.put("demo", "CRM_DATABASE_READ_URL", "postgresql://me@h/crm")
+    (agent / "agent.toml").write_text(DECLARED + 'read_url = "secret:CRM_DATABASE_READ_URL"\n!')
+    git("commit", "-qam", "demo: broken")
+    Path(os.environ["FAKE_KEYCHAIN"]).with_name("locked").touch()
+    assert cli.main(["remove", "demo", "--yes"]) == 0
+    assert "couldn't delete CRM_DATABASE_READ_URL, CRM_DATABASE_URL of demo" \
+        in capsys.readouterr().err
+    Path(os.environ["FAKE_KEYCHAIN"]).with_name("locked").unlink()
+    git("revert", "--no-edit", "HEAD")
+    assert cli.main(["remove", "demo", "--yes"]) == 0 and stored() == "{}"

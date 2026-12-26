@@ -36,6 +36,7 @@ import threading
 import time
 import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 
 from tlon import AgentError, databases, jobs, postgres, settings, vault
 from tlon.databases import (
@@ -92,6 +93,16 @@ SELECT NOT pg_catalog.pg_is_in_recovery() AND (
                 OR pg_catalog.has_any_column_privilege(me.oid, t.oid, 'INSERT, UPDATE')))"""
 
 
+class Changed(Error):
+    """Someone else changed the database between trying it and saving it."""
+
+    code = 409
+
+    def __init__(self):
+        super().__init__("This database was changed meanwhile. Look at it again, then try "
+                         "again.", reason="changed")
+
+
 class Unreachable(Error):
     """The server didn't answer, or didn't let us in."""
 
@@ -125,12 +136,24 @@ def _remote(agent) -> list[dict]:
     return [{"id": id_, **spec} for id_, spec in agent.data.items() if spec.get("url")]
 
 
-def forget(agent) -> None:
-    """Delete the addresses of an agent that's going away."""
-    for entry in _remote(agent):
-        for name in (entry["url"], entry["read_url"]):
-            if name:
-                vault.forget(agent.name, name)
+def secrets_in(folder: Path) -> set[str]:
+    """The names of secrets anywhere in a folder's agent.toml, even one that doesn't load."""
+    try:
+        text = (folder / "agent.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return set(re.findall(rf"{vault.PREFIX}({vault.NAME.pattern})(?![A-Z0-9_])", text))
+
+
+def forget(agent: str, names: set[str]) -> list[str]:
+    """Delete the addresses of an agent that's gone; the names of those that couldn't be."""
+    kept = []
+    for name in sorted(names):
+        try:
+            vault.forget(agent, name)
+        except vault.Locked:
+            kept.append(name)
+    return kept
 
 
 # Looking at one
@@ -195,18 +218,25 @@ def _state(agent, entry: dict) -> State:
     return state
 
 
-def _worked(agent, entry: dict, found: dict | None = None) -> None:
+def _starting(agent, entry: dict) -> State:
+    """The state a look or a visit starts from, and reports to. If the database is changed or
+    disconnected meanwhile, that one isn't its state any more, so an old address's failure
+    is never shown as the new one's."""
     with _STATES_LOCK:
-        state = _state(agent, entry)
+        return _state(agent, entry)
+
+
+def _worked(state: State, found: dict | None = None) -> None:
+    with _STATES_LOCK:
         state.found = found or state.found
-        if state.found:
-            state.status, state.error, state.reason, state.since = "ok", None, None, None
-            state.at = time.monotonic()
+        state.error, state.reason, state.since = None, None, None
+        state.at = time.monotonic()
+        # Without a look that worked there's nothing to show: the list takes one.
+        state.status = "ok" if state.found else "checking"
 
 
-def _broke(agent, entry: dict, error: Error) -> None:
+def _broke(state: State, error: Error) -> None:
     with _STATES_LOCK:
-        state = _state(agent, entry)
         state.since = state.since or time.time()
         state.status, state.at = "failed", time.monotonic()
         state.error, state.reason = str(error), error.extra.get("reason")
@@ -227,14 +257,15 @@ def _address(agent, entry: dict) -> Address:
 
 def look(agent, entry: dict) -> None:
     """Look at a database now, and remember what was found."""
+    state = _starting(agent, entry)
     try:
         found = probe(_address(agent, entry), bool(entry["certificate"]))
     except Failed as exc:
-        _broke(agent, entry, _failure(exc))
+        _broke(state, _failure(exc))
     except Error as exc:
-        _broke(agent, entry, exc)
+        _broke(state, exc)
     else:
-        _worked(agent, entry, found)
+        _worked(state, found)
 
 
 def _look_later(agent, entry: dict, state: State) -> None:
@@ -242,6 +273,8 @@ def _look_later(agent, entry: dict, state: State) -> None:
     def work() -> None:
         try:
             look(agent, entry)
+        except Exception as exc:  # a bug: say so, rather than look again with every list
+            _broke(state, Error(f"tlon failed: {type(exc).__name__}", reason="failed"))
         finally:
             with _STATES_LOCK:
                 state.busy = False
@@ -295,19 +328,20 @@ def _entry(agent, id_: str) -> dict:
 def _reading(agent, entry: dict, seconds: float = TIMEOUT):
     """A session that can only read (see the module's notes). What goes wrong connecting is
     remembered, for the list; what goes wrong in a query is the caller's."""
+    state = _starting(agent, entry)
     try:
         session = postgres.connect(_address(agent, entry),
                                    unverified=bool(entry["certificate"]))
     except (Failed, Error) as exc:
         error = _failure(exc) if isinstance(exc, Failed) else exc
-        _broke(agent, entry, error)
+        _broke(state, error)
         raise error from None
     with session:
         try:
             _begin(session, seconds)
         except Failed as exc:
             raise _failure(exc) from None
-        _worked(agent, entry)
+        _worked(state)
         yield session
 
 
@@ -550,8 +584,11 @@ def _accepted(agent, entry: dict | None, body: dict, *addresses: Address | None)
         return False
     known = []
     for name in (entry["url"], entry["read_url"]):
-        with contextlib.suppress(Error):  # not on this machine: it's another server for all we know
+        try:
             known.append(_kept(agent, name, "url") if name else None)
+        except Error as exc:
+            if exc.extra["reason"] == "locked":
+                raise  # else it isn't on this machine: another server, for all we know
     return _servers(*addresses) <= _servers(*known)
 
 
@@ -620,6 +657,12 @@ def _names(id_: str) -> tuple[str, str]:
     return f"{stem}_DATABASE_URL", f"{stem}_DATABASE_READ_URL"
 
 
+def _used(agent, but: str | None = None) -> set[str]:
+    """The secrets the agent's databases name, except the one called `but`."""
+    return {name for entry in _remote(agent) if entry["id"] != but
+            for name in (entry["url"], entry["read_url"]) if name}
+
+
 def connect(agent, body: dict) -> dict:
     """POST …/data: connect a new database. It must answer first; then its addresses are saved,
     and agent.toml gets its `[data.<id>]`, as one commit."""
@@ -631,7 +674,7 @@ def connect(agent, body: dict) -> dict:
         agent = _again(agent)
         taken, base, n = {e["id"] for e in databases._entries(agent)}, databases.slug(title)[:60], 1
         base = id_ = base.strip("-")
-        while id_ in taken:
+        while id_ in taken or _used(agent) & set(_names(id_)):
             n += 1
             id_ = f"{base}-{n}"
         names = _names(id_)
@@ -654,17 +697,30 @@ def connect(agent, body: dict) -> dict:
 
 def update(agent, id_: str, body: dict) -> dict:
     """PUT …/data/<id>: change a connected database's addresses or name. What's left out stays;
-    `read_url: null` drops the read-only one."""
+    `read_url: null` drops the read-only one. A new name alone doesn't ask the server."""
     _body(body, BODY)
     entry = _entry(agent, id_)
     title = _title(body) if "title" in body else entry["title"]
-    url, read_url = _pair(agent, entry, body)
-    found = _tried(url, read_url, _accepted(agent, entry, body, url, read_url))
-    certificate = databases.UNCHECKED if _doubted(found, url, read_url) else None
+    pair, found = (None, None), None
+    read_name, certificate = entry["read_url"], entry["certificate"]
+    _flag(body, "push")
+    if _flag(body, "accept_unverified") or body.get("url") or "read_url" in body:
+        pair = _pair(agent, entry, body)
+        found = _tried(*pair, _accepted(agent, entry, body, *pair))
+        certificate = databases.UNCHECKED if _doubted(found, *pair) else None
     with _SAVING:
         agent = _again(agent)
-        entry = _entry(agent, id_)
-        read_name = (entry["read_url"] or _names(id_)[1]) if read_url else None
+        before, entry = entry, _entry(agent, id_)
+        if any(entry[key] != before[key] for key in ("url", "read_url", "certificate")) \
+                or (found and _pair(agent, entry, body) != pair):
+            raise Changed()
+        if found:
+            read_name = None
+            if pair[1]:
+                read_name, n = entry["read_url"] or _names(id_)[1], 1
+                while read_name in _used(agent, id_) | {entry["url"]}:
+                    n += 1
+                    read_name = _names(f"{id_}-{n}")[1]
         changed = {}
         if title != entry["title"]:
             changed["title"] = title
@@ -681,10 +737,9 @@ def update(agent, id_: str, body: dict) -> dict:
                 _set(split, id_, key, value)
             return eol.join(split)
 
-        result = _saved(agent, entry, (url, read_url), found, edit if changed else None,
-                        "update", body)
+        result = _saved(agent, entry, pair, found, edit if changed else None, "update", body)
         if dropped:
-            vault.forget(agent.name, dropped)
+            forget(agent.name, {dropped} - _used(agent, id_))
         return result
 
 
@@ -694,6 +749,12 @@ def disconnect(agent, id_: str) -> dict:
     with _SAVING:
         agent = _again(agent)
         entry = _entry(agent, id_)
+        names = {entry["url"], entry["read_url"]} - {None} - _used(agent, id_)
+        try:  # a locked Keychain couldn't delete them either: stop before anything changes
+            for name in names:
+                vault.get(agent.name, name)
+        except vault.Locked as exc:
+            raise Error(str(exc), reason="locked") from None
 
         def drop(text: str) -> str:
             split, eol = jobs.split_lines(text)
@@ -709,9 +770,7 @@ def disconnect(agent, id_: str) -> dict:
 
         result = settings.edit(agent.name, agent.path, _checked(drop, {id_: None}),
                                f"{agent.name}: disconnect the {entry['title']} database")
-        for name in (entry["url"], entry["read_url"]):
-            if name:
-                vault.forget(agent.name, name)
+        forget(agent.name, names)
         with _STATES_LOCK:
             _STATES.pop((agent.name, id_), None)
         return result
@@ -765,10 +824,11 @@ def _checked(change, expected: dict):
     return checked
 
 
-def _saved(agent, entry: dict, pair: tuple[Address, Address | None], found: dict, change,
-           verb: str, body: dict) -> dict:
+def _saved(agent, entry: dict, pair: tuple[Address | None, Address | None],
+           found: dict | None, change, verb: str, body: dict) -> dict:
     """Save the addresses, then agent.toml (if `change`s), putting back the addresses there
-    were if that can't be saved; the database as the list shows it, and the commit."""
+    were if that can't be saved; the database as the list shows it, and the commit. `found`:
+    what trying it gave, None if it wasn't tried."""
     push = _flag(body, "push")
     before: dict[str, str | None] = {}
     try:
@@ -794,7 +854,10 @@ def _saved(agent, entry: dict, pair: tuple[Address, Address | None], found: dict
         if isinstance(exc, vault.Locked):
             raise Error(str(exc), reason="locked") from None
         raise
-    _worked(agent, entry, found["read"] or found)
+    if found:  # it was tried: what was known, and looks still running, are about the old one
+        with _STATES_LOCK:
+            _STATES.pop((agent.name, entry["id"]), None)
+        _worked(_starting(agent, entry), found["read"] or found)
     return {"database": describe(agent, entry), **result}
 
 
@@ -828,6 +891,7 @@ def make_reader(agent, body: dict) -> dict:
                 user = role + url.user[len(me):]
             session.run("COMMIT")
     except Failed as exc:
+        exc = Failed(str(exc).replace(password, "…"), exc.kind, exc.state)
         if exc.state == "42501":
             raise Error("This address isn't allowed to make a login "
                         f"({exc}). Make one where you manage the database, and paste its "

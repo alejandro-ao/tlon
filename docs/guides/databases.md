@@ -99,7 +99,7 @@ certificate = "unchecked"
 
 Delete that line to have the certificate checked again.
 
-This is about what tlon does: the Data tab and testing. The agent's own programs follow the address. With `sslmode=require`, which most providers put in it, they connect without verifying the server, whatever you chose here. To have it verified everywhere, use `sslmode=verify-full`, and give the agent's driver your provider's certificate.
+This is about what tlon does: the Data tab and testing. The agent's own programs follow the address. With `sslmode=require`, which most providers put in it, they connect without verifying the server, whatever you chose here. To have them verify it too, ask the agent to connect with `sslmode="verify-full"` and your provider's certificate (`sslrootcert`).
 
 ### Where the addresses are
 

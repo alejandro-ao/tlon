@@ -26,7 +26,9 @@ def run(args):
     if args[0] == "add-generic-password" and (item not in items or "-U" in args):
         store.write_text(json.dumps({**items, item: given["-w"]}))
         return 0
-    if args[0] == "delete-generic-password" and item in items:
+    if args[0] == "delete-generic-password":
+        if item not in items:
+            return 44
         store.write_text(json.dumps({k: v for k, v in items.items() if k != item}))
         return 0
     return 45

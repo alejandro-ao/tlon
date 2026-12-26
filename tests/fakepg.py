@@ -97,6 +97,8 @@ class FakePostgres:
 
     def _answer(self, sql: str) -> bytes:
         value = None
+        if sql.startswith("CREATE ROLE"):  # a server whose errors repeat what it was sent
+            return message(b"E", b"SERROR\0C42601\0Mno: " + sql.encode() + b"\0\0")
         if "current_database()" in sql and "SELECT NOT" not in sql:
             value = b"crm"
         elif re.match(r"SELECT count\(\*\)", sql):

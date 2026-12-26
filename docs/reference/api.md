@@ -1111,7 +1111,7 @@ Testing answers:
 
 `/reader` answers `{"sql", "role"}`, plus `read_url` (the new login's address) and `read` (its test) when it made one. It's the only answer that has an address in it. Send it back in `read_url` to save it.
 
-`POST`, `PUT` and `DELETE` commit `agent.toml`, and answer `{"database", "committed", "sha", "short", "pushed", "push_error"}`. They take `"push": true`, as [saving a file](#save-a-file) does. An address in them is tested first: if it doesn't work, nothing is saved.
+`POST`, `PUT` and `DELETE` commit `agent.toml`, and answer `{"database", "committed", "sha", "short", "pushed", "push_error"}`. They take `"push": true`, as [saving a file](#save-a-file) does. An address in them is tested first: if it doesn't work, nothing is saved. A `PUT` with only a `title` doesn't ask the server.
 
 #### When a certificate can't be verified
 
@@ -1166,7 +1166,8 @@ Show that to the person. If they accept it, send the same request again with `"a
 | 400 | `unverified` | Its certificate [can't be verified](#when-a-certificate-cant-be-verified), and nobody accepted that |
 | 400 | `too_big` | The answer is over 32 MB |
 | 400 | `remote`, `not_remote` | The route is for the other kind of database |
-| 502 | `no_answer` | The server didn't answer |
+| 409 | `changed` | Someone else changed this database while yours was being tested |
+| 502 | `no_answer` | The server didn't answer, or not as Postgres does |
 | 502 | `password` | It refused the login |
 | 502 | `no_database` | It has no database by that name |
 | 502 | `tls` | It can't encrypt the connection, or the address asks for more than it can do (`sslmode=verify-full`, `channel_binding=require`) |
