@@ -148,12 +148,21 @@ pair one with `tlon remote pair`
 
 | Action | |
 | --- | --- |
-| `on [--port N]` | Listen for paired phones, with TLS (port 7443, or the last one you chose). A running `tlon serve` starts listening at once; else the next one does. |
+| `on` | Listen for paired phones, with TLS. A running `tlon serve` starts listening at once; else the next one does. Its options are below. |
 | `off` | Stop listening and end every phone's connections. Devices stay paired for next time. |
 | `status` | Whether it's on, the addresses it listens on and how many devices are paired. |
 | `pair` | Print a one-time link that pairs a phone, for 5 minutes. Needs a running `tlon serve`. In a terminal it waits until the phone is paired; Ctrl-C cancels the link. |
 | `devices` | List the paired devices, and when each was last here. |
 | `remove <id>` | Unpair a device. Its connections end at once and its token never works again. |
+
+`on` remembers its options for next time:
+
+| Option | |
+| --- | --- |
+| `--port N` | The port to listen on (7443) |
+| `--local` | Listen on `127.0.0.1` only, for `tailscale serve` to pass phones on: see [Through Tailscale](../guides/remote.md#through-tailscale). `--no-local` listens on every address again. |
+| `--phone-port N` | The port in new codes, if phones connect to another one than `--port`. `auto`: the same one. |
+| `--phone-address ADDRESS` | An address or name for new codes, instead of those tlon finds. Repeat it for more, 8 at most. `auto`: those tlon finds. |
 
 `status`, `pair` and `devices` take `--json`. `status --json` prints what [`GET /remote`](api.md#remote-access) answers, with `serving`: whether a `tlon serve` is running. `pair --json` prints the code, when it expires and the link, and doesn't wait.
 

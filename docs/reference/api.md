@@ -1300,14 +1300,15 @@ These routes answer only on `127.0.0.1`, with the token in the `Authorization` h
 | Route | |
 | --- | --- |
 | `GET /api/v1/remote` | How it is (below) |
-| `PUT /api/v1/remote` | `{"on": true, "port": 7443}`, either or both; answers like `GET`. It applies at once. If the port can't be opened: 409 `reason: "port"`, and nothing changes. Changing the port means pairing your phones again, since they know the old one. |
-| `POST /api/v1/remote/pair` | A new one-time code, instead of any other. 409 `reason: "off"` while nothing is listening. |
+| `PUT /api/v1/remote` | Any of `on`, `port`, `local`, `phone_port` and `phone_addresses` (below); the others stay as they are. Answers like `GET`. It applies at once; a new `port` or `local` ends open connections. If the port can't be opened: 409 `reason: "port"`, and the settings stay as they were. A setting that isn't right: 400 `reason: "bad_args"`. Phones know the port and addresses they were paired with: if those no longer answer, pair them again. |
+| `POST /api/v1/remote/pair` | A new one-time code, instead of any other. 409 `reason: "off"` while nothing is listening, `"no_address"` while `addresses` is empty. |
 | `GET /api/v1/remote/pair` | What became of the code |
 | `DELETE /api/v1/remote/pair` | Cancel it; answers `{}` |
 | `DELETE /api/v1/remote/devices/<id>` | Unpair a device, ending its connections at once; answers `{}`, or 404 `reason: "unknown_device"` |
 
 ```json
-{"on": true, "port": 7443, "listening": true, "error": null, "name": "my-mac",
+{"on": true, "port": 7443, "local": false, "phone_port": null, "phone_addresses": [],
+ "listening": true, "error": null, "name": "my-mac",
  "addresses": ["my-mac.local", "192.168.1.20", "100.101.102.103"],
  "fingerprint": "mZ0v…",
  "devices": [{"id": "3f9c0a1b2c4d", "name": "My phone", "paired_at": "2026-12-25T10:00:00+00:00",
@@ -1315,7 +1316,10 @@ These routes answer only on `127.0.0.1`, with the token in the `Authorization` h
 ```
 
 - `listening` can be `false` while `on` is `true`: `error` says why (another program has the port), and tlon tries again every 10 seconds.
-- `addresses` (empty while not listening) are the ones a phone may try: the `.local` name, then this machine's network and VPN addresses, without loopback and link-local ones, 8 at most.
+- `port` is the one tlon listens on: on every address, or with `local` on `127.0.0.1` only, for a forwarder such as [`tailscale serve`](../guides/remote.md#through-tailscale).
+- `phone_port` is the port phones connect to, if it's another one than `port`; `null` if not.
+- `phone_addresses` are the IP addresses or host names you chose for phones, without a port, 8 at most; empty (or `null` in a `PUT`) for those tlon finds.
+- `addresses` (empty while not listening) are the ones a phone may try: `phone_addresses`; else the `.local` name, then this machine's network and VPN addresses, without loopback and link-local ones, 8 at most. With `local`, tlon finds only Tailscale's (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`), since nothing else would answer; there are none while Tailscale is off.
 - `fingerprint` is the SHA-256 of the certificate (DER), as base64url without padding; `null` while not listening.
 
 `POST /remote/pair` answers:
@@ -1325,11 +1329,11 @@ These routes answer only on `127.0.0.1`, with the token in the `Authorization` h
  "text": "tlon://pair?v=1&n=my-mac&p=7443&a=my-mac.local&a=192.168.1.20&f=mZ0v…&c=pX3…"}
 ```
 
-`text` goes in the QR code: `v` (always 1), `n` the machine's name, `p` the port, one `a` per address, `f` the fingerprint and `c` the code, each percent-encoded. Never log it or keep it. `GET /remote/pair` answers `{"state": "waiting", "expires_at": "…", "device": null}`. `state` is `none`, `waiting`, `paired` (then `device` is the new one) or `expired` (its 5 minutes are over, or it had 5 wrong tries).
+`text` goes in the QR code: `v` (always 1), `n` the machine's name, `p` the port (`phone_port`, else `port`), one `a` per address in `addresses`, `f` the fingerprint and `c` the code, each percent-encoded. Never log it or keep it. `GET /remote/pair` answers `{"state": "waiting", "expires_at": "…", "device": null}`. `state` is `none`, `waiting`, `paired` (then `device` is the new one) or `expired` (its 5 minutes are over, or it had 5 wrong tries).
 
 ### Over the network
 
-The listener speaks TLS 1.3 only, on the port you chose, over IPv4 and IPv6. Its certificate is self-signed: a client must compare the certificate's SHA-256 with the `f` it was paired with, on every connection, before sending anything. Every request needs a paired device's token, `Authorization: Bearer <token>`. Each connection carries one request.
+The listener speaks TLS 1.3 only, on the port you chose, over IPv4 and IPv6 (with `local`, on `127.0.0.1` only, whatever forwards to it). Its certificate is self-signed: a client must compare the certificate's SHA-256 with the `f` it was paired with, on every connection, before sending anything. Every request needs a paired device's token, `Authorization: Bearer <token>`. Each connection carries one request.
 
 `POST /api/v1/pair` is the only route without a token. It trades the code for one:
 
@@ -1355,7 +1359,7 @@ The token is shown this once: tlon keeps only its SHA-256. The other routes are 
 | 429 | `too_many` | The device has 64 connections open |
 | 503 | `failed` | tlon can't read its list of devices, so it lets nobody in |
 
-A connection that hasn't sent its token within 15 seconds is closed. So are the oldest of those when there are too many.
+A connection that hasn't sent its token within 15 seconds is closed. So are the oldest of those when there are too many: 96 in all, or 32 from one address. Everyone who comes through a forwarder has the address `127.0.0.1`, so only the first limit counts there, and a wrong token makes the next wrong one's answer slower for everyone. A right token or code never waits.
 
 ### Tunnel to a server app
 

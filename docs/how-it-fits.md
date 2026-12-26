@@ -47,7 +47,7 @@ It also means that no piece holds your data hostage. Without tlon-app you still 
 
 It answers only programs on the same machine (`127.0.0.1`) that have its secret token, which it writes to a file only you can read. Other computers on your network can't reach it. The details are in the [API reference](reference/api.md#access).
 
-That changes only if you turn on [remote access](guides/remote.md) to use your phone. Then it also listens on the network, encrypted, and answers only the phones you paired.
+That changes only if you turn on [remote access](guides/remote.md) to use your phone. Then it also listens on the network, encrypted, and answers only the phones you paired. [Through Tailscale](guides/remote.md#through-tailscale), it needn't listen on the network even then.
 
 ## Next steps
 
