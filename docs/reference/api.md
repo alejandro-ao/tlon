@@ -1433,7 +1433,7 @@ The token is shown this once: tlon keeps only its SHA-256. The other routes are 
 | --- | --- | --- |
 | 400 | `bad_args` | `/pair` without a `code`, or over 4 KB |
 | 401 | `token` | No token, a wrong one, a removed device's, or any `?token=` in the URL. The answer comes later each time an address gets it wrong, up to 5 seconds. The token of `serve.json` doesn't work here, nor a device's on `127.0.0.1`. |
-| 403 | `mac_only` | Anything under `/remote`, and `/backups/key`: only on the computer itself |
+| 403 | `mac_only` | Only on the computer itself: anything under `/remote`, `/backups/key`, and connecting, testing, changing or disconnecting a [Postgres database](#postgres-databases) (`POST` to `/data`, `/data/test` and `/data/reader`, `PUT` and `DELETE` of `/data/<id>`). A device may still browse, query and `/check` one. |
 | 403 | `origin` | The request has an `Origin` header. Web pages can't use this listener, and there's no CORS. |
 | 403 | `wrong_code` | `/pair` with a wrong code |
 | 404 | `not_pairing` | `/pair` while no code is active |
