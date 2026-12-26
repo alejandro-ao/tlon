@@ -22,6 +22,7 @@ import pytest
 
 from tests.test_chat import fake_rpc_tau
 from tests.test_cli import make_agent
+from tests.test_databases import database
 from tlon import apps, cli, gateway, registry, remote, server
 from tlon.chat import Chats
 
@@ -515,7 +516,14 @@ def test_web_pages_are_refused(on):
     ("GET", "/remote"), ("PUT", "/remote"), ("POST", "/remote/pair"), ("GET", "/remote/pair"),
     ("DELETE", "/remote/devices/abc"), ("GET", "/remote/anything"), ("GET", "/%72emote"),
     ("GET", "//remote/"), ("GET", "/backups/key"), ("PUT", "/backups/key"),
-    ("POST", "/backups/key"), ("GET", "/backups/%6bey")])
+    ("POST", "/backups/key"), ("GET", "/backups/%6bey"),
+    ("POST", "/agents/demo/data"), ("POST", "/agents/demo/data/"),
+    ("POST", "/agents/demo/data/test"), ("POST", "/agents/demo/data/reader"),
+    ("PUT", "/agents/demo/data/crm"), ("DELETE", "/agents/demo/data/crm"),
+    ("POST", "//agents///demo//data//test//"), ("POST", "/agents/demo/%64ata/%74est"),
+    ("POST", "/agents/demo/data/test?x=1"), ("POST", "/agents/demo/data;x"),
+    ("PUT", "/%61gents/demo/data/crm/"), ("DELETE", "/agents/d%65mo//data/a%2Fb"),
+    ("PUT", "/agents/demo/data/test"), ("DELETE", "/agents/demo/data/reader")])
 def test_mac_only(on, method, path):
     _, token = on.pair()
     status, data, _ = send(on.port, method, f"/api/v1{path}", token,
@@ -523,6 +531,26 @@ def test_mac_only(on, method, path):
     assert (status, data) == (403, {"error": "this can only be done on the computer itself",
                                     "reason": "mac_only"})
     assert on.gateway.listener
+
+
+def test_a_phone_uses_databases_even_one_called_test(on, tmp_path):
+    _, token = on.pair()
+    root = make_agent(tmp_path / "demo", 'name = "demo"\n')
+    registry.add(root)
+    for name in ("test", "reader"):
+        database(root / "data" / f"{name}.db", "CREATE TABLE t (n); INSERT INTO t VALUES (7);")
+
+    def ask(method, path, body=None):
+        return send(on.port, method, f"/api/v1/agents/demo/data{path}", token, body)[:2]
+
+    assert [d["id"] for d in ask("GET", "")[1]["databases"]] == ["reader", "test"]
+    for name in ("test", "reader"):
+        assert ask("GET", f"/{name}/tables")[1]["tables"][0]["name"] == "t"
+        assert ask("GET", f"/{name}/rows?table=t")[1]["rows"] == [[7]]
+        assert ask("POST", f"/{name}/query", {"sql": "SELECT n FROM t"})[1]["rows"] == [[7]]
+        assert ask("POST", f"//{name}/query/", {"sql": "SELECT n FROM t"})[0] == 200
+        # Allowed too: it gets as far as finding out that this one is a file.
+        assert ask("POST", f"/{name}/check", {})[1]["reason"] == "not_remote"
 
 
 def test_wrong_tokens_wait_longer_each_time(monkeypatch):

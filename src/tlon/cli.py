@@ -19,6 +19,7 @@ from tlon import (
     __version__,
     backups,
     catchup,
+    connections,
     create,
     harnesses,
     home,
@@ -36,6 +37,7 @@ from tlon import (
     service,
     status,
     subagents,
+    vault,
 )
 from tlon.manifest import THINKING_LEVELS, Agent
 
@@ -62,7 +64,7 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str |
     runs.start(run_id, agent=agent.name, harness=harness_name, session_id=session_id, **record)
     code = 1
     try:
-        env = subagents.environ(agent, harness_name)
+        env = subagents.environ(agent, harness_name, connections.environ(agent))
         code = subprocess.run(cmd, cwd=agent.path, env=env).returncode
     except FileNotFoundError:
         code = 127
@@ -91,7 +93,7 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     try:
         with log.open("w", encoding="utf-8") as out, subprocess.Popen(
             cmd, cwd=agent.path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
-            env=subagents.environ(agent, harness.name)
+            env=subagents.environ(agent, harness.name, connections.environ(agent))
         ) as proc:
             for line in proc.stdout:
                 out.write(line)
@@ -153,11 +155,21 @@ def _sync_jobs() -> None:
         cmd_schedule(argparse.Namespace(dry_run=False), [])
 
 
+def _forget_addresses(name: str, secrets: set[str]) -> None:
+    """Delete the saved addresses of a removed agent's databases, saying which couldn't be."""
+    if kept := connections.forget(name, secrets):
+        print(f"tlon: couldn't delete {', '.join(kept)} of {name} (is the Keychain locked?); "
+              f"delete them in Keychain Access, under {vault.SERVICE}", file=sys.stderr)
+
+
 def cmd_remove(args, extra) -> int:
     folder = registry.home_agents().get(args.name)
+    root = folder or registry.external().get(args.name)
+    secrets = connections.secrets_in(root) if root else set()
     if folder is None:
         registry.remove(args.name)
         print(f"removed {args.name} (its folder is untouched)")
+        _forget_addresses(args.name, secrets)
         _sync_jobs()
         return 0
     loose = registry.uncommitted(args.name)
@@ -175,6 +187,7 @@ def cmd_remove(args, extra) -> int:
     commit = registry.delete(args.name, force=args.force)
     print(f"deleted {args.name} in {commit}; to bring it back: "
           f"`git -C {paths.home()} revert {commit}`")
+    _forget_addresses(args.name, secrets)
     _sync_jobs()
     return 0
 

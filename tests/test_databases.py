@@ -68,7 +68,7 @@ def agent(tmp_path) -> Path:
 def call():
     """A server on a free port; returns a helper giving (status, JSON or bytes, response)."""
     srv = server.make_server(0, TOKEN)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
     port = srv.server_address[1]
 
     def request(method, path, body=None, **query):
@@ -147,6 +147,7 @@ def test_listing(call, agent):
     assert finance["mtime"].endswith("+00:00")
     assert by_id["gone"] == {"id": "gone", "title": "gone", "description": "",
                              "path": "outputs/missing.db", "origin": "declared",
+                             "kind": "sqlite",
                              "exists": False, "size": None, "mtime": None, "tables": None,
                              "error": None}
     assert not (agent / "outputs" / "missing.db").exists()  # never created

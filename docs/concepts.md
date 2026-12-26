@@ -159,7 +159,7 @@ server = "uv run apps/dashboard/server.py"
 
 ## Database
 
-A **database** is an SQLite file in an agent's folder, for data that grows: transactions, a reading list, results over time. The agent creates it and writes to it. Apps such as tlon-app can browse it and run `SELECT` queries, but never change it.
+A **database** is an SQLite file in an agent's folder, or a [Postgres server](guides/databases.md#postgres) you connected, for data that grows: transactions, a reading list, results over time. The agent creates it and writes to it. Apps such as tlon-app can browse it and run `SELECT` queries, but never change it.
 
 A file directly in the agent's `data/` folder is found on its own. Declare one kept anywhere else in the folder:
 

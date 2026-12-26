@@ -58,7 +58,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 | `/api/v1/agents/<name>/dir?path=drafts&offset=0` | The files and folders in one of its folders: see [Listing folders](#listing-folders) |
 | `/api/v1/agents/<name>/paths?q=launch post&limit=50` | Files and folders to mention with `@` in a message: see [Paths to mention](#paths-to-mention) |
 | `/api/v1/agents/<name>/apps` | Its [apps](#apps): pages and small servers to open, `{"apps": […]}` |
-| `/api/v1/agents/<name>/data` | Its [SQLite databases](#databases); `data/<id>/tables`, `data/<id>/rows` and `data/<id>/download` browse one |
+| `/api/v1/agents/<name>/data` | Its [databases](#databases); `data/<id>/tables`, `data/<id>/rows` and `data/<id>/download` browse one |
 | `/api/v1/agents/<name>/settings` | Its [settings](#agent-settings) as tlon-app edits them: title, description, private, look, Tau model, context files, workspace prompt, subagents |
 | `/api/v1/backups` | [Backups](#backups): where they go, and each agent's size, switch and last result |
 | `/api/v1/remote` | [Remote access](#remote-access): whether it's on, and the paired devices |
@@ -941,7 +941,7 @@ Paths are relative to the agent's folder; folders end with `/`. Best first: name
 
 ## Databases
 
-An agent's SQLite databases, read-only, for tlon-app's Data tab: list them, browse a table, and run one `SELECT`. An agent has the files directly in its `data/` folder, plus any it declares in `agent.toml` under [`[data.<id>]`](agent-toml.md#data). Nothing here writes to a database: see [Read-only](#read-only) for how tlon makes sure.
+An agent's databases, read-only, for tlon-app's Data tab: list them, browse a table, and run one `SELECT`. An agent has the SQLite files directly in its `data/` folder, plus any it declares in `agent.toml` under [`[data.<id>]`](agent-toml.md#data): SQLite files elsewhere, and [Postgres databases](#postgres-databases) you connect. Browsing never writes to a database: see [Read-only](#read-only) for how tlon makes sure.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7777/api/v1/agents/financials/data"
@@ -950,10 +950,10 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7777/api/v1/agents/fina
 ```json
 {"databases": [
   {"id": "finance", "title": "Finance", "description": "Every transaction since 2024",
-   "path": "outputs/finance/finance.sqlite3", "origin": "declared", "exists": true,
+   "kind": "sqlite", "path": "outputs/finance/finance.sqlite3", "origin": "declared", "exists": true,
    "size": 16384, "mtime": "2026-12-21T11:33:27+00:00", "tables": 3, "error": null},
   {"id": "reading-list", "title": "reading-list", "description": "",
-   "path": "data/reading-list.db", "origin": "found", "exists": true,
+   "kind": "sqlite", "path": "data/reading-list.db", "origin": "found", "exists": true,
    "size": 8192, "mtime": "2026-12-21T11:33:27+00:00", "tables": 1, "error": null}]}
 ```
 
@@ -965,10 +965,13 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7777/api/v1/agents/fina
 | `POST /api/v1/agents/<name>/data/<id>/query` | Runs one [reading query](#queries), `{"sql": "…"}`. |
 | `GET /api/v1/agents/<name>/data/<id>/download` | A [copy of the database](#download), as a download. |
 
+The routes that connect a Postgres database are [below](#postgres-databases).
+
 In the list:
 
 - Declared databases come first, in `agent.toml`'s order, then the ones found in `data/`, by file name. `origin` says which (`declared` or `found`). A file that's both is listed once, as declared.
 - `id` is what the other routes take. A declared database's is its key in `agent.toml`; a found one's is its file name without the extension, in lowercase letters, digits and hyphens (`Finance 2025.db` is `finance-2025`; a second `finance-2025` becomes `finance-2025-2`). `title` is the declared title, else the id (for a found one, its file name without the extension).
+- `kind` is `sqlite` or `postgres`. The rest of this list is about files; see [Postgres databases](#in-the-list) for the others.
 - `path` is relative to the agent's folder. `size` is the file's size in bytes. `mtime` is when it last changed, in UTC: for a WAL database, the later of the file and its `-wal`.
 - `tables` counts its tables and views (SQLite's own `sqlite_*` tables aren't counted or shown).
 - A declared file that isn't there has `exists: false`, and `size`, `mtime` and `tables` are `null`. tlon never creates it.
@@ -1051,7 +1054,7 @@ Integers, real numbers, text and `NULL` are sent as JSON numbers, strings and `n
 
 ### Read-only
 
-tlon enforces it on the server; the app doesn't need to check queries. Each request opens its own connection to the file, and every connection:
+This is about SQLite; Postgres has [its own rules](#browsing-one). tlon enforces it on the server; the app doesn't need to check queries. Each request opens its own connection to the file, and every connection:
 
 - opens the file read-only (SQLite's `mode=ro`), so SQLite never creates or writes it, and turns on `PRAGMA query_only`;
 - can't attach another database or load an extension;
@@ -1073,6 +1076,108 @@ Errors are `{"error": "…"}`, with a `reason` where it helps:
 | 404 | `missing` | No database with that id, a declared file that isn't there, or no such table |
 | 404 | | No agent by that name |
 | 422 | `unreadable` | The file isn't an SQLite database, or SQLite can't read it read-only |
+
+[Postgres databases](#when-it-fails) have more.
+
+### Postgres databases
+
+A [Postgres database](../guides/databases.md#postgres) is connected to one agent. `agent.toml` has the names of its addresses, and the Keychain has the addresses.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/agents/<name>/data/test` `{"url": "postgresql://…", "read_url": "…"}` | Tries one or both addresses. Saves nothing. |
+| `POST /api/v1/agents/<name>/data/reader` `{"url": "postgresql://…", "dry_run": true}` | Makes a login that can only read. With `dry_run`, only shows the SQL. |
+| `POST /api/v1/agents/<name>/data` `{"title": "Subscribers", "url": "…", "read_url": "…"}` | Connects it (201). |
+| `PUT /api/v1/agents/<name>/data/<id>` `{"title", "url", "read_url", "accept_unverified"}` | Changes what you send and keeps the rest. `"read_url": null` removes the read-only address. |
+| `POST /api/v1/agents/<name>/data/<id>/check` `{}` | Tries it again now. Returns the database as the list has it. |
+| `DELETE /api/v1/agents/<name>/data/<id>` | Disconnects it: its lines in `agent.toml` and its addresses. The database itself isn't touched. |
+
+`/test` and `/reader` also take the `id` of a connected database, and use its saved addresses for the ones you leave out.
+
+Only the computer itself can use these routes, except `/check`: a [paired phone](#over-the-network) gets 403 `mac_only`.
+
+Testing answers:
+
+```json
+{"where": "db.example.com / main", "version": "18", "database": "main",
+ "tables": 3, "writes": true, "tls": "verified",
+ "read": {"where": "db.example.com / main", "version": "18", "database": "main",
+          "tables": 3, "writes": false, "tls": "verified"}}
+```
+
+- `writes` says whether that login could change data, from the server's own list of what it may do. tlon doesn't try to write.
+- `tables` counts the tables and views it can read.
+- `read` is `null` without a `read_url`.
+
+`/reader` answers `{"sql", "role"}`, plus `read_url` (the new login's address) and `read` (its test) when it made one. It's the only answer that has an address in it. Send it back in `read_url` to save it.
+
+`POST`, `PUT` and `DELETE` commit `agent.toml`, and answer `{"database", "committed", "sha", "short", "pushed", "push_error"}`. They take `"push": true`, as [saving a file](#save-a-file) does. An address in them is tested first: if it doesn't work, nothing is saved. A `PUT` with only a `title` doesn't ask the server.
+
+#### When a certificate can't be verified
+
+A server shows a certificate, so that you know it's the real one. If tlon can't verify it, tlon stops before sending the login or anything else:
+
+```json
+{"error": "Can't tell whether db.example.com is the real server: its certificate is self-signed, which anyone can make for any name.",
+ "reason": "unverified", "field": "url"}
+```
+
+Show that to the person. If they accept it, send the same request again with `"accept_unverified": true`. `/data`, `/data/test`, `/data/reader` and `PUT` take it. The connection is then encrypted, and `tls` is `unverified`.
+
+- Accepting covers both addresses in the request. If it was needed, `agent.toml` gets [`certificate = "unchecked"`](agent-toml.md#postgres), and nothing asks again.
+- `false` is the same as leaving it out: it doesn't take back what you accepted before.
+- An address on another host or port isn't covered: it's `unverified` again, unless you accept again.
+- When the server's certificate can be verified, a `PUT` that tests it removes the line.
+- With `sslmode=verify-ca` or `verify-full` in the address, the server is refused (`tls`) whatever you accept. `sslmode=require` accepts nothing.
+- A server on this machine (`localhost`, `127.0.0.1` or `::1`) needs no accepting.
+- A server that asks for the password as plain text never gets it over a connection that isn't verified, accepted or not.
+
+#### In the list
+
+```json
+{"id": "subscribers", "title": "Subscribers", "description": "",
+ "kind": "postgres", "path": "", "origin": "declared", "exists": true,
+ "size": null, "mtime": null, "tables": 3, "error": null,
+ "status": "ok", "reason": null, "since": null,
+ "where": "db.example.com / main", "version": "18", "tls": "verified",
+ "login": "read-only", "read_address": true}
+```
+
+- `status` is `ok`, `failed`, or `checking` while tlon looks for the first time. Listing never waits for a server: ask again a moment later.
+- tlon remembers what it found for an hour. It doesn't ask more often, so a database that sleeps when idle stays asleep. Opening it, or `/check`, asks again.
+- When it failed, `error` says why in words, `reason` is one of the [reasons below](#when-it-fails), and `since` is when it started.
+- `where` is the server and database, never the login.
+- `login` is `read-only` or `can-write`: what the login that browses it could do. `read_address` says whether it has its own.
+
+#### Browsing one
+
+`tables`, `rows` and `query` work as for SQLite, with these differences:
+
+- Each request is one transaction that Postgres itself keeps read-only, and it runs one statement: `SELECT`, `WITH`, `VALUES`, `TABLE`, `EXPLAIN` or `SHOW`. It uses the read-only address if there is one.
+- In `tables`, and in a page of rows, `estimated: true` means the count is Postgres's estimate, because counting a big table is slow.
+- Tables outside the `public` schema are named with theirs, such as `billing.invoices`.
+- `download` is 400 `remote`: there's no file.
+
+#### When it fails
+
+| Status | `reason` | When |
+| --- | --- | --- |
+| 400 | `address` | It isn't a Postgres address. `field` says which one, `url` or `read_url` |
+| 400 | `unverified` | Its certificate [can't be verified](#when-a-certificate-cant-be-verified), and nobody accepted that |
+| 400 | `too_big` | The answer is over 32 MB |
+| 400 | `remote`, `not_remote` | The route is for the other kind of database |
+| 409 | `changed` | Someone else changed this database while yours was being tested |
+| 502 | `no_answer` | The server didn't answer, or not as Postgres does |
+| 502 | `password` | It refused the login |
+| 502 | `no_database` | It has no database by that name |
+| 502 | `tls` | It can't encrypt the connection, or the address asks for more than it can do (`sslmode=verify-full`, `channel_binding=require`) |
+| 502 | `no_address` | The address isn't saved on this machine |
+| 400 | `locked`, `no_address` | The same two, when you connect, change or test one |
+| 400 | `not_allowed` | This login may not make another one (`/reader`) |
+| 502 | `server` | Postgres answered with another error, given in `error` |
+| 502 | `locked` | The Keychain couldn't be read |
+
+No error has an address or a password in it.
 
 ## Actions
 
@@ -1352,7 +1457,7 @@ The token is shown this once: tlon keeps only its SHA-256. The other routes are 
 | --- | --- | --- |
 | 400 | `bad_args` | `/pair` without a `code`, or over 4 KB |
 | 401 | `token` | No token, a wrong one, a removed device's, or any `?token=` in the URL. The answer comes later each time an address gets it wrong, up to 5 seconds. The token of `serve.json` doesn't work here, nor a device's on `127.0.0.1`. |
-| 403 | `mac_only` | Anything under `/remote`, and `/backups/key`: only on the computer itself |
+| 403 | `mac_only` | Only on the computer itself: anything under `/remote`, `/backups/key`, and connecting, testing, changing or disconnecting a [Postgres database](#postgres-databases) (`POST` to `/data`, `/data/test` and `/data/reader`, `PUT` and `DELETE` of `/data/<id>`). A device may still browse, query and `/check` one. |
 | 403 | `origin` | The request has an `Origin` header. Web pages can't use this listener, and there's no CORS. |
 | 403 | `wrong_code` | `/pair` with a wrong code |
 | 404 | `not_pairing` | `/pair` while no code is active |
