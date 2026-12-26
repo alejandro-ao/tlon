@@ -32,7 +32,9 @@ def binaries() -> Path | None:
     folders = [str(Path(found).parent)] if found else []
     folders += sorted(glob.glob("/usr/lib/postgresql/*/bin"), reverse=True)
     folders += sorted(glob.glob("/opt/homebrew/opt/postgresql*/bin"), reverse=True)
-    return next((Path(f) for f in folders if (Path(f) / "initdb").exists()), None)
+    # Homebrew's `libpq` has `initdb`, but no server.
+    return next((Path(f) for f in folders
+                 if all((Path(f) / name).exists() for name in ("initdb", "postgres"))), None)
 
 
 class Server:

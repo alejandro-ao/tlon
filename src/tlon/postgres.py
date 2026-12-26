@@ -45,6 +45,9 @@ URL = re.compile(r"""postgres(?:ql)?://
                      (?::(?P<port>\d*))?
                      (?:/(?P<database>[^?\#/]*))?
                      (?:\?(?P<query>[^\#]*))?""", re.VERBOSE | re.IGNORECASE)
+# Options that say again what's before the `?`. The agent's driver would follow them, and use
+# another server or login than the one tlon tried.
+TWICE = {"host", "hostaddr", "port", "user", "password", "dbname", "service", "passfile"}
 PLACEHOLDER = re.compile(r"\[YOUR[-_ ]PASSWORD\]", re.IGNORECASE)  # Supabase's
 
 
@@ -70,7 +73,8 @@ class Address:
     database: str
     port: int = PORT
     password: str = field(default="", repr=False)
-    options: tuple[tuple[str, str], ...] = ()  # what follows the `?`, as given
+    # What follows the `?`, as given. It may hold a secret (`sslpassword`).
+    options: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     @classmethod
     def parse(cls, text) -> "Address":
@@ -78,6 +82,8 @@ class Address:
         that should have been escaped in the password are taken as they are."""
         if not isinstance(text, str) or not text.strip():
             raise Failed("enter the database's address", "address")
+        if len(text) > 2 * MAX_URL:  # before anything looks through it
+            raise Failed("that address is too long", "address")
         text = re.sub(r"^psql\s+", "", text.strip()).strip("'\"").strip()
         if PLACEHOLDER.search(text):
             raise Failed("put your password in the address, in place of [YOUR-PASSWORD]",
@@ -93,9 +99,13 @@ class Address:
             raise Failed("that address has something in it tlon can't read", "address") \
                 from None
         host, user = unquote(found["host"]).strip("[]"), unquote(found["user"] or "")
-        if not host or "," in host or "/" in host or "host" in dict(options):
+        if not host or "," in host or "/" in host:
             raise Failed("the address needs one server's name, as in "
                          "postgres://user:password@host/database", "address")
+        if twice := sorted(TWICE & {key.lower() for key, _ in options}):
+            raise Failed(f"take `{twice[0]}` out of what follows the `?`: the server, login and "
+                         "database go before it, as in postgres://user:password@host/database",
+                         "address")
         if not user:
             raise Failed("the address has no user, as in "
                          "postgres://user:password@host/database", "address")
@@ -371,8 +381,9 @@ class Session:
         `limit`: the most rows to fetch."""
         if "\0" in sql or any(p is not None and "\0" in p for p in params):
             raise Failed("a query can't have a NUL character in it", "server")
+        given = [None if p is None else p.encode("utf-8", "replace") for p in params]
         values = b"".join(struct.pack("!i", -1) if p is None
-                          else struct.pack("!I", len(p.encode())) + p.encode() for p in params)
+                          else struct.pack("!I", len(p)) + p for p in given)
         try:
             self._send((b"P", b"\0" + sql.encode("utf-8", "replace") + b"\0\0\0"),
                        (b"B", b"\0\0\0\0" + struct.pack("!H", len(params)) + values + b"\0\0"),
@@ -383,6 +394,8 @@ class Session:
         except OSError:
             raise Failed(f"the connection to {self.address.host} was lost", "no_answer") \
                 from None
+        except (struct.error, ValueError, IndexError):
+            raise Failed(f"{self.address.host}'s answer made no sense", "no_answer") from None
 
     def _answer(self) -> Answer:
         answer, error, room = Answer([], []), None, MAX_BYTES

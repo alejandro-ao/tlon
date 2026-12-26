@@ -359,7 +359,9 @@ def _data(work, name: str, *args):
     try:
         return work(agent, *args)
     except databases.Error as exc:
-        raise HTTPError(exc.code, scrub(str(exc), (agent.path, name)), **exc.extra) from None
+        shows_one = exc.extra.get("reason") == "address"  # `postgres://…` isn't a path here
+        raise HTTPError(exc.code, scrub(str(exc), (agent.path, name), others=not shows_one),
+                        **exc.extra) from None
 
 
 def _connection(work, name: str, *args):

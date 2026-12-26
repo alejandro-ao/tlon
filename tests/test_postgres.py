@@ -24,6 +24,7 @@ def test_addresses(text, want):
     assert Address.parse(a.url()) == a  # escaped, it says the same
     assert not set(a.url()) & set(" '\"#\\")
     assert not a.password or a.password not in repr(a) + a.where
+    assert "hidden" not in repr(Address.parse("postgres://me@h/crm?sslpassword=hidden"))
 
 
 @pytest.mark.parametrize("text, words", [
@@ -36,6 +37,10 @@ def test_addresses(text, want):
     ("postgres://me:pw@h/crm?sslmode=maybe", "`sslmode` must be"),
     ("postgres://me:p%00w@h/crm", "can't read"), ("postgres://me:p\nw@h/crm", "isn't a Postgres"),
     ("postgres://me:" + "x" * 3000 + "@h/crm", "too long"),
+    ("postgres://me:" + "@h?" * 200_000 + "#", "too long"),
+    ("postgres://me@h/crm?hostaddr=192.0.2.1", "take `hostaddr` out"),
+    ("postgres://me@h/crm?sslmode=require&password=pw", "take `password` out"),
+    ("postgres://h/crm?user=me", "take `user` out"),
 ])
 def test_what_isnt_an_address(text, words):
     with pytest.raises(Failed, match=".*") as caught:
