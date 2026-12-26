@@ -214,9 +214,12 @@ tlon-app writes these lines when you connect one. `title` and `description` are 
 | --- | --- | --- |
 | `url` | string | Required. The name of the secret with the database's address, after `secret:`. The agent uses this address. |
 | `read_url` | string | Optional. The name of the one with a read-only login. The Data tab uses it. Without it, the tab uses `url`. |
+| `certificate` | string | Optional. Only `"unchecked"`: tlon connects even though it can't verify the server's certificate. tlon-app writes it when you accept that. Without it, tlon refuses such a server before sending the login. |
 
 - The address itself never goes here: `agent.toml` is in git, and the address has a password. An `agent.toml` with one doesn't load.
 - A secret's name is `DATABASE_URL` or ends in `_DATABASE_URL` (`_DATABASE_READ_URL` for a read-only one), in capitals, digits and underscores.
+- `certificate` is about tlon's own connections. The agent's driver follows the address, such as its `sslmode`.
+- A tlon from before Postgres databases doesn't know these keys, and doesn't load an agent that has them. Update tlon on every machine that shares the agent.
 - The secrets are in the macOS Keychain, or on Linux in `~/.local/share/tlon/secrets.json`. They belong to one agent on one machine: `tlon remove` deletes them, and on another machine you enter them again.
 - The agent, its jobs and its [apps](#appsid) get each address in an environment variable with the secret's name.
 

@@ -1088,11 +1088,13 @@ A [Postgres database](../guides/databases.md#postgres) is connected to one agent
 | `POST /api/v1/agents/<name>/data/test` `{"url": "postgresql://…", "read_url": "…"}` | Tries one or both addresses. Saves nothing. |
 | `POST /api/v1/agents/<name>/data/reader` `{"url": "postgresql://…", "dry_run": true}` | Makes a login that can only read. With `dry_run`, only shows the SQL. |
 | `POST /api/v1/agents/<name>/data` `{"title": "Subscribers", "url": "…", "read_url": "…"}` | Connects it (201). |
-| `PUT /api/v1/agents/<name>/data/<id>` `{"title", "url", "read_url"}` | Changes what you send and keeps the rest. `"read_url": null` removes the read-only address. |
+| `PUT /api/v1/agents/<name>/data/<id>` `{"title", "url", "read_url", "accept_unverified"}` | Changes what you send and keeps the rest. `"read_url": null` removes the read-only address. |
 | `POST /api/v1/agents/<name>/data/<id>/check` `{}` | Tries it again now. Returns the database as the list has it. |
 | `DELETE /api/v1/agents/<name>/data/<id>` | Disconnects it: its lines in `agent.toml` and its addresses. The database itself isn't touched. |
 
 `/test` and `/reader` also take the `id` of a connected database, and use its saved addresses for the ones you leave out.
+
+Only the computer itself can use these routes, except `/check`: a [paired phone](#over-the-network) gets 403 `mac_only`.
 
 Testing answers:
 
@@ -1110,6 +1112,25 @@ Testing answers:
 `/reader` answers `{"sql", "role"}`, plus `read_url` (the new login's address) and `read` (its test) when it made one. It's the only answer that has an address in it. Send it back in `read_url` to save it.
 
 `POST`, `PUT` and `DELETE` commit `agent.toml`, and answer `{"database", "committed", "sha", "short", "pushed", "push_error"}`. They take `"push": true`, as [saving a file](#save-a-file) does. An address in them is tested first: if it doesn't work, nothing is saved.
+
+#### When a certificate can't be verified
+
+A server shows a certificate, so that you know it's the real one. If tlon can't verify it, tlon stops before sending the login or anything else:
+
+```json
+{"error": "Can't tell whether db.example.com is the real server: its certificate is self-signed, which anyone can make for any name.",
+ "reason": "unverified", "field": "url"}
+```
+
+Show that to the person. If they accept it, send the same request again with `"accept_unverified": true`. `/data`, `/data/test`, `/data/reader` and `PUT` take it. The connection is then encrypted, and `tls` is `unverified`.
+
+- Accepting covers both addresses in the request. If it was needed, `agent.toml` gets [`certificate = "unchecked"`](agent-toml.md#postgres), and nothing asks again.
+- `false` is the same as leaving it out: it doesn't take back what you accepted before.
+- An address on another host or port isn't covered: it's `unverified` again, unless you accept again.
+- When the server's certificate can be verified, a `PUT` that tests it removes the line.
+- With `sslmode=verify-ca` or `verify-full` in the address, the server is refused (`tls`) whatever you accept. `sslmode=require` accepts nothing.
+- A server on this machine (`localhost`, `127.0.0.1` or `::1`) needs no accepting.
+- A server that asks for the password as plain text never gets it over a connection that isn't verified, accepted or not.
 
 #### In the list
 
@@ -1142,11 +1163,13 @@ Testing answers:
 | Status | `reason` | When |
 | --- | --- | --- |
 | 400 | `address` | It isn't a Postgres address. `field` says which one, `url` or `read_url` |
+| 400 | `unverified` | Its certificate [can't be verified](#when-a-certificate-cant-be-verified), and nobody accepted that |
+| 400 | `too_big` | The answer is over 32 MB |
 | 400 | `remote`, `not_remote` | The route is for the other kind of database |
 | 502 | `no_answer` | The server didn't answer |
 | 502 | `password` | It refused the login |
 | 502 | `no_database` | It has no database by that name |
-| 502 | `tls` | It can't encrypt the connection, or its certificate isn't right |
+| 502 | `tls` | It can't encrypt the connection, or the address asks for more than it can do (`sslmode=verify-full`, `channel_binding=require`) |
 | 502 | `no_address` | The address isn't saved on this machine |
 | 400 | `locked`, `no_address` | The same two, when you connect, change or test one |
 | 400 | `not_allowed` | This login may not make another one (`/reader`) |

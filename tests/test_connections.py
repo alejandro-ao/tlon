@@ -3,6 +3,7 @@ browsing it read-only, and who gets its address."""
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 import time
@@ -61,8 +62,12 @@ def stored() -> str:
     ('url = "secret:PATH"', "must name a secret"),
     ('url = "secret:ANTHROPIC_BASE_URL"', "must name a secret"),
     ('url = "secret:CRM_DATABASE_URL"\npath = "a.db"', "either `path`"),
-    ('read_url = "secret:CRM_DATABASE_READ_URL"', "needs a `url` too"),
+    ('read_url = "secret:CRM_DATABASE_READ_URL"', "need a `url` too"),
     ('url = "secret:CRM_DATABASE_URL"\nread_url = "secret:CRM_DATABASE_URL"', "different"),
+    ('url = "secret:CRM_DATABASE_URL"\ncertificate = "checked"', 'can only be "unchecked"'),
+    ('url = "secret:CRM_DATABASE_URL"\ncertificate = true', 'can only be "unchecked"'),
+    ('path = "a.db"\ncertificate = "unchecked"', "are for a server"),
+    ('certificate = "unchecked"', "need a `url` too"),
 ])
 def test_a_bad_declaration(tmp_path, lines, words):
     with pytest.raises(AgentError, match=".*") as caught:
@@ -216,6 +221,153 @@ def test_an_agent_toml_that_cant_be_saved_keeps_no_address(agent, call, pg):  # 
     code, said, _ = call("POST", "/agents/demo/data", {"title": "CRM", "url": pg.url()})
     assert code == 409 and said["reason"] and stored() == "{}"
     assert "[data" not in file.read_text()
+
+
+# Certificates that can't be verified
+
+
+def trust(server, monkeypatch) -> None:
+    """From now on, this machine knows the authority behind the fake servers' certificate."""
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda: real(cafile=str(server.pem)))
+
+
+def test_an_unverified_server_gets_nothing_until_you_accept(agent, call, elsewhere):  # noqa: F811
+    server = elsewhere()
+    before = (agent / "agent.toml").read_text()
+    refused = {"error": "Can't tell whether localhost is the real server: its certificate is "
+                        "self-signed, which anyone can make for any name.",
+               "reason": "unverified", "field": "url"}
+    for path, body in (("", {"title": "CRM"}), ("/test", {}), ("/reader", {}),
+                       ("/reader", {"dry_run": True}), ("/test", {"accept_unverified": False})):
+        # `sslmode=require` is what providers hand out: it accepts nothing.
+        for query in ("", "sslmode=require"):
+            code, said, _ = call("POST", f"/agents/demo/data{path}",
+                                 {"url": server.url(query=query), **body})
+            assert (code, said) == (400, refused)
+    assert not server.logins and not stored()
+    assert (agent / "agent.toml").read_text() == before
+
+    code, tried, _ = call("POST", "/agents/demo/data/test",
+                          {"url": server.url(), "accept_unverified": True})
+    assert code == 200 and tried["tls"] == "unverified" and len(server.logins) == 1
+    code, made, _ = call("POST", "/agents/demo/data", {
+        "title": "CRM", "url": server.url(), "accept_unverified": True})
+    assert code == 201 and made["database"]["tls"] == "unverified"
+    assert (agent / "agent.toml").read_text() == before + (
+        '\n[data.crm]\ntitle = "CRM"\nurl = "secret:CRM_DATABASE_URL"\n'
+        'certificate = "unchecked"\n')
+    # Browsing doesn't ask again, after a restart either.
+    connections._STATES.clear()
+    assert call("POST", "/agents/demo/data/crm/query", {"sql": "SELECT 42"})[1]["rows"] == [["42"]]
+    assert call("POST", "/agents/demo/data/crm/check", {})[1]["status"] == "ok"
+    assert call("DELETE", "/agents/demo/data/crm")[0] == 200
+    assert (agent / "agent.toml").read_text().rstrip() == before.rstrip()
+
+
+@pytest.mark.parametrize("mode", ["verify-ca", "verify-full"])
+def test_verify_full_refuses_whatever_you_accept(agent, call, elsewhere, mode):  # noqa: F811
+    server = elsewhere()
+    code, said, _ = call("POST", "/agents/demo/data", {
+        "title": "CRM", "url": server.url(query=f"sslmode={mode}"), "accept_unverified": True})
+    assert (code, said["reason"], said["field"]) == (502, "tls", "url") and not server.logins
+
+
+def test_what_wasnt_needed_isnt_saved(agent, call, elsewhere, monkeypatch):  # noqa: F811
+    server = elsewhere()
+    trust(server, monkeypatch)
+    code, made, _ = call("POST", "/agents/demo/data", {
+        "title": "CRM", "url": server.url(), "accept_unverified": True})
+    assert code == 201 and made["database"]["tls"] == "verified"
+    assert "certificate" not in (agent / "agent.toml").read_text()
+    code, said, _ = call("POST", "/agents/demo/data/test", {"url": server.url("127.0.0.1")})
+    assert code == 400 and "is for another " in said["error"] and said["reason"] == "unverified"
+
+
+def test_a_server_on_this_machine_needs_no_question(agent, call, elsewhere,  # noqa: F811
+                                                    monkeypatch):
+    server = elsewhere()
+    monkeypatch.setattr(postgres, "LOCAL", {"localhost"})
+    code, made, _ = call("POST", "/agents/demo/data", {"title": "CRM", "url": server.url()})
+    assert code == 201 and made["database"]["tls"] == "unverified"
+    assert "certificate" not in (agent / "agent.toml").read_text()
+
+
+def test_accepting_is_for_the_servers_it_was_given_for(agent, call, elsewhere):  # noqa: F811
+    server, other = elsewhere(), elsewhere()
+
+    def put(**body):
+        code, said, _ = call("PUT", "/agents/demo/data/crm", body)
+        return code, said.get("reason"), said.get("field")
+
+    def saved():
+        return 'certificate = "unchecked"' in (agent / "agent.toml").read_text()
+
+    assert call("POST", "/agents/demo/data", {"title": "CRM", "url": server.url(),
+                                              "accept_unverified": True})[0] == 201
+    # Another password, or a read-only login on the same server: accepted already.
+    assert put(url=server.url(password="another")) == (200, None, None) and saved()
+    assert call("POST", "/agents/demo/data/test",
+                {"id": "crm", "read_url": server.url()})[0] == 200
+    assert put(read_url=server.url(password="reads")) == (200, None, None) and saved()
+    # Another port, or another name: asked again, and nothing is sent there.
+    kept = stored()
+    assert put(url=other.url()) == (400, "unverified", "url")
+    assert put(url=server.url("127.0.0.1")) == (400, "unverified", "url")
+    code, said, _ = call("POST", "/agents/demo/data/test", {"id": "crm", "url": other.url()})
+    assert (code, said["reason"]) == (400, "unverified")
+    assert not other.logins and stored() == kept and saved()
+    assert put(url=other.url(), read_url=None, accept_unverified=True) == (200, None, None)
+    assert saved() and other.logins
+
+
+def test_moving_to_a_server_that_checks_out_drops_it(agent, call, elsewhere,  # noqa: F811
+                                                     monkeypatch):
+    server = elsewhere()
+    call("POST", "/agents/demo/data", {"title": "CRM", "url": server.url(),
+                                       "accept_unverified": True})
+    trust(server, monkeypatch)
+    code, now, _ = call("PUT", "/agents/demo/data/crm", {"url": server.url()})
+    assert code == 200 and now["committed"] and now["database"]["tls"] == "verified"
+    assert "certificate" not in (agent / "agent.toml").read_text()
+
+
+def test_the_list_says_it_cant_be_verified(agent, call, elsewhere):  # noqa: F811
+    server = elsewhere()
+    call("POST", "/agents/demo/data", {"title": "CRM", "url": server.url(),
+                                       "accept_unverified": True})
+    file = agent / "agent.toml"
+    file.write_text(file.read_text().replace('certificate = "unchecked"\n', ""))
+    git("commit", "-qam", "demo: check it")
+    server.logins.clear()
+    call("GET", "/agents/demo/data")  # it notices without a restart
+    db = until(call, "failed")
+    assert db["reason"] == "unverified" and "self-signed" in db["error"]
+    code, said, _ = call("GET", "/agents/demo/data/crm/tables")
+    assert (code, said["reason"]) == (400, "unverified") and not server.logins
+    code, now, _ = call("PUT", "/agents/demo/data/crm", {"accept_unverified": True})
+    assert code == 200 and now["database"]["status"] == "ok"
+    assert 'certificate = "unchecked"' in file.read_text()
+
+
+def test_a_plain_password_never_goes_to_an_unverified_server(agent, call, elsewhere,  # noqa: F811
+                                                             monkeypatch):
+    server = elsewhere()
+    server.asks_plain = True
+    body = {"url": server.url(), "accept_unverified": True}
+    code, said, _ = call("POST", "/agents/demo/data/test", body)
+    assert (code, said["reason"]) == (502, "tls") and not server.passwords
+    trust(server, monkeypatch)
+    assert call("POST", "/agents/demo/data/test", body)[0] == 200
+    assert server.passwords == [b"s3cret-pw\0"]
+
+
+def test_accepting_is_true_or_false(agent, call, elsewhere):  # noqa: F811
+    server = elsewhere()
+    for path in ("", "/test", "/reader"):
+        code, said, _ = call("POST", f"/agents/demo/data{path}", {
+            "url": server.url(), "accept_unverified": "yes", **({} if path else {"title": "C"})})
+        assert (code, said["reason"]) == (400, "bad_args") and not server.logins
 
 
 # Browsing

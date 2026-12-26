@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from tests import fakepg
 from tests.pg import cluster, pg  # noqa: F401  (fixtures)
-from tlon import catchup, chat, connections, home, launchd, runs
+from tlon import catchup, chat, connections, home, launchd, postgres, runs
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -60,6 +61,27 @@ def isolated(tmp_path, monkeypatch):
     home.ensure()
     yield calls
     chat.wait_for_names()  # chats waiting for a session's name end while its homes exist
+
+
+@pytest.fixture(scope="session")
+def self_signed(tmp_path_factory) -> Path:
+    return fakepg.certificate(tmp_path_factory.mktemp("certificate"))
+
+
+@pytest.fixture
+def elsewhere(self_signed, monkeypatch):
+    """Starts `FakePostgres` servers, which count as being on another machine, with a
+    certificate nobody vouches for."""
+    monkeypatch.setattr(postgres, "LOCAL", set())
+    started = []
+
+    def start(**options) -> fakepg.FakePostgres:
+        started.append(fakepg.FakePostgres(self_signed, **options))
+        return started[-1]
+
+    yield start
+    for one in started:
+        one.close()
 
 
 class Clock:

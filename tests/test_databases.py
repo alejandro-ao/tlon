@@ -68,7 +68,7 @@ def agent(tmp_path) -> Path:
 def call():
     """A server on a free port; returns a helper giving (status, JSON or bytes, response)."""
     srv = server.make_server(0, TOKEN)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
     port = srv.server_address[1]
 
     def request(method, path, body=None, **query):

@@ -83,9 +83,31 @@ url = "secret:SUBSCRIBERS_DATABASE_URL"
 read_url = "secret:SUBSCRIBERS_DATABASE_READ_URL"
 ```
 
+### If tlon can't verify the server
+
+A server proves who it is with a certificate. If tlon can't verify it, it sends nothing and asks you first. The usual reasons:
+
+- **Your provider signs its own certificates.** Supabase does.
+- **It's your own server**, with a certificate you made.
+- **It isn't your server.** Someone on the network is in between, and would get what you send.
+
+On a network you trust, with an address you copied from your provider, you can accept it. The connection is still encrypted. tlon remembers it in `agent.toml`, for this server only:
+
+```toml
+certificate = "unchecked"
+```
+
+Delete that line to have the certificate checked again.
+
+This is about what tlon does: the Data tab and testing. The agent's own programs follow the address. With `sslmode=require`, which most providers put in it, they connect without verifying the server, whatever you chose here. To have it verified everywhere, use `sslmode=verify-full`, and give the agent's driver your provider's certificate.
+
+### Where the addresses are
+
 The addresses have passwords, so they're kept out of git: in the macOS Keychain, or on Linux in `~/.local/share/tlon/secrets.json`, which only you can read. On another machine, enter them again.
 
-**How the agent uses it.** The address is in an environment variable with the secret's name, for that agent and its apps only. In a script the agent writes:
+### How the agent uses it
+
+The address is in an environment variable with the secret's name, for that agent and its apps only. In a script the agent writes:
 
 ```python
 # /// script
@@ -98,10 +120,11 @@ with psycopg.connect(os.environ["SUBSCRIBERS_DATABASE_URL"]) as db:
     print(db.execute("SELECT count(*) FROM subscribers").fetchone())
 ```
 
-A chat that was open when you connected needs `/reload` to see it.
+A chat that was open when you connected needs `/reload` to see it, and an app that was running needs a restart.
 
-**Good to know:**
+### Good to know
 
+- You connect, change and disconnect databases on the computer itself. From a [paired phone](remote.md) you can only browse them.
 - One agent owns each connection. To use a database from two agents, connect it in both.
 - An agent can run any program, so it can read its own address. Give it a login that can do no more than it needs.
 - Without a read-only address, the Data tab still runs only reading queries, inside a read-only transaction. But a login that can write may call functions with effects of their own.

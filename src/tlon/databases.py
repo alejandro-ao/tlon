@@ -47,7 +47,8 @@ from tlon.manifest import NAME, check_title
 FOLDER = "data"
 HEADER = b"SQLite format 3\x00"
 SIDE_FILES = ("-wal", "-shm", "-journal")  # SQLite's own files beside a database
-SPEC_KEYS = {"path", "url", "read_url", "title", "description"}
+SPEC_KEYS = {"path", "url", "read_url", "certificate", "title", "description"}
+UNCHECKED = "unchecked"  # `certificate`'s one value
 MAX_ROWS = 1000  # a query's rows; past them, `truncated`
 TIMEOUT = 5.0  # seconds a query, or a page of rows, may run
 COUNT_TIME = 1.0  # seconds to count one table's rows
@@ -113,7 +114,8 @@ class Unreadable(Error):
 def declared(root: Path, table, where: str) -> dict[str, dict[str, str]]:
     """`[data.*]` of agent.toml, checked: {id: {"path", "title", "description"}}, `path`
     relative to the agent's folder; for a Postgres one, `path` is "" and `url` and `read_url`
-    (or None) name its addresses in `vault`. AgentError if an entry is wrong; the files and
+    (or None) name its addresses in `vault`, and `certificate` is `UNCHECKED` if you accepted
+    one that can't be verified (or None). AgentError if an entry is wrong; the files and
     servers aren't looked at (a missing file is listed with `exists` false)."""
     if not isinstance(table, dict):
         raise AgentError(f"{where}: `data` must be a table of databases")
@@ -125,7 +127,7 @@ def declared(root: Path, table, where: str) -> dict[str, dict[str, str]]:
                              "hyphens)")
         if set(spec) - SPEC_KEYS:
             raise AgentError(f"{at}: unknown keys: {', '.join(sorted(set(spec) - SPEC_KEYS))}")
-        place = _addresses(spec, at) if "url" in spec or "read_url" in spec \
+        place = _addresses(spec, at) if {"url", "read_url", "certificate"} & set(spec) \
             else {"path": _declared_path(root, spec.get("path"), at)}
         try:
             title = check_title(spec.get("title", ""))
@@ -154,9 +156,14 @@ def _declared_path(root: Path, path, at: str) -> str:
 def _addresses(spec: dict, at: str) -> dict:
     """A Postgres database's `url` and `read_url`: names of secrets, never the addresses."""
     if "path" in spec:
-        raise AgentError(f"{at}: set either `path` (a file) or `url` (a server), not both")
+        raise AgentError(f"{at}: set either `path` (a file) or `url` (a server), not both"
+                         if "url" in spec else f"{at}: `read_url` and `certificate` are for a "
+                         "server (`url`), not a file")
     if "url" not in spec:
-        raise AgentError(f"{at}: `read_url` needs a `url` too")
+        raise AgentError(f"{at}: `read_url` and `certificate` need a `url` too")
+    if spec.get("certificate", UNCHECKED) != UNCHECKED:
+        raise AgentError(f"{at}: `certificate` can only be \"{UNCHECKED}\"; leave it out to "
+                         "have the server's certificate checked")
     names = {"read_url": None}
     for key in ("url", "read_url"):
         if key in spec:
@@ -168,7 +175,7 @@ def _addresses(spec: dict, at: str) -> dict:
                                  "\"secret:CRM_DATABASE_URL\"")
     if names["url"] == names["read_url"]:
         raise AgentError(f"{at}: `url` and `read_url` must name different secrets")
-    return {"path": "", **names}
+    return {"path": "", **names, "certificate": spec.get("certificate")}
 
 
 # Which databases
@@ -189,7 +196,8 @@ def _entries(agent) -> list[dict]:
                         "description": spec["description"], "path": spec["path"],
                         "origin": "declared"})
         if spec.get("url"):
-            entries[-1].update(url=spec["url"], read_url=spec["read_url"])
+            entries[-1].update(url=spec["url"], read_url=spec["read_url"],
+                               certificate=spec["certificate"])
             continue
         with contextlib.suppress(OSError, RuntimeError):
             info = (root / spec["path"]).stat()

@@ -18,6 +18,11 @@ write. Whichever address it uses, every session (`_reading`):
 With a login that can write, functions with effects outside the transaction still run (`dblink`,
 `pg_terminate_backend`): the reason to have the other login.
 
+**Certificates.** A server whose certificate can't be verified gets no login until you accept
+that (`accept_unverified` in a request). It's remembered as `certificate = "unchecked"` in
+`[data.<id>]`, if it was needed, for the servers the database has then: an address on another
+one asks again (`_accepted`).
+
 **Never polled.** Asking a sleeping database (Neon's, say) wakes it, which its owner may pay for.
 The list shows what the last look found (`_STATES`), and looks again only when it knows nothing,
 after `STALE` seconds, or when someone opens it or asks.
@@ -53,7 +58,8 @@ MAX_TABLES = 1000
 MARK = "TLON_DATABASE_SECRETS"  # which variables `environ` set, for a tlon started inside one
 READER = "tlon_reader"
 NO_ADDRESS = "Its address isn't on this machine. Enter it again to use it here."
-BODY = {"title", "url", "read_url", "push"}
+BODY = {"title", "url", "read_url", "accept_unverified", "push"}
+ASKING = {"address", "unverified", "too_big"}  # failures that aren't the server's: 400, not 502
 # Types by their ids in Postgres's catalog.
 BOOL, BYTEA, INTEGERS, FLOATS = 16, 17, {20, 21, 23, 26}, {700, 701}
 EXACT = 2 ** 53  # past it, JSON readers round whole numbers
@@ -131,7 +137,7 @@ def forget(agent) -> None:
 
 
 def _failure(exc: Failed, **extra) -> Error:
-    kind = Unreachable if exc.kind != "address" else Error
+    kind = Error if exc.kind in ASKING else Unreachable
     text = str(exc)
     if "." in text.split(" ")[0] or text.startswith("localhost"):  # a host's name stays as it is
         text = text if text.endswith((".", "…")) else text + "."
@@ -140,10 +146,10 @@ def _failure(exc: Failed, **extra) -> Error:
                 reason=exc.kind, **extra)
 
 
-def probe(address: Address) -> dict:
+def probe(address: Address, unverified: bool = False) -> dict:
     """Sign in and look: the server's version, how many tables this login can read, whether it
     could write, and how the connection is encrypted. Raises Failed."""
-    with postgres.connect(address) as session:
+    with postgres.connect(address, unverified=unverified) as session:
         _begin(session)
         return {"where": address.where, "version": session.version.split(" ")[0],
                 "database": session.run("SELECT pg_catalog.current_database()").one(),
@@ -164,7 +170,7 @@ def _begin(session: Session, seconds: float = TIMEOUT) -> None:
 class State:
     """What the last look at a database found."""
 
-    names: tuple[str, str | None]
+    declared: tuple[str | None, ...]  # its addresses' names and `certificate`, as looked at
     status: str = "checking"  # or "ok", "failed"
     found: dict | None = None  # `probe`'s, from the last look that worked
     error: str | None = None
@@ -180,11 +186,12 @@ _SAVING = threading.Lock()  # an address and its line in agent.toml change toget
 
 
 def _state(agent, entry: dict) -> State:
-    """Its state (hold `_STATES_LOCK`); a new one if its addresses have other names now."""
-    key, names = (agent.name, entry["id"]), (entry["url"], entry["read_url"])
+    """Its state (hold `_STATES_LOCK`); a new one if agent.toml says something else now."""
+    key = agent.name, entry["id"]
+    declared = entry["url"], entry["read_url"], entry["certificate"]
     state = _STATES.get(key)
-    if state is None or state.names != names:
-        state = _STATES[key] = State(names)
+    if state is None or state.declared != declared:
+        state = _STATES[key] = State(declared)
     return state
 
 
@@ -221,7 +228,7 @@ def _address(agent, entry: dict) -> Address:
 def look(agent, entry: dict) -> None:
     """Look at a database now, and remember what was found."""
     try:
-        found = probe(_address(agent, entry))
+        found = probe(_address(agent, entry), bool(entry["certificate"]))
     except Failed as exc:
         _broke(agent, entry, _failure(exc))
     except Error as exc:
@@ -289,7 +296,8 @@ def _reading(agent, entry: dict, seconds: float = TIMEOUT):
     """A session that can only read (see the module's notes). What goes wrong connecting is
     remembered, for the list; what goes wrong in a query is the caller's."""
     try:
-        session = postgres.connect(_address(agent, entry))
+        session = postgres.connect(_address(agent, entry),
+                                   unverified=bool(entry["certificate"]))
     except (Failed, Error) as exc:
         error = _failure(exc) if isinstance(exc, Failed) else exc
         _broke(agent, entry, error)
@@ -504,23 +512,53 @@ def _given(body: dict, key: str) -> Address | None:
         raise _failure(exc, field=key) from None
 
 
-def _tried(url: Address, read_url: Address | None) -> dict:
+def _tried(url: Address, read_url: Address | None, unverified: bool) -> dict:
     """`probe` of both addresses, the read-only one's under `read`; an Error names the `field`
     that's wrong."""
     try:
-        found = probe(url)
+        found = probe(url, unverified)
     except Failed as exc:
         raise _failure(exc, field="url") from None
     if read_url is None:
         return {**found, "read": None}
     try:
-        read = probe(read_url)
+        read = probe(read_url, unverified)
     except Failed as exc:
         raise _failure(exc, field="read_url") from None
     if read["database"] != found["database"]:
         raise Error(f"The read-only address is for another database ({read['database']}, not "
                     f"{found['database']}).", reason="address", field="read_url")
     return {**found, "read": read}
+
+
+def _flag(body: dict, key: str) -> bool:
+    if not isinstance(value := body.get(key, False), bool):
+        raise Error(f"`{key}` must be true or false", reason="bad_args")
+    return value
+
+
+def _servers(*addresses: Address | None) -> set[tuple[str, int]]:
+    return {(a.host.lower(), a.port) for a in addresses if a}
+
+
+def _accepted(agent, entry: dict | None, body: dict, *addresses: Address | None) -> bool:
+    """Whether to connect though a certificate can't be verified: you accept it in this
+    request, or did before for this database, and these are the servers it has already."""
+    if _flag(body, "accept_unverified"):
+        return True
+    if entry is None or not entry["certificate"]:
+        return False
+    known = []
+    for name in (entry["url"], entry["read_url"]):
+        with contextlib.suppress(Error):  # not on this machine: it's another server for all we know
+            known.append(_kept(agent, name, "url") if name else None)
+    return _servers(*addresses) <= _servers(*known)
+
+
+def _doubted(found: dict, url: Address, read_url: Address | None) -> bool:
+    """Whether `_tried` needed a certificate accepted."""
+    return any(result["tls"] == "unverified" and not address.local
+               for result, address in ((found, url), (found["read"], read_url)) if address)
 
 
 def _body(body: dict, allowed: set[str]) -> None:
@@ -532,10 +570,10 @@ def _body(body: dict, allowed: set[str]) -> None:
 def test(agent, body: dict) -> dict:
     """POST …/data/test: try the addresses, saving nothing. With `id`, the ones left out are
     that database's own."""
-    _body(body, {"id", "url", "read_url"})
+    _body(body, {"id", "url", "read_url", "accept_unverified"})
     entry = _entry(agent, body["id"]) if body.get("id") else None
     url, read_url = _pair(agent, entry, body)
-    return _tried(url, read_url)
+    return _tried(url, read_url, _accepted(agent, entry, body, url, read_url))
 
 
 def _pair(agent, entry: dict | None, body: dict) -> tuple[Address, Address | None]:
@@ -588,7 +626,7 @@ def connect(agent, body: dict) -> dict:
     _body(body, BODY)
     title = _title(body)
     url, read_url = _pair(agent, None, body)
-    found = _tried(url, read_url)
+    found = _tried(url, read_url, _accepted(agent, None, body))
     with _SAVING:
         agent = _again(agent)
         taken, base, n = {e["id"] for e in databases._entries(agent)}, databases.slug(title)[:60], 1
@@ -598,11 +636,14 @@ def connect(agent, body: dict) -> dict:
             id_ = f"{base}-{n}"
         names = _names(id_)
         entry = {"id": id_, "title": title, "description": "", "url": names[0],
-                 "read_url": names[1] if read_url else None}
+                 "read_url": names[1] if read_url else None,
+                 "certificate": databases.UNCHECKED if _doubted(found, url, read_url) else None}
         lines = [f"[data.{id_}]", f"title = {jobs.toml_string(title)}",
                  f'url = "{vault.PREFIX}{names[0]}"']
         if read_url:
             lines.append(f'read_url = "{vault.PREFIX}{names[1]}"')
+        if entry["certificate"]:
+            lines.append(f'certificate = "{entry["certificate"]}"')
 
         def add(text: str) -> str:
             split, eol = jobs.split_lines(text.rstrip() + "\n")
@@ -618,7 +659,8 @@ def update(agent, id_: str, body: dict) -> dict:
     entry = _entry(agent, id_)
     title = _title(body) if "title" in body else entry["title"]
     url, read_url = _pair(agent, entry, body)
-    found = _tried(url, read_url)
+    found = _tried(url, read_url, _accepted(agent, entry, body, url, read_url))
+    certificate = databases.UNCHECKED if _doubted(found, url, read_url) else None
     with _SAVING:
         agent = _again(agent)
         entry = _entry(agent, id_)
@@ -628,8 +670,10 @@ def update(agent, id_: str, body: dict) -> dict:
             changed["title"] = title
         if read_name != entry["read_url"]:
             changed["read_url"] = f"{vault.PREFIX}{read_name}" if read_name else None
+        if certificate != entry["certificate"]:
+            changed["certificate"] = certificate
         dropped = entry["read_url"] if not read_name else None
-        entry = {**entry, "title": title, "read_url": read_name}
+        entry = {**entry, "title": title, "read_url": read_name, "certificate": certificate}
 
         def edit(text: str) -> str:
             split, eol = jobs.split_lines(text)
@@ -653,7 +697,7 @@ def disconnect(agent, id_: str) -> dict:
 
         def drop(text: str) -> str:
             split, eol = jobs.split_lines(text)
-            for key in ("title", "description", "read_url", "url"):
+            for key in ("title", "description", "certificate", "read_url", "url"):
                 _set(split, id_, key, None)
             start = settings._table_header(split, f"data.{id_}")
             if start is not None:  # it keeps comments, which go with it
@@ -725,9 +769,7 @@ def _saved(agent, entry: dict, pair: tuple[Address, Address | None], found: dict
            verb: str, body: dict) -> dict:
     """Save the addresses, then agent.toml (if `change`s), putting back the addresses there
     were if that can't be saved; the database as the list shows it, and the commit."""
-    push = body.get("push", False)
-    if not isinstance(push, bool):
-        raise Error("`push` must be true or false", reason="bad_args")
+    push = _flag(body, "push")
     before: dict[str, str | None] = {}
     try:
         for name, address in zip((entry["url"], entry["read_url"]), pair, strict=True):
@@ -739,7 +781,7 @@ def _saved(agent, entry: dict, pair: tuple[Address, Address | None], found: dict
         if change:
             keys = {"title": entry["title"], "url": f"{vault.PREFIX}{entry['url']}",
                     "read_url": f"{vault.PREFIX}{entry['read_url']}" if entry["read_url"]
-                    else None}
+                    else None, "certificate": entry["certificate"]}
             result = settings.edit(agent.name, agent.path, _checked(change, {entry["id"]: keys}),
                                    f"{agent.name}: {verb} the {entry['title']} database", push)
     except BaseException as exc:
@@ -763,15 +805,14 @@ def make_reader(agent, body: dict) -> dict:
     """POST …/data/reader: make a login that can only read, with the address given. With
     `dry_run`, only the SQL that would run (`sql`, its password left out); else the new login's
     address too (`read_url`), tried and working. Nothing is saved here."""
-    _body(body, {"id", "url", "dry_run"})
+    _body(body, {"id", "url", "dry_run", "accept_unverified"})
     entry = _entry(agent, body["id"]) if body.get("id") else None
     url, _ = _pair(agent, entry, {"url": body.get("url"), "read_url": None})
-    dry = body.get("dry_run", False)
-    if not isinstance(dry, bool):
-        raise Error("`dry_run` must be true or false", reason="bad_args")
+    dry = _flag(body, "dry_run")
+    accepted = _accepted(agent, entry, body, url)
     password = secrets.token_urlsafe(24)
     try:
-        with postgres.connect(url) as session:
+        with postgres.connect(url, unverified=accepted) as session:
             session.extend(30)
             session.run("BEGIN")
             role, statements = _reader_sql(session, url)
@@ -794,7 +835,7 @@ def make_reader(agent, body: dict) -> dict:
         raise _failure(exc, field="url") from None
     reader = url.login(user, password)
     try:
-        found = probe(reader)
+        found = probe(reader, accepted)
     except Failed as exc:
         raise Error(f"The login {role} was made, but its address didn't work: {exc}. You can "
                     "remove it with DROP OWNED BY and DROP ROLE.", reason=exc.kind,

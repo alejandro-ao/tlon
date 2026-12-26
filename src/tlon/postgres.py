@@ -6,8 +6,10 @@ every value as text. Agents and their apps don't use it: they bring their own dr
 
 - **Encryption.** A server that isn't this machine must use TLS, unless the address says
   `sslmode=disable`. Its certificate is checked against this machine's authorities. If that
-  fails the connection is still encrypted, as `psql` does it, but `Session.tls` says
-  `unverified`; with `sslmode=verify-ca` or `verify-full` it's refused instead.
+  fails, `connect` stops there (`unverified`), before the login or anything else is sent,
+  unless its caller accepts that (`unverified=True`) or the server is this machine: then
+  it's encrypted, but to whoever answered, and `Session.tls` says `unverified`. With
+  `sslmode=verify-ca` or `verify-full` it's refused whatever the caller accepts.
 - **Passwords.** SCRAM-SHA-256, tied to the TLS connection when the server can (`-PLUS`), and
   the older MD5. A server that asks for the password as plain text gets it only over a checked
   TLS connection, or on this machine.
@@ -48,8 +50,9 @@ PLACEHOLDER = re.compile(r"\[YOUR[-_ ]PASSWORD\]", re.IGNORECASE)  # Supabase's
 
 class Failed(Exception):
     """Postgres can't be used, or refused something. `kind` says why: `address` (it isn't one),
-    `no_answer`, `tls`, `password`, `no_database`, `too_big`, `timeout`, or `server` for the
-    server's own words, whose code is in `state`."""
+    `no_answer`, `tls`, `unverified` (its certificate, which the caller may accept),
+    `password`, `no_database`, `too_big`, `timeout`, or `server` for the server's own words,
+    whose code is in `state`."""
 
     def __init__(self, message: str, kind: str, state: str = ""):
         super().__init__(message)
@@ -489,8 +492,15 @@ def _secure(address: Address, deadline: float, check: bool) -> tuple[socket.sock
         raise
 
 
-def connect(address: Address, seconds: float = CONNECT_TIME) -> Session:
-    """A signed-in session, or Failed. It has `seconds` in all; `extend` gives it more."""
+# Why a certificate doesn't check out, by OpenSSL's code.
+DOUBTS = {9: "isn't valid yet", 10: "has expired",
+          18: "is self-signed, which anyone can make for any name",
+          62: "is for another name", 64: "is for another address"}
+
+
+def connect(address: Address, seconds: float = CONNECT_TIME, unverified: bool = False) -> Session:
+    """A signed-in session, or Failed. It has `seconds` in all; `extend` gives it more.
+    `unverified`: connect even if the server's certificate can't be verified."""
     deadline = time.monotonic() + seconds
     sock = None
     try:
@@ -503,6 +513,11 @@ def connect(address: Address, seconds: float = CONNECT_TIME) -> Session:
                 if address.option("sslmode") in ("verify-ca", "verify-full"):
                     raise Failed(f"{address.host}'s certificate isn't one this machine trusts "
                                  f"({exc.verify_message})", "tls") from None
+                if not (unverified or address.local):
+                    doubt = DOUBTS.get(exc.verify_code,
+                                       "is from an authority this machine doesn't know")
+                    raise Failed(f"can't tell whether {address.host} is the real server: its "
+                                 f"certificate {doubt}", "unverified") from None
                 sock, tls = _secure(address, deadline, False)
         session = Session(sock, address, tls, deadline)
         session.sign_in()
