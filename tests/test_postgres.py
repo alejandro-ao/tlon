@@ -91,6 +91,16 @@ def test_checks_the_certificate(pg, monkeypatch):
         assert s.tls == "verified"
 
 
+def test_an_unverified_server_elsewhere_needs_accepting(pg, monkeypatch):
+    monkeypatch.setattr(postgres, "LOCAL", set())
+    address = Address.parse(pg.url(query="sslmode=require"))
+    with pytest.raises(Failed, match="can't tell whether localhost is the real") as caught:
+        postgres.connect(address)
+    assert caught.value.kind == "unverified"
+    with postgres.connect(address, unverified=True) as s:
+        assert s.tls == "unverified" and s.run("SELECT current_user").one() == "owner"
+
+
 @pytest.mark.parametrize("change, kind, words", [
     ({"password": "wrong-one"}, "password", "refused the password of owner"),
     ({"database": "nope"}, "no_database", "no database called nope"),
