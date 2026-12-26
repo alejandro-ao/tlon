@@ -54,7 +54,7 @@ url: http://127.0.0.1:7777/api/v1 (token in ~/.tlon/.cache/serve.json)
 
 This makes `tlon serve` a systemd user service: it keeps running after you disconnect, restarts if it crashes, and starts again when the server reboots. Running the command again is safe; it only reports. `tlon service status`, `stop`, `start`, `restart` and `uninstall` do what they say. See [`tlon service`](../reference/cli.md#tlon-service-action) for the options and the `--json` output.
 
-The server still listens on `127.0.0.1` only, with a token: nothing new is open to the network. You reach it through SSH.
+The server still listens on `127.0.0.1` only, with a token: nothing new is open to the network. You reach it through SSH. (To use your phone with a server's agents, turn on [remote access](remote.md) there.)
 
 ### Lingering
 

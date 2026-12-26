@@ -23,7 +23,8 @@ def isolated(tmp_path, monkeypatch):
     user = tmp_path / "user"
     user.mkdir()
     monkeypatch.setenv("HOME", str(user))
-    for var in ("TAU_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "TLON_SERVE_TOKEN"):
+    for var in ("TAU_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "TLON_SERVE_TOKEN",
+                "XDG_DATA_HOME"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("TLON_IMAGE_HOME", str(user))  # `/image` serves from it, not the real one
     monkeypatch.setenv("TLON_HOME", str(tmp_path / "home"))

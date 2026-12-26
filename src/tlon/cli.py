@@ -4,6 +4,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -26,6 +27,7 @@ from tlon import (
     paths,
     recovery,
     registry,
+    remote,
     restores,
     runs,
     schedule,
@@ -513,6 +515,166 @@ def cmd_serve(args, extra) -> int:
     return server.serve(args.port, args.max_upload * 1024 * 1024, args.idle_limit * 60)
 
 
+# Remote access
+
+
+def _remote_state() -> dict:
+    """What the running `tlon serve` says, or the files if none is running."""
+    found = remote.ask("GET", "/remote")
+    if found is not None:
+        return {"serving": True, **found}
+    settings = remote.config()
+    return {"serving": False, **settings, "listening": False, "error": None,
+            "name": remote.machine_name(), "addresses": [], "fingerprint": None,
+            "devices": [{**d, "connected": False} for d in remote.Devices().listing()]}
+
+
+def _remote_ports(data: dict) -> str:
+    phones = data.get("phone_port") or data["port"]
+    return (f"port {data['port']}" + " on this machine only" * bool(data.get("local"))
+            + f", {phones} for phones" * (phones != data["port"]))
+
+
+def _remote_on(args) -> int:
+    given = {"port": args.port, "local": args.local, "phone_port": args.phone_port}
+    changes = {"on": True, **{k: v for k, v in given.items() if v is not None}}
+    if args.phone_port == "auto":
+        changes["phone_port"] = None
+    if args.phone_address is not None:
+        changes["phone_addresses"] = [a for a in args.phone_address if a != "auto"]
+    changes = remote.checked(changes)
+    data = remote.ask("PUT", "/remote", changes)
+    if data is None:
+        remote.certificate()  # say now if it can't be made
+        remote.save_config(**changes)
+        data = remote.config()
+        print(f"remote access is on, {_remote_ports(data)}; it starts with `tlon serve`, which "
+              "isn't running (`tlon service install` keeps it running)")
+    else:
+        print(f"remote access is on, {_remote_ports(data)}")
+    if data.get("local"):
+        print("let phones reach it through Tailscale: tailscale serve --bg "
+              f"--tcp={data['phone_port'] or data['port']} tcp://127.0.0.1:{data['port']}")
+    print("a paired phone can do what you can do in tlon-app, and agents run commands on this "
+          "machine: pair only your own")
+    print("pair one with `tlon remote pair`")
+    return 0
+
+
+def _remote_off(args) -> int:
+    if remote.ask("PUT", "/remote", {"on": False}) is None:
+        remote.save_config(on=False)
+    print("remote access is off; paired devices stay paired for next time")
+    return 0
+
+
+def _remote_status(args) -> int:
+    data = _remote_state()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    if not data["on"]:
+        print("remote access is off; turn it on with `tlon remote on`")
+    elif data["listening"]:
+        print(f"remote access is on, {_remote_ports(data)}: "
+              + (", ".join(data["addresses"]) or "no address for phones; is Tailscale running?"))
+    else:
+        print(f"remote access is on, {_remote_ports(data)}, but nothing is listening: "
+              + (data["error"] or "`tlon serve` isn't running"))
+    count = len(data["devices"])
+    print(f"{count} paired device{'s' * (count != 1)}")
+    return 0
+
+
+def _remote_pair(args) -> int:
+    """The code goes to stdout, for you or a QR encoder; everything else to stderr."""
+    data = remote.ask("POST", "/remote/pair")
+    if data is None:
+        raise AgentError("`tlon serve` isn't running: a phone pairs with it")
+    if args.json:
+        print(json.dumps(data))
+        return 0
+    print(data["text"], flush=True)
+    print("open this on your phone within 5 minutes; it works once, for whoever has it",
+          file=sys.stderr)
+    if not sys.stdout.isatty():
+        return 0
+    try:
+        while (found := remote.ask("GET", "/remote/pair") or {}).get("state") == "waiting":
+            time.sleep(1)
+    except KeyboardInterrupt:
+        remote.ask("DELETE", "/remote/pair")
+        print("\ncancelled: the code no longer works", file=sys.stderr)
+        return 130
+    if found.get("state") != "paired":
+        raise AgentError("the code no longer works; run `tlon remote pair` for a new one")
+    print(f"paired with {found['device']['name']}", file=sys.stderr)
+    return 0
+
+
+def _remote_devices(args) -> int:
+    devices = _remote_state()["devices"]
+    if args.json:
+        print(json.dumps(devices, indent=2))
+    elif devices:
+        _table([["ID", "NAME", "PAIRED", "LAST SEEN"],
+                *([d["id"], d["name"], _local(d["paired_at"]),
+                   "now" if d["connected"] else _local(d["last_seen"])] for d in devices)])
+    else:
+        print("no paired devices; pair one with `tlon remote pair`")
+    return 0
+
+
+def _remote_remove(args) -> int:
+    if not re.fullmatch(r"[0-9a-f]+", args.id):
+        raise AgentError("no paired device has that id; see `tlon remote devices`")
+    if remote.ask("DELETE", f"/remote/devices/{args.id}") is None \
+            and not remote.Devices().remove(args.id):
+        raise AgentError("no paired device has that id; see `tlon remote devices`")
+    print(f"removed {args.id}: it can't connect any more")
+    return 0
+
+
+_REMOTE = {"on": _remote_on, "off": _remote_off, "status": _remote_status,
+           "pair": _remote_pair, "devices": _remote_devices, "remove": _remote_remove}
+
+
+def cmd_remote(args, extra) -> int:
+    return _REMOTE[args.action](args)
+
+
+def _port_or_auto(text: str) -> int | str:
+    return text if text == "auto" else int(text)
+
+
+def _remote_parser(sub) -> None:
+    s = sub.add_parser("remote", help="let your phone reach this machine's agents over the "
+                       "network (off by default)")
+    s.set_defaults(func=cmd_remote)
+    actions = s.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("on", help="listen for paired phones, with TLS")
+    a.add_argument("--port", type=int, metavar="N",
+                   help=f"port to listen on (default {remote.DEFAULT_PORT}, or the last one)")
+    a.add_argument("--local", action=argparse.BooleanOptionalAction,
+                   help="listen on this machine only, for `tailscale serve` to pass phones on "
+                   "(--no-local: on every address again)")
+    a.add_argument("--phone-port", type=_port_or_auto, metavar="N",
+                   help="port phones connect to, if it isn't --port (`auto`: it is)")
+    a.add_argument("--phone-address", action="append", metavar="ADDRESS",
+                   help="address or name phones connect to, instead of those tlon finds; "
+                   "repeat it for more (`auto`: those tlon finds)")
+    actions.add_parser("off", help="stop listening, and end every phone's connections")
+    a = actions.add_parser("status", help="whether it's on, where it listens and how many "
+                           "devices are paired")
+    a.add_argument("--json", action="store_true", help="print everything as JSON")
+    a = actions.add_parser("pair", help="show a one-time code that pairs a phone")
+    a.add_argument("--json", action="store_true", help="print the code and its text as JSON")
+    a = actions.add_parser("devices", help="list the paired devices")
+    a.add_argument("--json", action="store_true", help="print them as JSON")
+    a = actions.add_parser("remove", help="unpair a device, ending its connections at once")
+    a.add_argument("id")
+
+
 SPEAKERS = {"user": "you", "steer": "you", "reply": "agent", "note": "agent", "tool": "tool",
             "tool_output": "output"}
 
@@ -918,8 +1080,8 @@ def parser() -> argparse.ArgumentParser:
                         "(default 30; 0 never)")
     s.set_defaults(func=cmd_serve)
 
-    s = sub.add_parser("service", help="run tlon serve in the background as a systemd user "
-                       "service (Linux), for apps that connect over SSH")
+    s = sub.add_parser("service", help="keep tlon serve running in the background, with "
+                       "launchd (macOS) or systemd (Linux)")
     s.add_argument("action", choices=("install", "start", "stop", "restart", "status",
                                       "uninstall"),
                    help="install (or update) and start it; start, stop or restart it; show "
@@ -929,6 +1091,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true",
                    help="print the result as JSON (for apps), errors too")
     s.set_defaults(func=cmd_service)
+
+    _remote_parser(sub)
 
     s = sub.add_parser("ls", help="list registered agents")
     s.set_defaults(func=cmd_ls)
