@@ -146,7 +146,8 @@ def on(mac):
 def test_off_by_default_and_nothing_listens(mac):
     mac.gateway.start()
     assert mac("GET", "/remote") == (200, {
-        "on": False, "port": 7443, "listening": False, "error": None, "name": "my-mac",
+        "on": False, "port": 7443, "local": False, "phone_port": None, "phone_addresses": [],
+        "listening": False, "error": None, "name": "my-mac",
         "addresses": [], "fingerprint": None, "devices": []})
     assert mac.gateway.listener is None
     assert not remote.folder().exists()  # not even a certificate
@@ -216,7 +217,14 @@ def test_a_taken_port_changes_nothing(mac, options):
 
 
 @pytest.mark.parametrize("body", [{"on": "yes"}, {"port": 0}, {"port": 70000}, {"port": True},
-                                  {"port": "7443"}, {"on": True, "host": "x"}])
+                                  {"port": "7443"}, {"on": True, "host": "x"},
+                                  {"on": True, "local": "yes"}, {"phone_port": 0},
+                                  {"phone_addresses": "a.example"}, {"phone_addresses": [5]},
+                                  {"phone_addresses": ["a.example:7443"]},
+                                  {"phone_addresses": ["100.101.102"]},
+                                  {"phone_addresses": ["[fd00::1]"]},
+                                  {"phone_addresses": ["fe80::1%en0"]},
+                                  {"phone_addresses": [f"a{n}.example" for n in range(9)]}])
 def test_bad_settings(mac, body):
     code, data = mac("PUT", "/remote", body)
     assert code == 400 and data["reason"] == "bad_args"
@@ -227,7 +235,7 @@ def test_a_running_server_follows_the_files(mac, monkeypatch):
     """`tlon remote` writes them itself when it finds no server; another may be running."""
     monkeypatch.setattr(gateway, "TICK_S", 0.05)
     mac.gateway.start()
-    remote.save_config(True, mac.port)
+    remote.save_config(on=True, port=mac.port)
     until(lambda: mac.gateway.listener)
     device, token = mac.pair()
     with tls(mac.port) as stream:
@@ -235,14 +243,16 @@ def test_a_running_server_follows_the_files(mac, monkeypatch):
                        .encode())  # no end yet: a stranger's still
         assert remote.Devices().remove(device)
         assert send(mac.port, "GET", "/api/v1", token)[0] == 401
-    remote.save_config(False, mac.port)
+    remote.save_config(local=True)
+    until(lambda: mac.gateway.listener and mac.gateway.listener.local)
+    remote.save_config(on=False)
     until(lambda: mac.gateway.listener is None)
 
 
 def test_a_port_taken_at_the_start_is_tried_again(mac, monkeypatch):
     monkeypatch.setattr(gateway, "TICK_S", 0.05)
     monkeypatch.setattr(gateway, "RETRY_S", 0.1)
-    remote.save_config(True, mac.port)
+    remote.save_config(on=True, port=mac.port)
     with socket.create_server(("", mac.port), family=socket.AF_INET6, dualstack_ipv6=True):
         mac.gateway.start()
         until(lambda: mac.gateway.error)
@@ -251,6 +261,140 @@ def test_a_port_taken_at_the_start_is_tried_again(mac, monkeypatch):
         assert mac("POST", "/remote/pair")[0] == 409
     until(lambda: mac.gateway.listener)
     assert mac("GET", "/remote")[1]["error"] is None
+
+
+# Behind a forwarder, such as `tailscale serve`
+
+
+OTHERS = "100.101.102.103"  # Tailscale's, in IFCONFIG
+
+
+@pytest.fixture
+def forwarded(on):
+    code, data = on("PUT", "/remote", {"local": True})
+    assert code == 200 and data["local"] and data["listening"], data
+    return on
+
+
+def test_local_listens_on_this_machine_only(forwarded):
+    assert forwarded.gateway.listener.server_address == ("127.0.0.1", forwarded.port)
+    _, token = forwarded.pair()
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+    if socket.has_ipv6:
+        with pytest.raises(OSError):
+            tls(forwarded.port, "::1")
+    data = forwarded("PUT", "/remote", {"local": False})[1]
+    assert data["listening"] and not data["local"]
+    assert forwarded.gateway.listener.server_address[0] in ("::", "0.0.0.0")
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+
+
+def paired_with(mac) -> dict:
+    """What a new QR code says."""
+    return parse_qs(urlparse(mac("POST", "/remote/pair")[1]["text"]).query)
+
+
+def test_a_local_code_has_only_what_a_forwarder_answers(forwarded):
+    text = paired_with(forwarded)
+    assert text["a"] == [OTHERS] and text["p"] == [str(forwarded.port)]
+    data = forwarded("PUT", "/remote", {"phone_port": 7443})[1]
+    assert (data["port"], data["phone_port"], data["addresses"]) == (
+        forwarded.port, 7443, [OTHERS])
+    assert paired_with(forwarded)["p"] == ["7443"]
+
+
+def test_your_own_addresses_and_back(on):
+    given = ["my-mac.example.ts.net", "fd7a:115c:a1e0::1", "my-mac.example.ts.net"]
+    data = on("PUT", "/remote", {"phone_port": 7443, "phone_addresses": given})[1]
+    assert data["phone_addresses"] == data["addresses"] == given[:2]
+    text = paired_with(on)
+    assert text["a"] == given[:2] and text["p"] == ["7443"]
+    on("PUT", "/remote", {"on": False})
+    assert on("PUT", "/remote", {"on": True})[1]["addresses"] == given[:2]  # they're kept
+    data = on("PUT", "/remote", {"phone_port": None, "phone_addresses": None})[1]
+    assert data["phone_port"] is None and data["phone_addresses"] == []
+    assert data["addresses"][0] == "my-mac.local"
+    assert paired_with(on)["p"] == [str(on.port)]
+
+
+def test_changing_what_phones_are_told_ends_no_connection(on):
+    _, token = on.pair()
+    with tls(on.port) as open_one:
+        until(lambda: on.gateway._connections)
+        on("PUT", "/remote", {"phone_port": 7443})
+        open_one.sendall(f"GET /api/v1 HTTP/1.0\r\nAuthorization: Bearer {token}\r\n\r\n"
+                         .encode())
+        assert b"200" in open_one.recv(4096)
+
+
+def test_no_address_means_no_code(forwarded, monkeypatch):
+    monkeypatch.setattr(remote, "_interfaces", lambda: "\tinet 192.168.1.20 netmask 0x0\n")
+    assert forwarded("GET", "/remote")[1]["addresses"] == []
+    code, data = forwarded("POST", "/remote/pair")
+    assert code == 409 and data["reason"] == "no_address" and "Tailscale" in data["error"]
+    assert forwarded("GET", "/remote/pair")[1]["state"] == "none"
+
+
+def test_a_port_held_on_another_address(mac, monkeypatch):
+    """What `tailscale serve` does on macOS: the port is free on 127.0.0.1 alone."""
+    bind = gateway.Listener.server_bind
+
+    def held(self):
+        if not self.local:
+            raise OSError(gateway.errno.EADDRINUSE, "Address already in use")
+        bind(self)
+
+    monkeypatch.setattr(gateway.Listener, "server_bind", held)
+    code, data = mac("PUT", "/remote", {"on": True, "port": mac.port})
+    assert code == 409 and "tlon remote on --local" in data["error"]
+    assert mac("PUT", "/remote", {"on": True, "port": mac.port, "local": True})[0] == 200
+    _, token = mac.pair()
+    code, data = mac("PUT", "/remote", {"local": False})  # and it goes on as it was
+    assert code == 409 and data["reason"] == "port"
+    data = mac("GET", "/remote")[1]
+    assert data["local"] and data["listening"] and data["error"] is None
+    assert send(mac.port, "GET", "/api/v1", token)[0] == 200
+
+
+@pytest.mark.parametrize("host", ["", "127.0.0.1"])
+def test_local_wants_the_port_to_itself(mac, host):
+    with socket.create_server((host, 0)) as other:
+        port = other.getsockname()[1]
+        code, data = mac("PUT", "/remote", {"on": True, "port": port, "local": True})
+        assert code == 409 and data["reason"] == "port" and "--local" not in data["error"]
+
+
+def test_settings_from_before_and_odd_ones():
+    file = remote._private_folder() / "config.json"
+    file.write_text('{"on": true, "port": 7444}')
+    assert remote.config() == {"on": True, "port": 7444, "local": False, "phone_port": None,
+                               "phone_addresses": []}
+    file.write_text('{"on": true, "local": "yes", "phone_port": "x", "phone_addresses": [1]}')
+    assert remote.config() == {"on": True, "port": 7443, "local": True, "phone_port": None,
+                               "phone_addresses": []}
+
+
+def test_strangers_through_the_forwarder_lock_nobody_out(forwarded, monkeypatch):
+    """Everyone has the address 127.0.0.1 there: one's failures and connections mustn't cost
+    another's phone more than a stranger elsewhere could."""
+    _, token = forwarded.pair()
+    for _ in range(20):
+        forwarded.gateway.failures.delay("127.0.0.1")
+    monkeypatch.setattr(gateway, "FIRST_DELAY_S", 5)
+    start = time.monotonic()
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+    forwarded.pair("Another phone")
+    assert time.monotonic() - start < 3
+
+    monkeypatch.setattr(gateway, "STRANGERS_EACH", 2)
+    monkeypatch.setattr(gateway, "STRANGERS", 5)
+    until(lambda: not forwarded.gateway._connections)
+    crowd = [Fake(forwarded, "127.0.0.1") for _ in range(5)]
+    assert not any(f.connection.gone.is_set() for f in crowd)  # no limit for the address...
+    assert send(forwarded.port, "GET", "/api/v1", token)[0] == 200
+    assert [f.connection.gone.is_set() for f in crowd] == [True] + [False] * 4  # ...but in all
+    for fake in crowd:
+        forwarded.gateway.left(fake)
 
 
 # The certificate and TLS
@@ -537,7 +681,7 @@ def test_strangers_are_let_go(on, monkeypatch):
 
 
 def test_a_new_connection_takes_the_oldest_strangers_place(on, monkeypatch):
-    monkeypatch.setattr(gateway, "STRANGERS_EACH", 3)
+    monkeypatch.setattr(gateway, "STRANGERS", 3)
     _, token = on.pair()
     until(lambda: not on.gateway._connections)
     held = []
@@ -922,7 +1066,8 @@ def test_the_commands_without_a_server(capsys):
     port = free_port()
     code, out, _ = run(capsys, "on", "--port", str(port))
     assert code == 0 and "it starts with `tlon serve`" in out
-    assert remote.config() == {"on": True, "port": port}
+    assert remote.config() == {"on": True, "port": port, "local": False, "phone_port": None,
+                               "phone_addresses": []}
     code, out, _ = run(capsys, "status")
     assert "but nothing is listening: `tlon serve` isn't running" in out
     code, _, err = run(capsys, "pair")
@@ -932,8 +1077,34 @@ def test_the_commands_without_a_server(capsys):
     assert run(capsys, "remove", device["id"])[0] == 0
     assert run(capsys, "remove", device["id"])[0] == 1
     assert run(capsys, "devices")[1].startswith("no paired devices")
-    assert run(capsys, "off")[0] == 0 and remote.config() == {"on": False, "port": port}
+    assert run(capsys, "off")[0] == 0
+    assert not remote.config()["on"] and remote.config()["port"] == port
     assert run(capsys, "on", "--port", "0")[0] == 1
+
+
+def test_the_commands_for_tailscale(capsys, monkeypatch):
+    out = run(capsys, "on", "--port", "7444", "--local", "--phone-port", "7443",
+              "--phone-address", "a.example", "--phone-address", "100.64.0.1")[1]
+    assert out.startswith("remote access is on, port 7444 on this machine only, 7443 for phones; ")
+    assert ("\nlet phones reach it through Tailscale: tailscale serve --bg --tcp=7443 "
+            "tcp://127.0.0.1:7444\n") in out
+    kept = {"port": 7444, "local": True, "phone_port": 7443,
+            "phone_addresses": ["a.example", "100.64.0.1"]}
+    assert remote.config() == {"on": True, **kept}
+    assert run(capsys, "off")[0] == 0 and remote.config() == {"on": False, **kept}
+    assert "tailscale serve" in run(capsys, "on")[1]
+    assert run(capsys, "on", "--phone-address", "a b")[0] == 1
+    out = run(capsys, "on", "--no-local", "--phone-port", "auto", "--phone-address", "auto")[1]
+    assert out.startswith("remote access is on, port 7444; ") and "tailscale" not in out
+    assert remote.config() == {"on": True, "port": 7444, "local": False, "phone_port": None,
+                               "phone_addresses": []}
+
+    monkeypatch.setattr(remote, "ask", lambda *args: {
+        "on": True, "port": 7443, "local": True, "phone_port": None, "listening": True,
+        "addresses": [], "devices": []})
+    assert run(capsys, "status")[1].startswith(
+        "remote access is on, port 7443 on this machine only: no address for phones; is "
+        "Tailscale running?\n")
 
 
 def test_an_older_server_says_so(monkeypatch, capsys):

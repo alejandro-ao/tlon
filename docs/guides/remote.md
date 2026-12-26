@@ -37,7 +37,7 @@ pair one with `tlon remote pair`
 
 Until you do this, `tlon serve` can't be reached from the network at all. From now on it listens on port 7443 (`--port` picks another), encrypted, for paired phones only.
 
-If your Mac's firewall is on, macOS asks whether `python` may accept incoming connections: allow it. That's the program tlon runs in, and until you do, phones can't connect.
+Is your Mac's firewall on? It turns phones away until you allow `python`, the program tlon runs in, and that allows every other script that Python runs too. [Tailscale](#through-tailscale) needs no such exception.
 
 ## 3. Pair your phone
 
@@ -69,11 +69,48 @@ ID            NAME      PAIRED            LAST SEEN
 
 ## Away from home
 
-At home, your phone finds the computer on the Wi-Fi. Elsewhere, both need a private network between them: a VPN such as Tailscale or WireGuard, running on the computer before you pair, so its address is in the code.
+At home, your phone finds the computer on the Wi-Fi. Elsewhere, both need a private network between them: [Tailscale](#through-tailscale), or another VPN such as WireGuard, running on the computer before you pair, so its address is in the code.
 
 Don't forward the port on your router. It's built to hold up against strangers, but there's no reason to let the whole internet try.
 
 The computer must be awake: a sleeping Mac answers nobody.
+
+## Through Tailscale
+
+With [Tailscale](https://tailscale.com) on the computer and the phone, tlon needn't be open to the network at all: it listens on the computer itself, and Tailscale passes on what your own devices send. It works the same at home and away, and with the Mac's firewall on.
+
+```bash
+tlon remote on --local
+```
+
+```console
+remote access is on, port 7443 on this machine only
+let phones reach it through Tailscale: tailscale serve --bg --tcp=7443 tcp://127.0.0.1:7443
+a paired phone can do what you can do in tlon-app, and agents run commands on this machine: pair only your own
+pair one with `tlon remote pair`
+```
+
+Run the command it shows:
+
+```bash
+tailscale serve --bg --tcp=7443 tcp://127.0.0.1:7443
+```
+
+Then [pair your phone](#3-pair-your-phone). The code holds only the computer's Tailscale addresses, since no other would work. `--bg` keeps it going after a restart; `tailscale serve status` shows it, and `tailscale serve --tcp=7443 off` ends it.
+
+The connection stays encrypted from the phone to tlon: Tailscale passes it on without opening it.
+
+- **Another port.** Tailscale can answer on one port and tlon listen on another. Tell tlon which one phones use, so new codes have it:
+
+    ```bash
+    tlon remote on --local --port 7444 --phone-port 7443
+    tailscale serve --bg --tcp=7443 tcp://127.0.0.1:7444
+    ```
+
+- **Another address.** `--phone-address` puts an address or a name in the code instead of those tlon finds, such as the computer's name in Tailscale. Repeat it for more. `--phone-address auto` and `--phone-port auto` go back to what tlon finds.
+- **Back to the network.** `tailscale serve --tcp=7443 off`, then `tlon remote on --no-local`.
+
+Phones you paired keep working if the address and port they know still answer; otherwise remove them and pair them again.
 
 ## Remove a phone
 
@@ -98,10 +135,11 @@ Whatever it had open ends at once. What it had already started, such as a run, g
 ## If your phone can't connect
 
 1. `tlon remote status` on the computer: it should say it's on, with its addresses.
-   "Nothing is listening" comes with the reason, such as another program using the port.
+   "Nothing is listening" comes with the reason, such as another program using the port. That can be Tailscale: use [`--local`](#through-tailscale).
 2. Is the computer awake, and on the same Wi-Fi or VPN as the phone? Some guest and office networks keep devices apart; use a VPN there.
-3. Is a firewall in the way? On a Mac, open System Settings › Network › Firewall › Options, and set `python` (the one `tlon serve` runs in) to "Allow incoming connections". `tlon remote status` can't see this: it says it's on while the firewall turns phones away.
-4. New address, port or VPN since you paired? Remove the phone and pair it again.
+3. Is a firewall in the way? On a Mac, open System Settings › Network › Firewall › Options, and set `python` (the one `tlon serve` runs in) to "Allow incoming connections". `tlon remote status` can't see this: it says it's on while the firewall turns phones away. If that doesn't help, or you'd rather not allow it, go [through Tailscale](#through-tailscale).
+4. Through Tailscale? `tailscale serve status` should show the port, passed on to `127.0.0.1` and the port tlon listens on, and Tailscale must be on on the phone.
+5. New address, port or VPN since you paired? Remove the phone and pair it again.
 
 If two `tlon serve` are running (tlon-app's and the service's), the first one has the port, and phones see the chats open in that one. The other takes over when it stops.
 

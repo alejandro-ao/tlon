@@ -522,19 +522,32 @@ def _remote_state() -> dict:
             "devices": [{**d, "connected": False} for d in remote.Devices().listing()]}
 
 
+def _remote_ports(data: dict) -> str:
+    phones = data.get("phone_port") or data["port"]
+    return (f"port {data['port']}" + " on this machine only" * bool(data.get("local"))
+            + f", {phones} for phones" * (phones != data["port"]))
+
+
 def _remote_on(args) -> int:
-    body = {"on": True, **({"port": args.port} if args.port is not None else {})}
-    if args.port is not None and not remote.valid_port(args.port):
-        raise AgentError("--port must be from 1 to 65535")
-    data = remote.ask("PUT", "/remote", body)
+    given = {"port": args.port, "local": args.local, "phone_port": args.phone_port}
+    changes = {"on": True, **{k: v for k, v in given.items() if v is not None}}
+    if args.phone_port == "auto":
+        changes["phone_port"] = None
+    if args.phone_address is not None:
+        changes["phone_addresses"] = [a for a in args.phone_address if a != "auto"]
+    changes = remote.checked(changes)
+    data = remote.ask("PUT", "/remote", changes)
     if data is None:
-        port = args.port or remote.config()["port"]
         remote.certificate()  # say now if it can't be made
-        remote.save_config(True, port)
-        print(f"remote access is on, port {port}; it starts with `tlon serve`, which isn't "
-              "running (`tlon service install` keeps it running)")
+        remote.save_config(**changes)
+        data = remote.config()
+        print(f"remote access is on, {_remote_ports(data)}; it starts with `tlon serve`, which "
+              "isn't running (`tlon service install` keeps it running)")
     else:
-        print(f"remote access is on, port {data['port']}")
+        print(f"remote access is on, {_remote_ports(data)}")
+    if data.get("local"):
+        print("let phones reach it through Tailscale: tailscale serve --bg "
+              f"--tcp={data['phone_port'] or data['port']} tcp://127.0.0.1:{data['port']}")
     print("a paired phone can do what you can do in tlon-app, and agents run commands on this "
           "machine: pair only your own")
     print("pair one with `tlon remote pair`")
@@ -543,7 +556,7 @@ def _remote_on(args) -> int:
 
 def _remote_off(args) -> int:
     if remote.ask("PUT", "/remote", {"on": False}) is None:
-        remote.save_config(False, remote.config()["port"])
+        remote.save_config(on=False)
     print("remote access is off; paired devices stay paired for next time")
     return 0
 
@@ -556,9 +569,10 @@ def _remote_status(args) -> int:
     if not data["on"]:
         print("remote access is off; turn it on with `tlon remote on`")
     elif data["listening"]:
-        print(f"remote access is on, port {data['port']}: {', '.join(data['addresses'])}")
+        print(f"remote access is on, {_remote_ports(data)}: "
+              + (", ".join(data["addresses"]) or "no address for phones; is Tailscale running?"))
     else:
-        print(f"remote access is on, port {data['port']}, but nothing is listening: "
+        print(f"remote access is on, {_remote_ports(data)}, but nothing is listening: "
               + (data["error"] or "`tlon serve` isn't running"))
     count = len(data["devices"])
     print(f"{count} paired device{'s' * (count != 1)}")
@@ -622,6 +636,10 @@ def cmd_remote(args, extra) -> int:
     return _REMOTE[args.action](args)
 
 
+def _port_or_auto(text: str) -> int | str:
+    return text if text == "auto" else int(text)
+
+
 def _remote_parser(sub) -> None:
     s = sub.add_parser("remote", help="let your phone reach this machine's agents over the "
                        "network (off by default)")
@@ -630,6 +648,14 @@ def _remote_parser(sub) -> None:
     a = actions.add_parser("on", help="listen for paired phones, with TLS")
     a.add_argument("--port", type=int, metavar="N",
                    help=f"port to listen on (default {remote.DEFAULT_PORT}, or the last one)")
+    a.add_argument("--local", action=argparse.BooleanOptionalAction,
+                   help="listen on this machine only, for `tailscale serve` to pass phones on "
+                   "(--no-local: on every address again)")
+    a.add_argument("--phone-port", type=_port_or_auto, metavar="N",
+                   help="port phones connect to, if it isn't --port (`auto`: it is)")
+    a.add_argument("--phone-address", action="append", metavar="ADDRESS",
+                   help="address or name phones connect to, instead of those tlon finds; "
+                   "repeat it for more (`auto`: those tlon finds)")
     actions.add_parser("off", help="stop listening, and end every phone's connections")
     a = actions.add_parser("status", help="whether it's on, where it listens and how many "
                            "devices are paired")

@@ -1,4 +1,5 @@
-"""The remote listener: `tlon serve`'s API for paired phones, over TLS, on the network.
+"""The remote listener: `tlon serve`'s API for paired phones, over TLS, on the network, or on
+this machine only, behind a forwarder such as `tailscale serve`.
 
 It runs inside the same `tlon serve`, so a phone sees the same chats, and only while remote
 access is on (`remote.config`). `Gateway` opens and closes the listener, knows every open
@@ -20,6 +21,7 @@ Anyone on the network can reach this port, and whoever gets past it controls thi
 import contextlib
 import errno
 import ipaddress
+import os
 import select
 import socket
 import socketserver
@@ -35,7 +37,8 @@ IO_S = 60  # a read or write that gets nowhere for this long ends the connection
 STRANGER_S = 15  # from connecting to showing a token, handshake and headers included
 STRANGER_BYTES = 64 * 1024  # of request line and headers, at most
 STRANGERS = 96  # connections without a token yet, in all
-STRANGERS_EACH = 32  # and from one address
+STRANGERS_EACH = 32  # and from one address, except the forwarder's
+FORWARDER = "127.0.0.1"  # everyone who comes through `tailscale serve` has this address
 DEVICE_CONNECTIONS = 64  # of one device
 FIRST_DELAY_S, MAX_DELAY_S = 0.25, 5.0  # before a wrong token's answer; doubles each time
 FORGET_S = 600  # an address without failures for this long starts over
@@ -142,28 +145,34 @@ def tls_context() -> ssl.SSLContext:
 
 
 class Listener(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """TLS on every address of this machine, IPv4 and IPv6."""
+    """TLS on every address of this machine, IPv4 and IPv6; or, if `local`, on 127.0.0.1."""
 
     daemon_threads = True
     allow_reuse_address = True
     allow_reuse_port = False
     request_queue_size = 128
 
-    def __init__(self, port: int, gateway: "Gateway"):
-        self.gateway = gateway
+    def __init__(self, port: int, gateway: "Gateway", local: bool = False):
+        self.gateway, self.local = gateway, local
         self.context = tls_context()
         try:
-            self.address_family = socket.AF_INET6
-            super().__init__(("::", port), gateway.handler)
+            self.address_family = socket.AF_INET if local else socket.AF_INET6
+            super().__init__((FORWARDER if local else "::", port), gateway.handler)
         except OSError as exc:
-            if _in_use(exc):
+            if local or _in_use(exc):
                 raise
             self.address_family = socket.AF_INET  # no IPv6 on this machine
             super().__init__(("0.0.0.0", port), gateway.handler)
         self.port = self.server_address[1]
 
     def server_bind(self) -> None:
-        if self.address_family == socket.AF_INET6:
+        if self.local:
+            # macOS lets this port open here while another program has it on every address,
+            # and would then send us what's meant for that program.
+            with contextlib.suppress(ConnectionRefusedError, TimeoutError), \
+                    socket.create_connection(self.server_address, timeout=1):
+                raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+        elif self.address_family == socket.AF_INET6:
             # macOS lets this port open for both while another program has it for IPv4, whose
             # phones would then reach that program. So it must be free for IPv4 alone too.
             with socket.socket(socket.AF_INET) as probe:
@@ -251,38 +260,53 @@ class Gateway:
             self._shut()
 
     def configure(self, body: dict) -> dict:
-        """PUT /remote: `on` and `port`, either or both. If the port can't be opened, nothing
-        changes."""
-        if set(body) - {"on", "port"}:
-            raise Refused(400, "send `on` and `port`", "bad_args")
-        if not isinstance(body.get("on", False), bool):
-            raise Refused(400, "`on` must be true or false", "bad_args")
-        if "port" in body and not remote.valid_port(body["port"]):
-            raise Refused(400, "`port` must be a whole number from 1 to 65535", "bad_args")
+        """PUT /remote: any of `remote.config`'s settings. If the port can't be opened, they
+        stay as they were."""
+        try:
+            changes = remote.checked(body)
+        except AgentError as exc:
+            raise Refused(400, str(exc), "bad_args") from None
         with self._changing:
-            settings = {**remote.config(), **body}
-            on, port = settings["on"], settings["port"]
-            if not on:
+            settings = {**remote.config(), **changes}
+            if not settings["on"]:
                 self._shut()
-                remote.save_config(False, port)
-            elif self.listener is None or self.listener.port != port:
+                remote.save_config(**settings)
+            elif self._listens(settings):
+                remote.save_config(**settings)
+            else:
+                before = self.listener
+                if before is not None and before.port == settings["port"]:
+                    self._shut()  # it has the port itself
                 try:
-                    listener = Listener(port, self)
-                except OSError as exc:
-                    raise Refused(409, _port_error(port, exc), "port") from None
-                try:
-                    remote.save_config(True, port)
+                    listener = self._open(settings)
                 except BaseException:
-                    listener.server_close()
+                    if before is not None and self.listener is None:
+                        self._follow()  # back to how it was
                     raise
                 self._shut()
                 self._serve(listener)
-            else:
-                remote.save_config(True, port)
             self.error = None
             self._followed = remote.signature(remote.config_file())
         self.start()
         return self.state()
+
+    def _listens(self, settings: dict) -> bool:
+        """Whether it's listening where these settings say."""
+        return self.listener is not None and self.listener.port == settings["port"] \
+            and self.listener.local == settings["local"]
+
+    def _open(self, settings: dict) -> Listener:
+        """A listener for these settings, which are saved once it has its port."""
+        try:
+            listener = Listener(settings["port"], self, settings["local"])
+        except OSError as exc:
+            raise Refused(409, _port_error(settings, exc), "port") from None
+        try:
+            remote.save_config(**settings)
+        except BaseException:
+            listener.server_close()
+            raise
+        return listener
 
     def _serve(self, listener: Listener) -> None:
         self.listener = listener
@@ -308,14 +332,14 @@ class Gateway:
                 settings = remote.config()
                 if not settings["on"]:
                     self._shut()
-                elif self.listener is None or self.listener.port != settings["port"]:
+                elif not self._listens(settings):
                     self._shut()
-                    self._serve(Listener(settings["port"], self))
+                    self._serve(Listener(settings["port"], self, settings["local"]))
                 self.error = None
             except AgentError as exc:
                 self.error = str(exc)
             except OSError as exc:
-                self.error = _port_error(settings["port"], exc)
+                self.error = _port_error(settings, exc)
 
     def _tend(self) -> None:
         while True:
@@ -347,13 +371,14 @@ class Gateway:
         """Note a new connection, dropping the oldest stranger's if there are too many: a real
         phone shows its token at once, so it isn't the one that waits. Room is made at the
         address with the most of them; in a crowded IPv6 network, which a phone at home shares
-        with everyone there, at the one machine with the most."""
+        with everyone there, at the one machine with the most. A forwarder's address is
+        everyone's who comes through it, so it has no limit of its own."""
         new = Connection(sock, host)
         with self._lock:
             strangers = [c for c in self._connections.values()
                          if c.device is None and not c.gone.is_set()]
             crowd = [c for c in strangers if c.address == new.address]
-            if len(crowd) < STRANGERS_EACH:
+            if len(crowd) < (STRANGERS if new.address == FORWARDER else STRANGERS_EACH):
                 crowd = _most(strangers, "address") if len(strangers) >= STRANGERS else []
             self._connections[sock] = new
         if crowd:
@@ -396,10 +421,9 @@ class Gateway:
         listener = self.listener
         with self._lock:
             here = {c.device for c in self._connections.values() if not c.gone.is_set()}
-        return {"on": settings["on"], "port": settings["port"],
-                "listening": listener is not None, "error": self.error,
+        return {**settings, "listening": listener is not None, "error": self.error,
                 "name": remote.machine_name(),
-                "addresses": remote.addresses() if listener else [],
+                "addresses": remote.addresses(settings) if listener else [],
                 "fingerprint": remote.fingerprint() if listener else None,
                 "devices": [{**d, "connected": d["id"] in here}
                             for d in self.devices.listing()]}
@@ -410,10 +434,15 @@ class Gateway:
             listener = self.listener
             if listener is None:
                 raise Refused(409, self.error or "remote access is off: turn it on first", "off")
-            pin, where = remote.fingerprint(), remote.addresses()
+            settings = remote.config()
+            pin, where = remote.fingerprint(), remote.addresses(settings)
+            if not where:
+                raise Refused(409, "phones have no address to use: start Tailscale, or give "
+                              "one with `tlon remote on --phone-address`", "no_address")
             code, until = self.pairing.start()
+        port = settings["phone_port"] or listener.port
         return {"code": code, "expires_at": until,
-                "text": remote.qr_text(remote.machine_name(), listener.port, where, pin, code)}
+                "text": remote.qr_text(remote.machine_name(), port, where, pin, code)}
 
     def cancel_pairing(self) -> dict:
         self.pairing.cancel()
@@ -444,8 +473,11 @@ class Gateway:
         return None
 
 
-def _port_error(port: int, exc: OSError) -> str:
-    return f"can't listen on port {port} ({exc.strerror or type(exc).__name__}); pick another"
+def _port_error(settings: dict, exc: OSError) -> str:
+    other = "" if settings["local"] or exc.errno != errno.EADDRINUSE \
+        else ", or if Tailscale has it, use `tlon remote on --local`"
+    return (f"can't listen on port {settings['port']} ({exc.strerror or type(exc).__name__}); "
+            f"pick another{other}")
 
 
 class _Headers:
