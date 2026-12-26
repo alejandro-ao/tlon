@@ -1,11 +1,11 @@
 """Remote access: what lets a phone reach this machine's `tlon serve`, and who may.
 
 Off until you turn it on. `gateway` is the listener; this module is what it goes by: whether
-it's on and on which port, the certificate, the paired devices, and the one-time code that
-pairs one. It's kept in `~/.local/share/tlon/remote/` (0700, files 0600), outside the tlon
-home, which is a git repository:
+it's on, where it listens and where phones find it, the certificate, the paired devices, and
+the one-time code that pairs one. It's kept in `~/.local/share/tlon/remote/` (0700, files
+0600), outside the tlon home, which is a git repository:
 
-    config.json   `{"on", "port"}`
+    config.json   `{"on", "port", "local", "phone_port", "phone_addresses"}` (see `config`)
     cert.pem      a self-signed certificate, made once with `openssl`; phones pin it
     key.pem       its private key
     devices.json  the paired devices, each with the SHA-256 of its token
@@ -46,6 +46,7 @@ CODE_TRIES = 5  # wrong codes before it's gone
 MAX_NAME = 64  # characters of a device's name
 MAX_ADDRESSES = 8  # in a QR code: more would make it hard to scan
 SEEN_EVERY_S = 60  # how often a device's `last_seen` is written down
+TAILNET = tuple(map(ipaddress.ip_network, ("100.64.0.0/10", "fd7a:115c:a1e0::/48")))
 DAYS = 7300  # the certificate's life; phones pin it, so they don't go by its dates
 
 
@@ -135,16 +136,58 @@ def valid_port(port) -> bool:
     return isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536
 
 
+def valid_address(address) -> bool:
+    """An IP address or a host name, with nothing around it."""
+    if not isinstance(address, str) or len(address) > 253:
+        return False
+    try:
+        return not getattr(ipaddress.ip_address(address), "scope_id", None)
+    except ValueError:
+        label = r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        return bool(re.fullmatch(rf"({label}\.)*{label}", address)
+                    and not address.rpartition(".")[2].isdigit())  # a mistyped IPv4 address
+
+
 def config() -> dict:
+    """`on`; the `port` to listen on, and whether only this machine may connect (`local`),
+    which is for a forwarder such as `tailscale serve`; and where phones find it, for new QR
+    codes: `phone_port` (None: `port`) and `phone_addresses` (none: found by `addresses`)."""
     data = _read(config_file())
     data = data if isinstance(data, dict) else {}
-    port = data.get("port")
-    return {"on": data.get("on") is True, "port": port if valid_port(port) else DEFAULT_PORT}
+    port, phone_port, where = (data.get(k) for k in ("port", "phone_port", "phone_addresses"))
+    return {"on": data.get("on") is True, "port": port if valid_port(port) else DEFAULT_PORT,
+            "local": bool(data.get("local")),  # anything odd there never opens it to the network
+            "phone_port": phone_port if valid_port(phone_port) else None,
+            "phone_addresses": [a for a in where if valid_address(a)][:MAX_ADDRESSES]
+            if isinstance(where, list) else []}
 
 
-def save_config(on: bool, port: int) -> None:
+def checked(changes: dict) -> dict:
+    """Changes to `config`, as they're kept. AgentError if one isn't right."""
+    if unknown := set(changes) - {"on", "port", "local", "phone_port", "phone_addresses"}:
+        raise AgentError(f"there's no setting `{min(unknown)}`")
+    for key in ("on", "local"):
+        if not isinstance(changes.get(key, False), bool):
+            raise AgentError(f"`{key}` must be true or false")
+    for key in ("port", "phone_port"):
+        if key in changes and not valid_port(changes[key]) \
+                and not (key == "phone_port" and changes[key] is None):
+            raise AgentError(f"`{key}` must be a whole number from 1 to 65535")
+    if "phone_addresses" not in changes:
+        return changes
+    where = changes["phone_addresses"] or []
+    if not isinstance(where, list) or not all(map(valid_address, where)):
+        raise AgentError("`phone_addresses` must be IP addresses or host names, without a port")
+    where = list(dict.fromkeys(where))
+    if len(where) > MAX_ADDRESSES:
+        raise AgentError(f"`phone_addresses` can have {MAX_ADDRESSES} at most")
+    return {**changes, "phone_addresses": where}
+
+
+def save_config(**changes) -> None:
+    """Change these settings, and keep the others."""
     with _locked():
-        _write(config_file(), {"on": on, "port": port})
+        _write(config_file(), {**config(), **changes})
 
 
 # The certificate
@@ -431,9 +474,16 @@ def _reachable(text: str) -> list[str]:
     return found[4] + found[6]
 
 
-def addresses() -> list[str]:
-    """What a phone may try: the `.local` name, then the network's and any VPN's addresses."""
-    return [_local_name(), *_reachable(_interfaces())][:MAX_ADDRESSES]
+def addresses(settings: dict) -> list[str]:
+    """What a phone may try: the addresses you gave; else the `.local` name, then the
+    network's and any VPN's. When only this machine may connect, a forwarder answers phones,
+    not tlon: then only Tailscale's, since nothing else would work."""
+    if settings["phone_addresses"]:
+        return settings["phone_addresses"]
+    found = _reachable(_interfaces())
+    if settings["local"]:
+        return [a for a in found if any(ipaddress.ip_address(a) in net for net in TAILNET)]
+    return [_local_name(), *found][:MAX_ADDRESSES]
 
 
 def qr_text(name: str, port: int, where: list[str], pin: str, code: str) -> str:
