@@ -17,7 +17,7 @@ TOKEN = "secret-token"
 # `tau --mode rpc`, faked: answers commands on stdin with JSONL responses and events. "slow"
 # keeps the agent working until a steer or abort comes.
 FAKE_RPC = r'''
-import json, sys
+import json, sys, threading
 args = sys.argv[1:]
 session = args[args.index("--session") + 1] if "--session" in args else "fake-sess"
 open(sys.argv[0] + ".argv", "w").write(json.dumps(args))
@@ -33,7 +33,12 @@ def ext(event, data):
     out({"type": "extension_event", "extension": "subagents", "event": event, "data": data})
 open(sys.argv[0] + ".pids", "a").write(f"{os.getpid()}\n")
 time.sleep(float(os.environ.get("FAKE_TAU_START_DELAY") or 0))  # a slow start
-def out(obj): print(json.dumps(obj), flush=True)
+def out(obj):  # (one write: a suggestion answers from its own thread)
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def told(name):  # what a test left for the fake in `<script>.<name>` (JSON), if anything
+    file = sys.argv[0] + "." + name
+    return json.loads(open(file).read()) if os.path.exists(file) else None
 def reply(cmd, data=None, ok=True, error=None):
     out({"type": "response", "id": cmd.get("id"), "command": cmd["type"], "success": ok,
          **({"data": data} if data is not None else {}), **({"error": error} if error else {})})
@@ -81,7 +86,7 @@ for line in sys.stdin:
                     "tokens": {"input": 41000, "output": 9200, "cacheRead": 412000,
                                "cacheWrite": 38000, "total": 500200},
                     "cost": 0.41, "contextUsage": {"tokens": 118000, "contextWindow": 272000,
-                                                   "percent": 43.38}})
+                                                   "percent": told("percent") or 43.38}})
     elif kind == "get_available_thinking_levels":
         reply(cmd, {"levels": levels[model["id"]]})
     elif kind == "set_thinking_level":
@@ -215,6 +220,18 @@ for line in sys.stdin:
         reply(cmd)
         out({"type": "agent_settled"})
         busy = False
+    elif kind == "suggest_prompt" and told("suggest") is not None:
+        # Like a newer Tau: no model call with nothing said, refused while streaming, and
+        # answered beside other commands (after `delay` seconds).
+        if busy or time.time() < lag:
+            reply(cmd, ok=False, error="Cannot suggest a prompt while the agent is streaming")
+            continue
+        if said == 0:
+            reply(cmd, {"suggestion": None, "usage": None})
+            continue
+        open(sys.argv[0] + ".asked", "a").write("asked\n")
+        found = dict(told("suggest"))
+        threading.Timer(found.pop("delay", 0), reply, (cmd, found)).start()
     elif kind == "get_tools" and os.path.exists(sys.argv[0] + ".tools"):
         # Like Tau's get_tools (a newer Tau): the tools listed in `<script>.tools`.
         reply(cmd, {"tools": json.loads(open(sys.argv[0] + ".tools").read())})

@@ -89,7 +89,8 @@ def test_bad_subagent_settings_are_refused(tmp_path, table):
 
 
 def test_app_settings_route(api):  # noqa: F811
-    harness = {"scoped_models": [], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}
+    harness = {"suggestions": True, "scoped_models": [], "harness": "tau",
+               "harnesses": ["tau", "pi", "claude"]}
     assert api("GET", "/api/v1/settings") == \
         (200, {"subagents": True, "subagents_depth": 1, **harness})
     assert api("PUT", "/api/v1/settings", {"subagents": False}) == \

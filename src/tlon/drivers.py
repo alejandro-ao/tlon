@@ -17,10 +17,13 @@ import re
 import time
 from pathlib import Path
 
-from tlon import AgentError, runs, threads
+from tlon import AgentError, harnesses, runs, threads
 
 BUILTIN = "Built in"  # the group of a harness's own tools
 TOOLS_TIMEOUT = 10  # seconds for the tools to be listed: a chat starts without them after
+SUGGEST_TIMEOUT = 60  # seconds for a suggestion: a model call nobody waits for
+TOKENS = {"input": "input", "output": "output", "cache_read": "cacheRead",
+          "cache_write": "cacheWrite", "total": "totalTokens"}  # ours: Tau's
 
 
 def tool(name: str, description, group: str, kind: str, key: str | None = None) -> dict:
@@ -50,13 +53,53 @@ class PiRpc:
     images = False  # attached images go by path: the agent opens them itself
     account = None
     mcp_servers = None  # Claude Code's only
+    asks_suggestions = True  # Tau makes a suggestion when asked
+    delegating = False  # (`Chat.subagents` has Tau's)
 
     def __init__(self, chat):
         self.chat = chat
         self.toolbox: list[dict] | None = None  # the agent's tools (`tool`), if known
+        # What this chat's suggestions used: Tau's own statistics leave them out.
+        self.suggested = {**dict.fromkeys(TOKENS, 0), "cost_usd": 0.0}
+        self.reset()
 
     def reset(self) -> None:
-        pass
+        self.can_suggest = True  # until this process says it doesn't know the command
+
+    # Suggestions
+
+    def check_suggestions(self) -> None:
+        """Whether this Tau knows `suggest_prompt`. Only in a conversation with nothing in it,
+        where it answers without a model call."""
+        try:
+            self._suggest(TOOLS_TIMEOUT)
+        except AgentError:
+            pass
+
+    def suggest(self, wanted) -> str | None:
+        """Ask what you might send next (a model call), if it's still `wanted()`. Just after
+        a reply ends, Tau can say it's streaming for a moment, and would refuse."""
+        deadline = time.monotonic() + 1
+        while self.state()["streaming"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return self._suggest(SUGGEST_TIMEOUT) if wanted() else None
+
+    def _suggest(self, timeout: float) -> str | None:
+        try:
+            data = self.chat._call("suggest_prompt", timeout)
+        except AgentError as exc:
+            if str(exc).lower().startswith("unknown command"):  # an older Tau
+                self.can_suggest = False
+            raise
+        usage = data.get("usage") or {}
+        with self.chat._cond:
+            for key, field in TOKENS.items():
+                self.suggested[key] += usage.get(field) or 0
+            self.suggested["cost_usd"] += (usage.get("cost") or {}).get("total") or 0.0
+        return data.get("suggestion")
+
+    def pause_suggestions(self, paused: bool) -> None:
+        pass  # tlon asks for each one
 
     def read_tools(self) -> bool:
         """Ask for the agent's tools (`get_tools`); None from a Tau without it. Whether they
@@ -130,20 +173,32 @@ class PiRpc:
     def set_thinking(self, level: str) -> None:
         self.chat._call("set_thinking_level", level=level)
 
+    @staticmethod
+    def _context(stats: dict) -> dict:
+        usage = stats.get("contextUsage") or {}
+        percent = usage.get("percent")
+        return {"tokens": usage.get("tokens"), "window": usage.get("contextWindow"),
+                "percent": round(percent, 1) if isinstance(percent, int | float) else None}
+
+    def context(self) -> dict:
+        """How full the model's context is."""
+        return self._context(self.chat._call("get_session_stats"))
+
     def session(self) -> dict:
         stats = self.chat._call("get_session_stats")
-        usage = stats.get("contextUsage") or {}
         tokens = stats.get("tokens") or {}
-        percent = usage.get("percent")
+        suggested = [self.suggested, *(
+            r["suggestions"] for r in runs.history()
+            if r.get("session_id") == self.chat.session_id and r.get("suggestions"))]
+        extra = {key: sum(s.get(key) or 0 for s in suggested) for key in self.suggested}
         return {
-            "context": {"tokens": usage.get("tokens"), "window": usage.get("contextWindow"),
-                        "percent": round(percent, 1) if isinstance(percent, int | float)
-                        else None},
-            "tokens": {"input": tokens.get("input", 0), "output": tokens.get("output", 0),
-                       "cache_read": tokens.get("cacheRead", 0),
-                       "cache_write": tokens.get("cacheWrite", 0),
-                       "total": tokens.get("total", 0)},
-            "cost": stats.get("cost", 0.0),
+            "context": self._context(stats),
+            "tokens": {"input": tokens.get("input", 0) + extra["input"],
+                       "output": tokens.get("output", 0) + extra["output"],
+                       "cache_read": tokens.get("cacheRead", 0) + extra["cache_read"],
+                       "cache_write": tokens.get("cacheWrite", 0) + extra["cache_write"],
+                       "total": tokens.get("total", 0) + extra["total"]},
+            "cost": round(stats.get("cost", 0.0) + extra["cost_usd"], 6),
             "messages": {"user": stats.get("userMessages", 0),
                          "assistant": stats.get("assistantMessages", 0),
                          "tool_calls": stats.get("toolCalls", 0),
@@ -189,6 +244,8 @@ class ClaudeStream:
     names_sessions = False  # Claude Code names nothing: the title is the first message
     keeps_thinking = False  # effort is the process's setting: tlon sets it again on reopen
     images = True  # attached images also go to the model as image blocks
+    asks_suggestions = False  # Claude Code sends one by itself (`--prompt-suggestions`)
+    suggested: dict = {}  # its running cost already has them
 
     def __init__(self, chat):
         self.chat = chat
@@ -223,6 +280,20 @@ class ClaudeStream:
         self.compaction: dict = {}
         self.summary = ""
         self.local_output = ""
+        self.delegating = False  # subagents of its own still work in the background
+        self.can_suggest = self.chat.harness.suggests()
+
+    # Suggestions
+
+    def check_suggestions(self) -> None:
+        pass  # `reset` asked the installed version
+
+    def pause_suggestions(self, paused: bool) -> None:
+        """Ask it to stop making suggestions, or go on. Claude Code 2.1.351 says yes and
+        makes them all the same, so tlon drops them too (`Chat._suggest`). One started without
+        the flag can't make any until its next process."""
+        if harnesses.SUGGEST_FLAG in self.chat.proc.args:
+            self.chat._call("set_prompt_suggestions_paused", paused=paused)
 
     # The wire
 
@@ -388,17 +459,21 @@ class ClaudeStream:
         self.chat._call("apply_flag_settings", settings={"effortLevel": level})
         self.effort = level
 
-    def session(self) -> dict:
+    def context(self) -> dict:
         usage = self.chat._call("get_context_usage")
         used, window = usage.get("totalTokens"), usage.get("maxTokens")
         percent = round(used / window * 100, 1) if isinstance(used, int | float) \
             and isinstance(window, int | float) and window > 0 else None
+        return {"tokens": used, "window": window, "percent": percent}
+
+    def session(self) -> dict:
+        context = self.context()
         file = self.chat.harness.session_file(self.chat.session_id or "")
         tokens, messages = _session_counts(file)
         earlier = sum((r.get("usage") or {}).get("cost_usd") or 0.0 for r in runs.history()
                       if r.get("session_id") == self.chat.session_id
                       and r.get("run_id") != self.chat.id)
-        return {"context": {"tokens": used, "window": window, "percent": percent},
+        return {"context": context,
                 "tokens": tokens,
                 "cost": round(earlier + self.cost_before + self.cost, 4),
                 "messages": messages, "session_id": self.chat.session_id,
@@ -448,6 +523,8 @@ class ClaudeStream:
             return self._system(event)
         if kind == "result":
             return self._result(event)
+        if kind == "prompt_suggestion" and isinstance(event.get("suggestion"), str):
+            return [{"type": "suggestion", "text": event["suggestion"]}]
         return []
 
     def _refuse(self, event: dict) -> None:
@@ -576,6 +653,9 @@ class ClaudeStream:
             return [{"type": "activity", "text": "compacting the conversation"}]
         if kind == "compact_boundary" and isinstance(event.get("compact_metadata"), dict):
             self.compaction = event["compact_metadata"]
+        elif kind == "background_tasks_changed":  # all those running now
+            self.delegating = any(isinstance(t, dict) and t.get("task_type") == "local_agent"
+                                  for t in event.get("tasks") or [])
         elif kind == "api_retry":
             attempt, most = event.get("attempt"), event.get("max_retries")
             error = event.get("error")

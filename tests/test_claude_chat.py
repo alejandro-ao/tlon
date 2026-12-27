@@ -20,6 +20,14 @@ FAKE_CLAUDE = r'''
 import json, os, sys, time, uuid
 args = sys.argv[1:]
 here = sys.argv[0]
+old = os.environ.get("FAKE_CLAUDE_OLD")  # a version without --prompt-suggestions
+if args == ["--help"]:
+    open(here + ".helped", "a").write("help\n")
+    print("Options:\n  --model <model>" + ("" if old else "\n  --prompt-suggestions [value]"))
+    sys.exit(0)
+if old and "--prompt-suggestions" in args:
+    print("error: unknown option '--prompt-suggestions'", file=sys.stderr, flush=True)
+    sys.exit(1)
 open(here + ".argv", "a").write(json.dumps(args) + "\n")
 open(here + ".env", "w").write(json.dumps({k: os.environ.get(k) for k in (
     "ANTHROPIC_API_KEY", "TAU_SUBAGENTS")}))
@@ -105,6 +113,11 @@ def result(text="", error=False, **extra):
          "is_error": error, "result": text, "session_id": session, "total_cost_usd": cost,
          "usage": {"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": 100,
                    "cache_creation_input_tokens": 20}, "queued_turn_count": 0, **extra})
+    if "--prompt-suggestions" in args and os.path.exists(here + ".suggest"):
+        # After the result, paused or not (as 2.1.351); the next result's cost has it.
+        cost += 0.002
+        out({"type": "prompt_suggestion", "uuid": str(uuid.uuid4()), "session_id": session,
+             **json.loads(open(here + ".suggest").read())})
 working = None  # "slow": a tool call running until a steer or an interrupt
 for line in sys.stdin:
     msg = json.loads(line)
@@ -117,7 +130,10 @@ for line in sys.stdin:
     if msg["type"] == "control_request":
         req = msg["request"]
         kind = req["subtype"]
-        if kind == "initialize":
+        open(here + ".requests", "a").write(json.dumps(req) + "\n")
+        if kind == "set_prompt_suggestions_paused":
+            respond(msg)
+        elif kind == "initialize":
             respond(msg, {"commands": [{"name": "compact"}], "models": MODELS,
                           "account": {"email": "someone@example.com", "organization": "Org",
                                       "subscriptionType": "Claude Team",
@@ -144,7 +160,8 @@ for line in sys.stdin:
             effort = req["settings"].get("effortLevel", effort)
             respond(msg)
         elif kind == "get_context_usage":
-            respond(msg, {"totalTokens": 50000, "maxTokens": 200000, "percentage": 25,
+            used = open(here + ".used").read() if os.path.exists(here + ".used") else 50000
+            respond(msg, {"totalTokens": int(used), "maxTokens": 200000, "percentage": 25,
                           "model": model, "categories": []})
         elif kind == "mcp_status" and os.path.exists(here + ".mcp"):
             respond(msg, {"mcpServers": json.loads(open(here + ".mcp").read())})
@@ -206,6 +223,11 @@ for line in sys.stdin:
     elif said == "slow":
         tool("m-slow", "toolu_slow", "make build")
         working = "toolu_slow"
+    elif said in ("delegate", "delegated"):  # a subagent works on in the background, or ended
+        out({"type": "system", "subtype": "background_tasks_changed", "session_id": session,
+             "tasks": [{"task_id": "t1", "task_type": "local_agent", "description": "Read"}]
+             if said == "delegate" else []})
+        result("Started.")
     elif said == "fail":
         result("API Error: 529 overloaded", error=True, subtype="error_during_execution")
     elif said == "ask":
@@ -267,7 +289,7 @@ def test_claude_chat_starts_streams_and_records(tmp_path, monkeypatch, api):
     assert chat["thinking"] == "medium"
     assert chat["capabilities"] == {
         "commands": ["session", "compact", "thinking"], "attachments": True,
-        "images": True, "subagents": False,
+        "images": True, "subagents": False, "suggestions": True,
         "thinking": {"label": "Effort", "levels": ["low", "medium", "high", "max"]}}
     assert chat["account"] == {"plan": "Claude Team", "provider": "firstParty"}
     assert "example.com" not in json.dumps(chat)  # never the account's email
@@ -514,7 +536,8 @@ def test_claude_usage_adds_up_a_chat():
     assert usage == {"model": "m1", "tokens": 9, "cost_usd": 1.0}
 
 
-def test_claude_resumes_only_saved_sessions(tmp_path):
+def test_claude_resumes_only_saved_sessions(tmp_path, monkeypatch):
+    fake_claude(tmp_path / "bin", monkeypatch)
     claude = harnesses.get("claude")
     loaded = manifest.load(make_agent(tmp_path / "x", CLAUDE_AGENT))
     fresh = claude.rpc(loaded, "11111111-1111-1111-1111-111111111111")
