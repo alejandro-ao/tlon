@@ -593,9 +593,10 @@ A chat:
  "closed": false, "last_seq": 7,
  "commands": ["session", "compact", "thinking", "export", "reload"],
  "started_at": "2026-12-10T10:02:11.402+00:00",
- "subagents_enabled": true, "subagents": [],
+ "subagents_enabled": true, "subagents": [], "suggestion": "Yes, run the tests",
  "capabilities": {"commands": ["session", "compact", "thinking", "export", "reload"],
                   "attachments": true, "images": false, "subagents": true,
+                  "suggestions": true,
                   "thinking": {"label": "Thinking", "levels": ["off", "low", "medium", "high"]}},
  "account": null,
  "tools": [{"name": "bash", "description": "Run a shell command", "group": "Built in",
@@ -621,6 +622,8 @@ A chat:
 
 `subagents_enabled` says whether the agent may start [subagents](#subagents) now, as Tau says (`null` for a Tau without subagents); `subagents` lists the ones queued or running (summaries, oldest first). While any are, the chat counts as working: it isn't ended for being idle, and `/reload` (which would end them) is a 409 `busy`.
 
+`suggestion` is what you might send next, for the empty message box, or `null`: see [Suggested next messages](#suggested-next-messages).
+
 Two windows opening the same conversation at once get the same chat: the second waits for the first to start it.
 
 #### Capabilities
@@ -633,6 +636,7 @@ What the chat offers, so an app shows only what works (instead of checking `harn
 | `attachments` | Messages may carry [uploaded files](#attachments) |
 | `images` | Images among them also reach the model as images (Claude Code). `false`: the agent gets their paths and opens them itself (Tau). |
 | `subagents` | The [subagent](#subagents) routes and events work. `false` for Claude Code: its own subagents (the `Task` tool) show as plain tool calls. |
+| `suggestions` | It can [suggest your next message](#suggested-next-messages). `false` for a Tau without `suggest_prompt` and a Claude Code without `--prompt-suggestions`: update them. |
 | `thinking` | The model's reasoning setting: `label` (`"Thinking"` for Tau, `"Effort"` for Claude Code) and `levels`, the current model's. Empty `levels`: show no picker. Refreshed when the model changes. |
 
 `account` is whose plan a Claude Code chat runs on, as Claude Code says: `{"plan": "Claude Team", "provider": "firstParty"}` (`plan` is `null` with an API key, `provider` is `firstParty`, `bedrock`, `vertex`, …). `null` for Tau. tlon never reads, stores or passes Claude credentials, and never shows the account's email.
@@ -676,6 +680,7 @@ When the list or a server's status changes, a [`tools` event](#events) carries b
 | `activity` | What the agent is doing, such as `running bash`, `retrying (1 of 3): …` or `compacting the conversation` |
 | `error` | The harness reported an error, or a model call failed and won't be retried (a call Tau retries shows as an `activity` instead) |
 | `title` | Tau named the conversation: `title` is its new title ([automatic titles](#automatic-titles)). Show it in place of the first-line title. |
+| `suggestion` | `text` is a [suggested next message](#suggested-next-messages), or `null` when the current one no longer applies |
 | `subagent` | A [subagent](#subagents) started, moved on (a turn or tool call) or ended: `subagent` is its whole summary each time |
 | `subagents_settings` | Whether the agent may start subagents changed: `enabled`, `max_depth` |
 | `tools` | The agent's [tools](#tools) or Claude Code's MCP servers changed (a reload, an extension turned off, a server that connected or failed): `tools` and `mcp_servers` as on the chat |
@@ -683,9 +688,31 @@ When the list or a server's status changes, a [`tools` event](#events) carries b
 
 Every event has `seq` and `at` (when tlon got it). Steps in events have no `id` or `at`. To show the conversation, load `/threads/<session_id>` and refetch it on `step` events (with `from_turn`); draw `partial` events and running tool calls (`tool_start`, then `tool_end`) below it while the agent works.
 
+### Suggested next messages
+
+A second or two after a reply, a chat can suggest what you might send next. Show it as grey text in the empty message box, and put it in when you press Tab. Never send it by itself. Every device following the chat gets the same one:
+
+```json
+{"seq": 12, "at": "…", "type": "suggestion", "text": "Yes, run the tests"}
+{"seq": 13, "at": "…", "type": "suggestion", "text": null}
+```
+
+`null` means it no longer applies: a message was sent, a turn started, the model was switched, suggestions were turned off, or a command that needs the agent idle (`compact`, `thinking`, `export`, `reload`) ran. Without a suggestion to take back, no event comes. The chat's `suggestion` is the current one.
+
+There's at most one per turn: plain text, one line, 200 characters at most. None comes after an error or a stop, with messages queued, while subagents run, or when the context is over 85% full. Jobs and runs never make any.
+
+The chat's own model makes it, with the conversation it already has:
+
+- **Tau**: tlon asks with `suggest_prompt`, only while an app follows the chat's [events](#events). An older Tau doesn't know the command. A new conversation says so in `capabilities.suggestions` at once, a continued one after its first reply.
+- **Claude Code** makes them itself, started with `--prompt-suggestions` when the installed version has it. It makes none after a conversation's first reply, or near your plan's limit.
+
+It's a model call, so it counts in the conversation's cost ([`session`](#session)) and the run's usage. For Claude Code it shows after the next turn, when Claude Code reports its running cost, and its tokens aren't in `session`'s `tokens`.
+
+`suggestions` in [tlon's settings](#tlons-settings) turns them off, or on again, for every chat. Turned off, open chats stop showing them at once. Claude Code 2.1.351 says yes to being paused but keeps making them (tlon drops them) until the chat's process ends. A Claude Code chat opened while they were off makes none until it's opened again.
+
 ### Claude Code chats
 
-A Claude Code agent's chat is one `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages` process, with the agent's usual flags (`--permission-mode bypassPermissions`, `--model`, `--append-system-prompt`, `--plugin-dir`), plus `--disallowedTools AskUserQuestion` and `--permission-prompts none`, so it never waits for an answer nobody gives. A new conversation gets `--session-id <uuid>` (so `session_id` is known at once); continuing one gets `--resume <id>` (or `--session-id` again if Claude Code never saved it). It runs on whatever account `claude` is signed into, with the environment tlon itself has, like jobs.
+A Claude Code agent's chat is one `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages` process, with the agent's usual flags (`--permission-mode bypassPermissions`, `--model`, `--append-system-prompt`, `--plugin-dir`), plus `--disallowedTools AskUserQuestion` and `--permission-prompts none`, so it never waits for an answer nobody gives, and `--prompt-suggestions` for [suggested next messages](#suggested-next-messages). A new conversation gets `--session-id <uuid>` (so `session_id` is known at once); continuing one gets `--resume <id>` (or `--session-id` again if Claude Code never saved it). It runs on whatever account `claude` is signed into, with the environment tlon itself has, like jobs.
 
 It works like a Tau chat, with these differences:
 
@@ -757,7 +784,7 @@ Any time, also while the agent replies. Tau's `get_session_stats` and `get_state
  "session_id": "dda63b6c…", "session_file": "/Users/you/.tau/sessions/…/dda63b6c….jsonl"}
 ```
 
-`context` is how full the model's context is now (Tau's estimate); `tokens` and `cost` add up the conversation's model calls (`input` without cached tokens). For Claude Code, `context` is its `get_context_usage`; `tokens` and `messages` come from its session file, and `cost` adds the cost recorded for the conversation's earlier runs to this chat's so far (Claude Code's estimate; on a subscription it's what the calls would have cost, not a bill). `session_file` is `null` if the harness keeps no file. A reloaded chat's process counts its `messages` from the session it reads again.
+`context` is how full the model's context is now (Tau's estimate); `tokens` and `cost` add up the conversation's model calls (`input` without cached tokens), those for [suggested messages](#suggested-next-messages) too. For Claude Code, `context` is its `get_context_usage`; `tokens` and `messages` come from its session file, and `cost` adds the cost recorded for the conversation's earlier runs to this chat's so far (Claude Code's estimate; on a subscription it's what the calls would have cost, not a bill). `session_file` is `null` if the harness keeps no file. A reloaded chat's process counts its `messages` from the session it reads again.
 
 #### compact
 
@@ -1530,7 +1557,7 @@ Two requests at once (from the app and `tlon new` too) can't both take one name 
 
 ## tlon's settings
 
-`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 1, "scoped_models": ["openai-codex/gpt-6.2-sol"], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `scoped_models` is the [scoped list](#scoped-models), one for every agent (`[]` when none). `subagents_depth` is the depth agents get when theirs doesn't say. `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. `{"scoped_models": ["…/…"]}` sets the scoped list the same way (`provider/id` models; `[]` for none). Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
+`GET /api/v1/settings`: `{"subagents": true, "subagents_depth": 1, "suggestions": true, "scoped_models": ["openai-codex/gpt-6.2-sol"], "harness": "tau", "harnesses": ["tau", "pi", "claude"]}`. `scoped_models` is the [scoped list](#scoped-models), one for every agent (`[]` when none). `subagents_depth` is the depth agents get when theirs doesn't say. `harness` is the harness [new agents](#create-an-agent) get unless they ask for another (config.toml's `[defaults] harness`, else `tau`); `harnesses` are the ones tlon knows. `subagents` is the default for agents whose `agent.toml` doesn't say (Settings › Chat in tlon-app). `subagents` is `true` when config.toml doesn't say (Tau's own default). `PUT /api/v1/settings` `{"subagents": false}` sets it: tlon rewrites that line of config.toml's `[defaults]` (everything else as written, line endings too) and commits only that file, as [settings saves](#agent-settings) are committed, then pushes if it can. `{"suggestions": false}` turns [suggested next messages](#suggested-next-messages) off for every chat, open ones too (`true` when config.toml doesn't say). `{"scoped_models": ["…/…"]}` sets the scoped list the same way (`provider/id` models; `[]` for none). Returns the settings. 400 `invalid` when config.toml doesn't parse or can't be edited safely; 409 `uncommitted` when it has changes not committed yet (try again once they are).
 
 ## Agent settings
 
