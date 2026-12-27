@@ -347,7 +347,8 @@ def test_an_agent_that_does_not_load_still_has_a_home(world):
 def test_the_route(call, world):  # noqa: F811
     code, page = call("GET", "/agents/demo/home")
     assert code == 200
-    assert set(page) == {"since", "hatched", "conversations", "did", "made", "learned"}
+    assert set(page) == {"since", "hatched", "conversations", "did", "made", "learned",
+                         "ideas"}
     for raw, read in (("2026-12-01T09:00:00Z", "2026-12-01T09:00:00+00:00"),
                       ("2026-12-01T09:00:00+02:00", "2026-12-01T09:00:00+02:00"),  # + unescaped
                       ("2026-12-01T09:00:00.123%2B02:00", "2026-12-01T09:00:00+02:00"),

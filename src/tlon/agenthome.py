@@ -1,4 +1,5 @@
-"""An agent's Home (`GET /agents/<name>/home`): what it did, made and learned lately.
+"""An agent's Home (`GET /agents/<name>/home`): what it did, made and learned lately, and ideas
+for what to ask it next (`ideas`).
 
 Only facts tlon already has: the run history, the harnesses' session files, and git. Each part
 stands on its own (`_part`): one that fails is empty, never an error.
@@ -24,6 +25,7 @@ from tlon import (
     changes,
     context,
     harnesses,
+    ideas,
     registry,
     runs,
     status,
@@ -50,7 +52,8 @@ LINK = re.compile(r"\]\(<?([^()<>\s]+)>?\)")
 
 def page(name: str, folder: Path, since: datetime | None = None,
          now: datetime | None = None) -> dict:
-    """The agent's Home. Its agent.toml may not load: then `made` and `learned` are empty."""
+    """The agent's Home. Its agent.toml may not load: then `made` and `learned` are empty,
+    and `ideas` is None."""
     now = now or datetime.now(UTC)
     since = since or now - SINCE
     folder = folder.expanduser().resolve()
@@ -59,14 +62,15 @@ def page(name: str, folder: Path, since: datetime | None = None,
     except AgentError:
         agent = None
     groups = _part(lambda: _conversations(name), {})
-    with ThreadPoolExecutor(2) as pool:  # these two only wait for git
+    with ThreadPoolExecutor(3) as pool:  # these mostly wait for git
         hatched = pool.submit(_part, lambda: _hatched(folder), None)
         learned = pool.submit(_part, lambda: _learned(agent, now) if agent else [], [])
+        asks = pool.submit(_part, lambda: ideas.view(agent, now) if agent else None, None)
         did = _part(lambda: _did(name, folder, groups, since, now), [])
         made = _part(lambda: _made(agent, groups, now) if agent else [], [])
         return {"since": since.isoformat(timespec="seconds"), "hatched": hatched.result(),
                 "conversations": len(groups), "did": did, "made": made,
-                "learned": learned.result()}
+                "learned": learned.result(), "ideas": asks.result()}
 
 
 def parse_since(raw: str) -> datetime:
