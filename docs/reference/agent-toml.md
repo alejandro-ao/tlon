@@ -14,11 +14,9 @@ skills = ".agents/skills"
 tau = "openai-codex/gpt-6.2-sol"
 
 [look]
-color = "orange"
-top = "beanie"
-eyes = "open"
-mouth = "smile"
-hands = "hug"
+color = "pink"
+shape = "star"
+top = "cap"
 extra = "pencil"
 
 [jobs.dream]
@@ -79,30 +77,28 @@ tlon always starts Tau with its `subagents` extension loaded and with this setti
 
 ## `[look]` { #look }
 
-tlon-app draws each agent as a small round being with a yellow face. `[look]` says which parts it has:
+tlon-app draws each agent as a small being: a 3D shape made by a formula, wrapped in a grid of lines, with two eyes and one or two things it wears or holds. `[look]` says which:
 
 ```toml
 [look]
-color = "teal"      # its hat and hands
-top = "party hat"
-eyes = "wink"
-mouth = "grin"
-hands = "wave"
-extra = "book"      # what it holds or wears; "none" for nothing
+color = "teal"      # its lines
+shape = "drop"
+top = "party hat"   # what it wears; "plain" for nothing
+extra = "book"      # what else it holds or wears; "none" for nothing
 ```
 
 | Key | Parts |
 | --- | --- |
-| `color` | `orange`, `pink`, `red`, `purple`, `blue`, `teal`, `green` |
-| `top` | `bear ears`, `cat ears`, `bunny ears`, `beanie`, `cap`, `party hat`, `sprout`, `bow`, `curl`, `plain` |
-| `eyes` | `open`, `happy`, `big`, `wink` |
-| `mouth` | `laugh`, `smile`, `grin`, `tongue`, `cat` |
-| `hands` | `hug`, `wave`, `cheeks`, `together` |
+| `color` | `orange`, `pink`, `red`, `purple`, `blue`, `teal`, `green`, `yellow` |
+| `shape` | `ball`, `cube`, `gem`, `drop`, `star`, `wave`, `pebble`, `egg` |
+| `top` | `plain`, `beanie`, `cap`, `party hat`, `sprout`, `bow tie`, `moustache`, `monocle` |
 | `extra` | `none`, `glasses`, `pencil`, `headphones`, `book`, `magnifier`, `calendar`, `heart` |
 
 `tlon new` writes one for you, worked out from the agent's name and description, in a color no other agent has while there's one free. Change any line you like.
 
-Without `[look]`, or for a key it leaves out, tlon works out the part from the name and description. It's the same one every time, and nothing is written to the file. `extra` comes from what the agent is for: one that "drafts posts" gets a pencil, and `none` if no word fits.
+Without `[look]`, or for a key it leaves out, tlon works out the part from the name and description. It's the same one every time, and nothing is written to the file. `extra` comes from what the agent is for: one that "drafts posts" gets a pencil, and `none` if no word fits. One with glasses never gets a worked-out monocle.
+
+The parts of older looks (`eyes`, `mouth`, `hands`, and tops such as `cat ears`) are still read, but not drawn; `bow` is drawn as `bow tie`.
 
 A value is lowercase letters, digits and spaces, starting with a letter, 24 characters at most. tlon doesn't check it against the lists above, so an agent with a part from a newer app still loads; an app that doesn't know a part draws the worked-out one. An unknown key is an error.
 

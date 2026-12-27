@@ -209,6 +209,13 @@ def _look(value) -> dict | None:
         return None
 
 
+def _with_shape(sent: dict | None, saved) -> dict | None:
+    """The look to save: as sent, but one without a `shape` (from an older app, which doesn't
+    know it) keeps the saved one."""
+    shape = (_look(saved) or {}).get("shape")
+    return {**sent, "shape": shape} if sent and shape and "shape" not in sent else sent
+
+
 # Rewriting agent.toml
 
 
@@ -659,7 +666,7 @@ def save(name: str, folder: Path, body: dict) -> dict:
             wanted = (sent["title"] or "").strip()
             sent = {**sent, "title": None if wanted in ("", data.get("name")) else wanted}
         if "look" in sent:  # {}: no look of its own, as null
-            sent = {**sent, "look": sent["look"] or None}
+            sent = {**sent, "look": _with_shape(sent["look"], current["look"]) or None}
         if now != base:
             was = _base_values(root, base)
             overlap = was is None or any(was[k] != current[k] for k in sent)

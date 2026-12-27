@@ -12,8 +12,10 @@ from tests.test_cli import make_agent
 from tlon import AgentError, cli, create, home, look, manifest, paths, registry, status
 
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "look-vectors.json").read_text())
-WHOLE = {"color": "teal", "top": "beanie", "eyes": "wink", "mouth": "cat", "hands": "wave",
-         "extra": "none"}
+WHOLE = {"color": "teal", "shape": "gem", "top": "beanie", "extra": "none"}
+# What an app from before `shape` sends.
+OLD = {"color": "teal", "top": "bunny ears", "eyes": "wink", "mouth": "cat", "hands": "wave",
+       "extra": "none"}
 
 
 def toml(name: str) -> dict:
@@ -29,7 +31,23 @@ def test_generator_matches_the_shared_cases():
     assert {text: look.hash32(text) for text in VECTORS["hash"]} == VECTORS["hash"]
     for case in VECTORS["looks"]:
         found = look.generate(case["id"], case["description"], case["taken"], case["shuffle"])
-        assert found == case["look"], case
+        assert list(found.items()) == list(case["look"].items()), case
+
+
+def test_the_shared_cases_cover_every_part():
+    looks = [case["look"] for case in VECTORS["looks"]]
+    for part, values in look.PARTS.items():
+        assert {found[part] for found in looks} == set(values)
+
+
+def test_glasses_take_the_place_of_a_generated_monocle():
+    assert look.generate("trip-planner")["top"] == "monocle"
+    found = look.generate("trip-planner", "Keeps the budget")
+    assert (found["top"], found["extra"]) == ("plain", "glasses")
+    # The same when the glasses are the saved part; a monocle you saved stays.
+    assert look.shown("trip-planner", "", {"extra": "glasses"})["top"] == "plain"
+    both = {"top": "monocle", "extra": "glasses"}
+    assert look.shown("trip-planner", "", both).items() >= both.items()
 
 
 def test_generated_looks_pass_the_check():
@@ -65,6 +83,15 @@ def test_manifest_keeps_parts_it_does_not_know(tmp_path):
     bad = 'look = "teal"\n' + (make_agent(tmp_path / "other") / "agent.toml").read_text()
     with pytest.raises(AgentError, match="`look` must be a table"):
         manifest.load(folder, text=bad)
+
+
+def test_old_parts_load_and_are_shown_as_saved(tmp_path):
+    folder = make_agent(tmp_path)
+    add_look(folder, 'top = "bow"\neyes = "wink"\nmouth = "cat"\nhands = "hug"')
+    agent = manifest.load(folder)
+    assert agent.look == {"top": "bow", "eyes": "wink", "mouth": "cat", "hands": "hug"}
+    shown = look.shown(agent.name, agent.description, agent.look)
+    assert shown == {**look.generate(agent.name, agent.description), **agent.look}
 
 
 def test_status_shows_saved_parts_over_generated_ones():
@@ -137,13 +164,23 @@ def test_api_creates_with_a_look(call):  # noqa: F811
     assert {a["name"]: a["look"] for a in everyone["agents"]}["drawn"] == WHOLE
 
 
+def test_api_creates_with_a_look_from_an_older_app(call):  # noqa: F811
+    code, data = call("POST", "/agents", {"name": "drawn", "look": OLD})
+    assert code == 201, data
+    assert toml("drawn")["look"] == OLD  # no shape written: the one its name gives is shown
+    assert data["look"] == {**OLD, "shape": look.generate("drawn")["shape"]}
+
+
 @pytest.mark.parametrize("value, message", [
     ("teal", "must be a table"),
     ({**WHOLE, "hat": "cap"}, "unknown keys"),
-    ({k: v for k, v in WHOLE.items() if k != "eyes"}, "missing: eyes"),
+    ({k: v for k, v in WHOLE.items() if k != "shape"}, "missing: shape"),
+    ({k: v for k, v in WHOLE.items() if k != "top"}, "missing: top"),
+    ({k: v for k, v in OLD.items() if k != "eyes"}, "missing: shape"),
+    ({k: v for k, v in OLD.items() if k != "top"}, "missing: shape, top"),
     ({}, "missing"),
-    ({**WHOLE, "eyes": "BIG"}, "`look.eyes`"),
-    ({**WHOLE, "eyes": None}, "`look.eyes`"),
+    ({**OLD, "eyes": "BIG"}, "`look.eyes`"),
+    ({**WHOLE, "shape": None}, "`look.shape`"),
 ])
 def test_api_refuses_a_bad_look(call, value, message):  # noqa: F811
     code, data = call("POST", "/agents", {"name": "x", "look": value})
