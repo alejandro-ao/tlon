@@ -38,7 +38,7 @@ For an agent inside the home, delete its folder and commit that as `<name>: remo
 
 For an agent added with `add` or `new --path`, forget it. Its folder and files are untouched.
 
-Either way, its scheduled jobs are removed. Run history and logs are kept.
+Either way, its scheduled jobs are removed, and so are the saved addresses of its [Postgres databases](../guides/databases.md#postgres) (not the databases). Run history and logs are kept.
 
 | Option | |
 | --- | --- |

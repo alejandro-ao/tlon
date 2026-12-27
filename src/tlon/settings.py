@@ -698,25 +698,69 @@ def save(name: str, folder: Path, body: dict) -> dict:
                 or _run(repo, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
             _write(file, data)  # not in git (or git doesn't track it): nothing to commit
             return done
-        head = _ready(repo)
-        if _dirty(repo, rel):
-            raise _uncommitted("agent.toml")
-        if _behind_symlink(repo, rel):
-            raise Conflict("agent.toml is behind a symlink; can't save it here",
-                           reason="symlink", files=["agent.toml"])
-        mode = (_blob(repo, head, rel) or (b"", "100644"))[1]
-        writes = {rel: (data, mode)}
-        message = f"{name}: settings: {', '.join(changed)}"
-        commit = _commit_tree(repo, head, writes, [message, TRAILER])
-        if commit is None:
+        landed = _landed(repo, rel, file, data_bytes, data,
+                         f"{name}: settings: {', '.join(changed)}", deadline)
+        if landed is None:
             return done
-
-        def still() -> None:
-            if file.read_bytes() != data_bytes or _dirty(repo, rel):
-                raise _uncommitted("agent.toml")
-
-        _land(repo, head, commit, writes, deadline, still)
-        short = (_out(repo, "rev-parse", "--short", commit) or commit[:7]).strip()
+        commit, short = landed
     pushed, error = _push(repo) if push else (False, None)
     return {**done, "sha": commit, "short": short, "committed": True, "pushed": pushed,
+            "push_error": error}
+
+
+def _landed(repo: Path, rel: str, file: Path, before: bytes, after: bytes, message: str,
+            deadline: Deadline) -> tuple[str, str] | None:
+    """Commit agent.toml as `after`, and only it; its commit and short name (None if git had
+    it so already). Hold `WRITING` and the "edit" lock."""
+    head = _ready(repo)
+    if _dirty(repo, rel):
+        raise _uncommitted("agent.toml")
+    if _behind_symlink(repo, rel):
+        raise Conflict("agent.toml is behind a symlink; can't save it here",
+                       reason="symlink", files=["agent.toml"])
+    mode = (_blob(repo, head, rel) or (b"", "100644"))[1]
+    writes = {rel: (after, mode)}
+    commit = _commit_tree(repo, head, writes, [message, TRAILER])
+    if commit is None:
+        return None
+
+    def still() -> None:
+        if file.read_bytes() != before or _dirty(repo, rel):
+            raise _uncommitted("agent.toml")
+
+    _land(repo, head, commit, writes, deadline, still)
+    return commit, (_out(repo, "rev-parse", "--short", commit) or commit[:7]).strip()
+
+
+def edit(name: str, folder: Path, change, message: str, push: bool = False) -> dict:
+    """Rewrite agent.toml as `change(text)` gives it and commit only that, under the rules a
+    settings save follows: `{committed, sha, short, pushed, push_error}`. For edits that are
+    about their own lines, so what else changed meanwhile doesn't matter."""
+    root = folder.expanduser().resolve()
+    file = root / "agent.toml"
+    done = {"committed": False, "sha": None, "short": None, "pushed": False, "push_error": None}
+    deadline = Deadline()
+    with WRITING, jobs._locked("edit"):
+        before = file.read_bytes()
+        repo = _toplevel(root)
+        rel = file.relative_to(repo).as_posix() if repo and file.is_relative_to(repo) else None
+        if file.is_symlink() or (rel and _blob_mode(repo, rel) == "120000"):
+            raise Conflict("agent.toml is a symlink; edit the file it points to by hand",
+                           reason="symlink", files=["agent.toml"])
+        try:
+            new = change(before.decode("utf-8"))
+            manifest.load(root, text=new)
+        except (AgentError, ValueError) as exc:
+            raise _invalid(None, str(exc)) from None
+        after = new.encode("utf-8")
+        _remember(new)
+        if rel is None or _run(repo, "check-ignore", "-q", "--", rel).returncode == 0 \
+                or _run(repo, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
+            _write(file, after)  # not in git (or git doesn't track it): nothing to commit
+            return done
+        landed = _landed(repo, rel, file, before, after, message, deadline)
+        if landed is None:
+            return done
+    pushed, error = _push(repo) if push else (False, None)
+    return {"committed": True, "sha": landed[0], "short": landed[1], "pushed": pushed,
             "push_error": error}

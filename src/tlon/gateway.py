@@ -480,6 +480,18 @@ def _port_error(settings: dict, exc: OSError) -> str:
             f"pick another{other}")
 
 
+def mac_only(method: str, parts: list[str]) -> bool:
+    """Whether only the computer itself may ask for this: who gets in, a secret, or connecting
+    an agent to a database, changing that or ending it. `parts` are the ones the routes match
+    (after `/api/v1`), so no spelling of a path is one thing here and another there."""
+    if parts[:1] == ["remote"] or parts[:2] == ["backups", "key"]:
+        return True
+    # `/data`, `/data/test`, `/data/reader` and `/data/<id>`. Using a database is one level
+    # deeper (`/data/<id>/query`), so one called `test` works.
+    return method not in ("GET", "OPTIONS") and len(parts) in (3, 4) \
+        and parts[0] == "agents" and parts[2] == "data"
+
+
 class _Headers:
     """A stranger's request, up to `STRANGER_BYTES` of lines; then as the stream it wraps."""
 
@@ -555,7 +567,7 @@ class Remote:
         if parts[:2] != ["api", "v1"]:
             return self._refuse(404, "the API is under /api/v1", "not_found")
         parts = parts[2:]
-        if parts[:1] == ["remote"] or parts[:2] == ["backups", "key"]:
+        if mac_only(self.command, parts):
             return self._refuse(403, "this can only be done on the computer itself", "mac_only")
         if self.command == "GET" and len(parts) == 5 and parts[0] == "agents" \
                 and parts[2] == "apps" and parts[4] == "tunnel":

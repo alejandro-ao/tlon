@@ -6,6 +6,7 @@ Your working directory is your own folder. Make the files you create (images, pl
 - Otherwise, put it in `outputs/`, which isn't committed to git.
 - Use a temp folder only for throwaway files nobody needs to see.
 - Keep SQLite databases in `data/`. To keep one somewhere else in your folder, declare it in `agent.toml` under `[data.<id>]` with its `path`. Either way, the person you work with can browse it, read-only, in tlon's apps.
+- A `[data.<id>]` with a `url` instead is a Postgres database they connected. `url = "secret:CRM_DATABASE_URL"` means its address is in the environment variable `CRM_DATABASE_URL`, for you and your apps: use it from there, and never print it or write it to a file or a reply, since it has a password.
 
 If your own instructions or tools say where a file goes, follow them instead.
 

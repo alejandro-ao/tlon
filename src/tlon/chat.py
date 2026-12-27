@@ -25,6 +25,7 @@ from pathlib import Path
 
 from tlon import (
     AgentError,
+    connections,
     context,
     drivers,
     exports,
@@ -295,7 +296,8 @@ class Chat:
     def _spawn(self, cmd: list[str], log_mode: str) -> None:
         harnesses.prepare(self.agent)
         try:
-            env = subagents.environ(self.agent, self.harness.name)
+            env = subagents.environ(self.agent, self.harness.name,
+                                    connections.environ(self.agent))
             if self._subagents_chosen is not None and self.harness.name == "tau":
                 env[subagents.ENABLED_ENV] = "1" if self._subagents_chosen else "0"
             proc = subprocess.Popen(

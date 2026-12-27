@@ -189,11 +189,14 @@ def _accepts(port: int) -> bool:
         return False
 
 
-def environ(agent: str, port: int) -> dict[str, str]:
-    """`tlon serve`'s environment for a server app, with where to listen and whose it is;
-    never tlon's token."""
-    env = {k: v for k, v in os.environ.items() if k != "TLON_SERVE_TOKEN"}
-    env.update(PORT=str(port), HOST="127.0.0.1", TLON_AGENT=agent)
+def environ(agent: manifest.Agent, port: int) -> dict[str, str]:
+    """`tlon serve`'s environment for a server app, with where to listen, whose it is and the
+    addresses of its agent's databases; never tlon's token."""
+    from tlon import connections  # (it imports what imports this)
+
+    env = connections.environ(agent)
+    env.pop("TLON_SERVE_TOKEN", None)
+    env.update(PORT=str(port), HOST="127.0.0.1", TLON_AGENT=agent.name)
     return env
 
 
@@ -205,8 +208,8 @@ class Process:
     group is signalled only while its leader is unreaped (`reaped`), so its id can't have been
     reused by then."""
 
-    def __init__(self, agent: str, app_id: str, command: str, cwd: Path):
-        self.agent, self.app_id, self.command, self.cwd = agent, app_id, command, cwd
+    def __init__(self, agent: manifest.Agent, app_id: str, command: str):
+        self.agent, self.app_id, self.command = agent, app_id, command
         self.status = "starting"
         self.port: int | None = None
         self.started_at = self.last_used = _clock()
@@ -252,7 +255,7 @@ class Process:
     def launch(self) -> None:
         """Start the command: no shell, in the agent's folder, in a process group of its
         own, its output to the log. Readiness and the end are watched in the background."""
-        file = log_path(self.agent, self.app_id)
+        file = log_path(self.agent.name, self.app_id)
         file.parent.mkdir(parents=True, exist_ok=True)
         self._out = file.open("wb")
         with self.cond:
@@ -264,7 +267,7 @@ class Process:
             self._note(f"starting {self.command} on port {self.port}")
             try:
                 self.popen = subprocess.Popen(
-                    argv, cwd=self.cwd, env=environ(self.agent, self.port),
+                    argv, cwd=self.agent.path, env=environ(self.agent, self.port),
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     start_new_session=True)
             except OSError as exc:
@@ -422,7 +425,7 @@ class Servers:
             fresh = proc is None or proc.settled
             if fresh:
                 proc = self._procs[(agent.name, app_id)] = Process(
-                    agent.name, app_id, spec["server"], agent.path)
+                    agent, app_id, spec["server"])
                 if self._reaper is None:
                     self._reaper = threading.Thread(target=self._reap, daemon=True)
                     self._reaper.start()

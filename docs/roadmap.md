@@ -15,6 +15,7 @@ The CLI grows one small, tested step at a time, each driven by a real agent that
 - **Step 9: servers.** tlon runs on Linux: jobs as systemd timers, `tlon service` keeps `tlon serve` running for apps that connect over SSH, and the API says which machine it is and sends files as downloads. Agents get a `title` apps can rename.
 - **Step 10: tlon-app.** A desktop app that talks only to the API: a dashboard, conversations and chat, creating agents, actions (run a job now, retry, resume, pause, edit jobs), settings, context files with their history and undo, and search. It isn't public yet.
 - **Step 11: agents' own apps and databases.** An agent can declare [apps](guides/apps.md) (a page or a small web server) and keep SQLite [databases](guides/databases.md), which apps browse read-only.
+- **Step 12: Postgres.** An agent can use a [Postgres database](guides/databases.md#postgres) on a server. Its address stays in the Keychain, and apps browse it read-only.
 
 ## Next
 

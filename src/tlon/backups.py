@@ -219,6 +219,8 @@ def scan(agent) -> Found:
     found = Found()
     known = {}
     for entry in databases._entries(agent):
+        if entry.get("url"):  # on a server: not something tlon can copy yet
+            continue
         with contextlib.suppress(OSError):  # declared, but not there
             info = os.stat(root / entry["path"])
             if stat.S_ISREG(info.st_mode):

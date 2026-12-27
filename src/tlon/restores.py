@@ -316,6 +316,9 @@ def _is_data(path: str) -> bool:
 def _home_of(agent, id_: str, path) -> dict:
     """Where a copy goes: the database agent.toml declares with this id now, else where the
     copy was made from."""
+    if id_ in agent.data and not agent.data[id_]["path"]:
+        raise Error(f"[data.{id_}] in agent.toml is on a server now, and that copy is of a "
+                    "file", "outside", 409)
     if id_ in agent.data:
         return {"id": id_, "path": agent.data[id_]["path"]}
     if path is None:  # a copy the index doesn't know

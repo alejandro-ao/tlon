@@ -38,7 +38,7 @@ Running `connect` again changes the place. Copies already made stay where they w
 
 ## What's copied
 
-- **Databases**: every SQLite database in `data/` and `outputs/`, and the ones [declared in `agent.toml`](databases.md#where-to-keep-it). Each backup makes a new copy with the date in its name, also while the agent is writing. The last 7 days with a copy are kept (`--keep 30` for more).
+- **Databases** (not [Postgres ones](databases.md#postgres), which live on a server): every SQLite database in `data/` and `outputs/`, and the ones [declared in `agent.toml`](databases.md#where-to-keep-it). Each backup makes a new copy with the date in its name, also while the agent is writing. The last 7 days with a copy are kept (`--keep 30` for more).
 - **Files**: everything else in `outputs/` and `data/`. Only what's new or changed is sent. If you delete a file here, its copy stays in the backup.
 
 These are left out: links, `.env` files, `.git`, `node_modules`, `.venv` and `__pycache__`. So is anything outside those two folders: your tlon home is a git repository with the rest, so push that somewhere too.

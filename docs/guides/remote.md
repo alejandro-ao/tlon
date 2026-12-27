@@ -13,7 +13,7 @@ tlon remote pair
 The rest of this page explains each step, and what you're agreeing to.
 
 !!! warning "A paired phone is as good as your keyboard"
-    Agents run commands on your computer, and a paired phone can ask them to. Pair only phones that are yours and have a passcode, and [remove](#remove-a-phone) one as soon as you lose it.
+    Agents run commands on your computer, and a paired phone can ask them to. Pair only phones that are yours and have a passcode, and [remove](#remove-a-phone) one as soon as you lose it. A few things only work on the computer itself: pairing phones, the backups' recovery key, and connecting [databases](databases.md#postgres).
 
 ## 1. Keep tlon running
 
