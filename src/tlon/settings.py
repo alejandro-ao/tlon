@@ -1,11 +1,11 @@
 """An agent's settings as tlon-app edits them: `GET/PUT /agents/<name>/settings`.
 
-Only these keys of agent.toml: `title`, `description`, `private` and `[look]` (any agent), and for
-Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents] enabled`
-and `max_depth`. A save rewrites just those lines (comments, jobs and order stay as written, as
-`jobs.rewrite` does for a job), checks that the result loads, and commits only agent.toml the way
-context-file saves are committed (`context.save`). Nothing else is written: never a context file,
-never CLAUDE.md. See docs/reference/api.md for the JSON.
+Only these keys of agent.toml: `title`, `description`, `private`, `ideas` and `[look]` (any agent),
+and for Tau agents `[models] tau`, `thinking`, `context`, `workspace_prompt`, and `[subagents]`
+`enabled` and `max_depth`. A save rewrites just those lines (comments, jobs and order stay as
+written, as `jobs.rewrite` does for a job), checks that the result loads, and commits only
+agent.toml the way context-file saves are committed (`context.save`). Nothing else is written:
+never a context file, never CLAUDE.md. See docs/reference/api.md for the JSON.
 """
 
 import copy
@@ -42,13 +42,14 @@ from tlon.context import (
 )
 
 FIELDS = ("title", "description", "model", "thinking", "context", "workspace_prompt", "subagents",
-          "subagents_depth", "look", "private")  # in `changes` order
+          "subagents_depth", "look", "private", "ideas")  # in `changes` order
 # Fields kept in a table of agent.toml: field -> (table, key).
 TABLED = {"model": ("models", "tau"), "subagents": ("subagents", "enabled"),
           "subagents_depth": ("subagents", "max_depth")}
 BODY = {"base", "dry_run", "push", *FIELDS}
 TABLES = {"look", *(table for table, _ in TABLED.values())}  # gone from agent.toml once empty
-ANY_HARNESS = {"title", "description", "look", "private"}  # saved for agents not on Tau too
+# Saved for agents not on Tau too
+ANY_HARNESS = {"title", "description", "look", "private", "ideas"}
 SEEN_LIMIT = 64  # agent.toml texts kept by hash, to tell what changed since a `base`
 
 _SEEN: OrderedDict[str, str] = OrderedDict()
@@ -83,7 +84,8 @@ def _values(data: dict) -> dict:
             "subagents": subagents.get("enabled"),
             "subagents_depth": subagents.get("max_depth"),
             "look": data.get("look") or None,
-            "private": data.get("private", False)}
+            "private": data.get("private", False),
+            "ideas": data.get("ideas", True)}
 
 
 def _shown(folder: Path) -> str:
@@ -186,6 +188,7 @@ def read(name: str, folder: Path) -> dict:
         "subagents_default": subagents.default_enabled(),
         "look": _look(values["look"]),
         "private": values["private"] is True,
+        "ideas": values["ideas"] is not False,
         "workspace_prompt_text": prompt.read_text(encoding="utf-8") if prompt.is_file()
         else None,
         "folder": _shown(root), "in_home": paths.in_home(root),
@@ -256,6 +259,7 @@ FIELD_OF_KEY = {"title": "title", "description": "description", "context": "cont
                 "thinking": "thinking",
                 "workspace_prompt": "workspace_prompt", "enabled": "subagents",
                 "max_depth": "subagents_depth", "private": "private",
+                "ideas": "ideas",
                 **dict.fromkeys(look.KEYS, "look")}
 
 
@@ -410,11 +414,12 @@ def rewrite(text: str, changes: dict) -> str:
                      ("context", "harness", "description", "name"))
         else:
             _drop_top(lines, "thinking")
-    if "workspace_prompt" in changes:
-        if changes["workspace_prompt"]:
-            _drop_top(lines, "workspace_prompt")
-        else:
-            _set_top(lines, "workspace_prompt", False, ())
+    for key in ("workspace_prompt", "ideas"):  # on unless it says false
+        if key in changes:
+            if changes[key]:
+                _drop_top(lines, key)
+            else:
+                _set_top(lines, key, False, ())
     if "private" in changes:
         if changes["private"]:
             _set_top(lines, "private", True, ("description", "title", "name"))
@@ -440,11 +445,12 @@ def rewrite(text: str, changes: dict) -> str:
             expected["thinking"] = changes["thinking"]
         else:
             expected.pop("thinking", None)
-    if "workspace_prompt" in changes:
-        if changes["workspace_prompt"]:
-            expected.pop("workspace_prompt", None)
-        else:
-            expected["workspace_prompt"] = False
+    for key in ("workspace_prompt", "ideas"):
+        if key in changes:
+            if changes[key]:
+                expected.pop(key, None)
+            else:
+                expected[key] = False
     if "private" in changes:
         if changes["private"]:
             expected["private"] = True
@@ -490,7 +496,7 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
     if unknown:
         raise _bad(f"unknown field `{unknown[0]}`; send base, title, description, model, "
                    "thinking, context, workspace_prompt, subagents, subagents_depth, "
-                   "look, private, dry_run or push")
+                   "look, private, ideas, dry_run or push")
     base = body.get("base")
     if not isinstance(base, str) or not base:
         raise _bad("`base` must be the `hash` the settings were read with")
@@ -517,6 +523,8 @@ def _body(body: dict) -> tuple[str, dict, bool, bool]:
         raise _bad("`context` must be a list of paths")
     if "workspace_prompt" in sent and not isinstance(sent["workspace_prompt"], bool):
         raise _bad("`workspace_prompt` must be true or false")
+    if "ideas" in sent and not isinstance(sent["ideas"], bool):
+        raise _bad("`ideas` must be true or false")
     if "private" in sent and not isinstance(sent["private"], bool):
         raise _bad("`private` must be true or false")
     if "subagents" in sent and sent["subagents"] is not None \
@@ -580,7 +588,8 @@ def _field_of(message: str, changed: list[str]) -> str | None:
                          ("workspace_prompt", ("`workspace_prompt`",)),
                          ("subagents", ("`subagents.enabled`", "`subagents`")),
                          ("subagents_depth", ("`subagents.max_depth`",)),
-                         ("look", ("`look`", "`look.")), ("private", ("`private`",))):
+                         ("look", ("`look`", "`look.")), ("private", ("`private`",)),
+                         ("ideas", ("`ideas`",))):
         if any(mark in message for mark in marks):
             return field if field in changed else None
     return None

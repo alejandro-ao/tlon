@@ -83,9 +83,10 @@ def add(directory: str | Path, push: bool = True) -> manifest.Agent:
 
 
 def uncommitted(name: str) -> list[str]:
-    """Files in a home agent's folder that git doesn't have: changed, untracked or ignored."""
+    """Files in a home agent's folder that git doesn't have: changed, untracked or ignored
+    (not tlon's own `.tlon/`)."""
     result = home.git("status", "--porcelain", "--ignored", "--", str(home_agents()[name]),
-                      cwd=paths.home())
+                      f":(exclude){home_agents()[name] / paths.OWN}", cwd=paths.home())
     return [line[3:] for line in result.stdout.splitlines()] if result else []
 
 

@@ -37,7 +37,7 @@ def collect(name: str | None = None, now: datetime | None = None) -> dict:
     known = registry.load()
     if name is not None and name not in known:
         raise AgentError(f"unknown agent {name!r}; see `tlon ls`")
-    history = runs.history()
+    history = runs.history(ideas=True)
     try:
         exe = scheduler.executable()
     except AgentError:
@@ -60,11 +60,13 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         return {"name": name, "title": name, "path": str(path), "health": "invalid",
                 "problems": [str(exc)], "look": parts, "look_saved": saved,
                 "has_mission": home.has_mission(path)}
-    mine = [r for r in history if r.get("agent") == name]
+    everything = [r for r in history if r.get("agent") == name]
+    # A run that only asks for ideas isn't its work: it counts in the week's tokens alone.
+    mine = [r for r in everything if r.get("mode") != runs.IDEAS]
     recent = [run_summary(r, now) for r in reversed(mine[-RECENT_RUNS:])]
     jobs = [_job(agent, job, mine, now, exe, job in paused) for job in sorted(agent.jobs)]
     git = git_status(agent.path)
-    week = _totals([run_summary(r, now) for r in mine
+    week = _totals([run_summary(r, now) for r in everything
                     if _parse(r["started_at"]) >= now - timedelta(days=7)])
     running = any(run_summary(r, now, read_log=False)["status"] == "running"
                   for r in mine if "exit_code" not in r)
@@ -106,6 +108,7 @@ def _agent(name: str, path: Path, history: list[dict], now: datetime, exe: str |
         "git": git,
         "context": [_file(agent.path, f) for f in agent.loaded],
         "workspace_prompt": agent.workspace_prompt,
+        "ideas": agent.ideas,
         "backup": backup,
         "skills": _skills(agent, owners),
     }
@@ -283,6 +286,7 @@ def _skills(agent: Agent, owners: dict[str, list[str]] | None = None) -> list[di
 
 def _totals(summaries: list[dict]) -> dict:
     usages = [s.get("usage", {}) for s in summaries]
+    summaries = [s for s in summaries if s["mode"] != runs.IDEAS]
     return {
         "runs": len(summaries),
         "failed": sum(s["status"] in ("failed", "lost") for s in summaries),

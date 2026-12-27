@@ -8,6 +8,9 @@ def home() -> Path:
     return Path(os.environ.get("TLON_HOME") or Path.home() / ".tlon").expanduser()
 
 
+OWN = ".tlon"  # tlon's own folder inside an agent's: never the agent's work, never in git
+
+
 def agents_dir() -> Path:
     return home() / "agents"
 

@@ -11,8 +11,8 @@ import os
 from pathlib import Path
 
 # Tau's IGNORED_FILE_COMPLETION_DIRS.
-SKIP = frozenset({".git", ".hg", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tau", ".tox",
-                  ".venv", "__pycache__", "build", "dist", "node_modules"})
+SKIP = frozenset({".git", ".hg", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tau", ".tlon",
+                  ".tox", ".venv", "__pycache__", "build", "dist", "node_modules"})
 SCAN_LIMIT = 20_000  # entries looked at, at most: an agent folder is small
 DEFAULT_LIMIT, MAX_LIMIT = 50, 200
 
