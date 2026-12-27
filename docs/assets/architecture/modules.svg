@@ -49,6 +49,7 @@
   <text x="188" y="272" class="m">changes  titles</text>
   <text x="188" y="290" class="m">search</text>
   <text x="188" y="308" class="m">agenthome</text>
+  <text x="188" y="326" class="m">ideas</text>
   <text x="188" y="364" class="s">history, views</text>
   <rect x="326" y="188" width="148" height="188" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
   <text x="340" y="212" class="h">Jobs, backups</text>
@@ -82,8 +83,8 @@
   <rect x="30" y="414" width="740" height="56" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
   <text x="46" y="438" class="m">paths</text>
   <text x="46" y="458" class="s">every location, from TLON_HOME</text>
-  <text x="330" y="438" class="m">prompts/workspace.md</text>
-  <text x="330" y="458" class="s">the workspace prompt</text>
+  <text x="330" y="438" class="m">prompts/</text>
+  <text x="330" y="458" class="s">tlon's own instructions</text>
   <text x="560" y="438" class="m">templates/</text>
   <text x="560" y="458" class="s">files for tlon new</text>
 

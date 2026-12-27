@@ -191,6 +191,23 @@ Run one task headless, then print the agent's final answer. The run is recorded 
 | `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
 | `--dry-run` | Print the harness command and stop. |
 
+### `tlon run <name> --ideas`
+
+Ask the agent for up to three [ideas](../guides/everyday.md#let-an-agent-suggest-what-to-ask) for what to ask it next, and nothing else: it's told to change nothing, and it's stopped after 5 minutes. They replace the ones on the agent's page. "New ideas" in the apps does the same.
+
+```console
+$ tlon run content-bot --ideas
+- Plan next week's posts (Nothing is scheduled after Thursday.)
+```
+
+It uses the agent's own model, on Tau with `--thinking low`. It isn't a conversation: `tlon runs` lists it as `ideas`, but `tlon resume`, `tlon search` and `tlon status` don't know it, except that its tokens count in the week's. It fails if the agent leaves no ideas to read, if one is going already, or with `ideas = false` in its `agent.toml`.
+
+| Option | |
+| --- | --- |
+| `--json` | Print `{"run_id", "agent", "harness", "exit_code", "ideas"}`, with [`ideas`](api.md#ideas) as the API has them. |
+| `--harness {tau,pi,claude}` | Use a different harness than the manifest's. |
+| `--dry-run` | Print the harness command and stop. |
+
 ### `tlon resume <run>`
 
 Continue an earlier run's conversation, using the harness that started it. `<run>` is a run id, a unique prefix of one, or `last`.
@@ -216,7 +233,7 @@ Chats can't be retried (continue them with `tlon resume`), and neither can a one
 
 ### `tlon runs [name]`
 
-List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume` or the job name, with `(retry)` for an automatic retry and `(catch-up)` for a scheduled run that ran late), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
+List recent runs, oldest first: id, agent, kind (`chat`, `run`, `resume`, `ideas` or the job name, with `(retry)` for an automatic retry and `(catch-up)` for a scheduled run that ran late), harness, start time and exit code (`running` if it hasn't finished, `lost` if it never recorded an end and its process is gone or 12 hours have passed).
 
 | Option | |
 | --- | --- |
