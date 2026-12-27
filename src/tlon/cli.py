@@ -334,7 +334,9 @@ def cmd_chat(args, extra) -> int:
     before = set(harness.sessions(agent))
 
     def discover() -> str | None:
-        return next((s for s in harness.sessions(agent) if s not in before), None)
+        # Not one a run made meanwhile: a job's, or a "New ideas" run's from the app.
+        others = before | {r.get("session_id") for r in runs.history(ideas=True)}
+        return next((s for s in harness.sessions(agent) if s not in others), None)
 
     return _interactive(agent, harness.name, run_id, None, cmd, discover, mode="chat")
 

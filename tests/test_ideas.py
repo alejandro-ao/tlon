@@ -520,6 +520,16 @@ def test_a_new_ideas_run_shows_nowhere_but_in_the_history(world, capfd):
     assert cli.main(["runs"]) == 0 and "ideas" in capfd.readouterr().out
 
 
+def test_a_chat_in_the_terminal_does_not_take_its_session(world, monkeypatch, capfd):
+    def sessions(self, agent):
+        return ["ideas-1", "chat-1"] if world.argv() else []
+
+    monkeypatch.setattr(harnesses.Tau, "sessions", sessions)
+    runs.start("ideas-1", agent="demo", harness="tau", session_id="ideas-1", mode="ideas")
+    assert cli.main(["chat", "demo"]) == 0
+    assert [r["session_id"] for r in runs.history()] == ["chat-1"]
+
+
 def test_one_that_is_going_does_not_make_the_agent_busy(world, call):  # noqa: F811
     runs.start("mine", agent="demo", harness="tau", session_id="mine", mode="ideas")
     assert status.collect("demo")["agents"][0]["health"] != "running"
