@@ -8,12 +8,13 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Protocol
 
-from tlon import AgentError, paths, subagents, threads
+from tlon import AgentError, paths, subagents, suggestions, threads
 from tlon.manifest import Agent
 
 NAMES = ("tau", "pi", "claude")
@@ -114,7 +115,8 @@ def _events(output: str):
 
 def pi_usage(output: str) -> dict:
     """Usage from a Pi-style event stream (Tau, pi): each finished assistant message carries
-    its model and that call's tokens and cost; each subagent's end (Tau), what it spent."""
+    its model and that call's tokens and cost; each subagent's end and suggested message
+    (Tau), what it spent."""
     model, tokens, cost = None, 0, 0.0
     for event in _events(output):
         if event.get("type") == "extension_event" and event.get("extension") == "subagents" \
@@ -124,6 +126,12 @@ def pi_usage(output: str) -> dict:
             cost += spent["cost_usd"] or 0.0
             continue
         message = event.get("message")
+        if event.get("type") == "response" and event.get("command") == "suggest_prompt" \
+                and isinstance(event.get("data"), dict):  # a chat's suggested next message
+            usage = event["data"].get("usage") or {}
+            tokens += usage.get("totalTokens") or 0
+            cost += (usage.get("cost") or {}).get("total") or 0.0
+            continue
         if event.get("type") != "message_end" or not isinstance(message, dict):
             continue
         if message.get("role") != "assistant":
@@ -567,6 +575,16 @@ class Pi:
         return threads.steps(self.messages(text))
 
 
+SUGGEST_FLAG = "--prompt-suggestions"
+
+
+@functools.lru_cache(maxsize=8)
+def _claude_help(path: str, mtime_ns: int, size: int) -> str:
+    """`claude --help`, asked once per installed version."""
+    return subprocess.run([path, "--help"], capture_output=True, text=True, timeout=10,
+                          stdin=subprocess.DEVNULL).stdout
+
+
 class Claude:
     """Claude Code. It reads neither AGENTS.md nor `.agents/skills`, so the context files
     (AGENTS.md first, unless there is a CLAUDE.md) go in the system prompt, and the skills
@@ -585,6 +603,19 @@ class Claude:
     STREAM = ("-p", "--input-format", "stream-json", "--output-format", "stream-json",
               "--verbose", "--include-partial-messages", "--replay-user-messages",
               "--permission-prompts", "none", "--disallowedTools", "AskUserQuestion")
+
+    def suggests(self) -> bool:
+        """Whether the installed version can suggest your next message: an older one won't
+        start with a flag it doesn't know."""
+        found = shutil.which(self.name)
+        if not found:
+            return False
+        try:
+            path = os.path.realpath(found)
+            stat = os.stat(path)
+            return SUGGEST_FLAG in _claude_help(path, stat.st_mtime_ns, stat.st_size)
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return False
 
     def model_settings(self) -> list[Path]:
         return []  # a chat's model switch stays in its process
@@ -640,7 +671,8 @@ class Claude:
         session Claude Code saved, else `--session-id` (tlon picks the id of a new one)."""
         session_id = session_id or str(uuid.uuid4())
         saved = self.session_file(session_id) is not None
-        return [*self._base(agent), *self.STREAM,
+        suggest = [SUGGEST_FLAG] if self.suggests() and suggestions.enabled() else []
+        return [*self._base(agent), *self.STREAM, *suggest,
                 "--resume" if saved else "--session-id", session_id]
 
     def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:

@@ -69,6 +69,7 @@ from tlon import (
     skills,
     status,
     subagents,
+    suggestions,
     taumodels,
     threads,
     titles,
@@ -1517,7 +1518,7 @@ def body_limit(parts: list[str]) -> int:
     return MAX_BODY
 
 
-def put(parts: list[str], body: dict, query: dict):
+def put(parts: list[str], body: dict, query: dict, chats: Chats):
     """The JSON for a PUT under /api/v1."""
     match parts:
         case ["agents", name, "files"]:
@@ -1535,12 +1536,13 @@ def put(parts: list[str], body: dict, query: dict):
         case ["backups", "key"]:
             return save_key(body)
         case ["settings"]:
-            unknown = sorted(set(body) - {"subagents", "scoped_models"})
+            unknown = sorted(set(body) - {"subagents", "suggestions", "scoped_models"})
             if unknown:
-                raise BadRequest(f"unknown field `{unknown[0]}`; send subagents or "
-                                 "scoped_models")
-            if "subagents" in body and not isinstance(body["subagents"], bool):
-                raise BadRequest("`subagents` must be true or false")
+                raise BadRequest(f"unknown field `{unknown[0]}`; send subagents, suggestions "
+                                 "or scoped_models")
+            for key in ("subagents", "suggestions"):
+                if key in body and not isinstance(body[key], bool):
+                    raise BadRequest(f"`{key}` must be true or false")
             models = body.get("scoped_models")
             if "scoped_models" in body and (not isinstance(models, list) or not all(
                     manifest.is_model(m) for m in models)):
@@ -1548,6 +1550,10 @@ def put(parts: list[str], body: dict, query: dict):
             try:
                 if "subagents" in body:
                     subagents.set_default(body["subagents"])
+                if "suggestions" in body:
+                    suggestions.set_enabled(body["suggestions"])
+                    for chat in chats.all():
+                        chat.suggestions_switched()
                 if "scoped_models" in body:
                     scoped.set_for_all(models)
             except context.Refused as exc:
@@ -1562,6 +1568,7 @@ def app_settings() -> dict:
     harness = registry.defaults().get("harness", "tau")
     return {"subagents": subagents.default_enabled(),
             "subagents_depth": subagents.DEFAULT_DEPTH,
+            "suggestions": suggestions.enabled(),
             "scoped_models": scoped.for_all(),
             "harness": harness if harness in harnesses.NAMES else "tau",
             "harnesses": list(harnesses.NAMES)}
@@ -1911,7 +1918,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if started[0][:1] == ["remote"]:
             return self._remote(started[0][1:])
-        self._answer(200, lambda: put(started[0], self._body(started[0]), started[1]))
+        self._answer(200, lambda: put(started[0], self._body(started[0]), started[1],
+                                       self.chats))
 
     def do_PATCH(self):
         started = self._start()

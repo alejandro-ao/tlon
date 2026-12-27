@@ -35,6 +35,7 @@ from tlon import (
     runs,
     search,
     subagents,
+    suggestions,
     titles,
 )
 
@@ -241,6 +242,14 @@ class Chat:
         self.started_at: str | None = None  # when the current process started
         self._untitled = False  # its next message names the conversation (set once started)
         self._naming = False  # waiting for the harness's name for the session (`sessionName`)
+        # What you might send next, shown in apps' empty message box. `_turn` is the finished
+        # turn one may still come for: anything that makes it stale clears it (`_unsuggest`).
+        self.suggestion: str | None = None
+        self._turn: object | None = None
+        self._clean = False  # a turn began, and had no error or Stop so far
+        self._queued = False  # messages wait for the agent
+        self._followers = 0  # event streams open on this chat
+        self._pausing = threading.Lock()
         self.log = runs.log_path(self.agent.name, self.id)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self._spawn(cmd, log_mode="w")
@@ -255,6 +264,8 @@ class Chat:
             self._auto = fingerprints.auto_snapshot(self.agent)  # never fails
             # A new conversation takes the name the harness gives it (see `say`).
             self._untitled = not session_id or not self._has_turns(session_id)
+            if self._untitled:  # (Tau calls no model for a conversation with nothing in it)
+                self.driver.check_suggestions()
             recalled = None  # the level picked in this conversation, if its session forgets
             if thinking is None and session_id and not self.driver.keeps_thinking:
                 thinking = recalled = chosen_thinking(session_id)
@@ -316,6 +327,7 @@ class Chat:
                 self.proc = proc
                 self.started_at = _now()
                 self._stderr = ""
+                self._queued = self._clean = False
                 self.driver.reset()
         if closed:
             _stop(proc)
@@ -453,6 +465,7 @@ class Chat:
                 raise self._stopped()
             self._wait_idle(name)
             self.activity = time.monotonic()
+            self._unsuggest()
             yield
         finally:
             self.activity = time.monotonic()
@@ -540,6 +553,7 @@ class Chat:
             raise AgentError("empty message")
         self.activity = time.monotonic()
         with self._shared(REPLY_TIMEOUT):
+            self._unsuggest()
             kind = self.driver.say(text, images or [])
         with self._cond:
             first, self._untitled = self._untitled, False
@@ -597,6 +611,60 @@ class Chat:
             search.changed()
             self._emit({"type": "title", "title": title})
 
+    # Suggested next messages
+
+    def _unsuggest(self) -> None:
+        """The suggestion no longer applies, nor does one still being made."""
+        with self._cond:
+            self._turn = None
+            if self.suggestion is not None:
+                self.suggestion = None
+                self._emit({"type": "suggestion", "text": None})
+
+    def _turn_over(self) -> None:
+        """The agent is done: a suggestion may come for this turn, unless it had an error or
+        a Stop, messages are queued, or subagents still run."""
+        with self._cond:
+            clean, self._clean = self._clean, False
+            if clean and not self._queued and not self.driver.delegating \
+                    and not self.running_subagents():
+                self._turn = object()
+
+    def _suggest_soon(self, text: str | None = None) -> None:
+        turn = self._turn
+        if turn is not None:  # (the reader calls this: it can't wait for an answer)
+            threading.Thread(target=self._suggest, args=(turn, text), daemon=True).start()
+
+    def _suggest(self, turn: object, text: str | None = None) -> None:
+        """Suggest `text` (Claude Code's), else what Tau answers, unless the turn it's for is
+        over with by then. Requests skip the gate, so nothing waits for them."""
+        try:
+            if not suggestions.enabled() \
+                    or (self.driver.context()["percent"] or 0) > suggestions.FULL:
+                return
+            if text is None:
+                text = self.driver.suggest(lambda: self._turn is turn)
+        except AgentError:
+            return
+        text = suggestions.plain(text)
+        with self._cond:
+            if text is not None and self._turn is turn:
+                self.suggestion = text
+                self._emit({"type": "suggestion", "text": text})
+
+    def suggestions_switched(self) -> None:
+        """The setting changed: an open chat follows it at once."""
+        if not suggestions.enabled():
+            self._unsuggest()
+        threading.Thread(target=self._pause_suggestions, daemon=True).start()
+
+    def _pause_suggestions(self) -> None:
+        with self._pausing:  # in turn, each with the setting as it is by then
+            try:
+                self.driver.pause_suggestions(not suggestions.enabled())
+            except AgentError:
+                pass  # it keeps making them: `_suggest` drops them
+
     def _has_turns(self, session_id: str) -> bool:
         """Whether a saved session already has a message of yours, not counting tlon's
         commands such as a model switch (True if unsure, or if its file is gone but tlon
@@ -624,6 +692,7 @@ class Chat:
         # The chat first, then the switch lock: a command holding the chat takes it too.
         with self._shared(REPLY_TIMEOUT), _SWITCH, _kept(self.harness.model_settings()):
             found = self.driver.set_model(provider, model)
+            self._unsuggest()
         self.model = found or {"provider": provider, "id": model, "name": model}
         runs.note(self.id, model_choice=f"{self.model['provider'] or provider}/"
                                        f"{self.model['id']}")
@@ -641,6 +710,7 @@ class Chat:
         compaction only once it's done, so nothing is half saved). Returns
         `{"stopped": "compact"}` then, else `{}`."""
         self.activity = time.monotonic()
+        self._clean = False
         with self._gate:
             compacting = self._holder == "compact"
             if compacting:
@@ -822,7 +892,22 @@ class Chat:
                 return False
             if out["type"] == "busy":
                 self.busy = out["busy"]
+                if self.busy:
+                    self._unsuggest()
+                    self._clean = True
+                else:
+                    self._turn_over()
+            elif out["type"] == "error":
+                self._clean = False
+            elif out["type"] == "queue":
+                self._queued = bool(out["steering"] or out["follow_up"])
+        if out["type"] == "suggestion":  # Claude Code's
+            self._suggest_soon(out["text"])
+            return True
         self._emit(self._track(out))
+        if out["type"] == "busy" and self._followers and self.driver.asks_suggestions \
+                and self.driver.can_suggest:
+            self._suggest_soon()
         return True
 
     def _end(self) -> None:
@@ -830,6 +915,7 @@ class Chat:
         with self._cond:
             ended, self._ended = self._ended, True
         if not ended:
+            self._unsuggest()
             self._emit({"type": "closed"})
         self.close()
 
@@ -892,13 +978,19 @@ class Chat:
 
     def stream(self, after: int = 0, heartbeat: float = 15.0) -> Iterator[list[dict]]:
         """Batches of events as they come; an empty batch every `heartbeat` seconds."""
-        while True:
-            batch = self.wait(after, heartbeat)
-            if batch:
-                after = batch[-1]["seq"]
-            yield batch
-            if self.closed and not self._newer(after):
-                return
+        with self._cond:
+            self._followers += 1
+        try:
+            while True:
+                batch = self.wait(after, heartbeat)
+                if batch:
+                    after = batch[-1]["seq"]
+                yield batch
+                if self.closed and not self._newer(after):
+                    return
+        finally:
+            with self._cond:
+                self._followers -= 1
 
     # Ending
 
@@ -915,7 +1007,9 @@ class Chat:
                 usage = self.harness.usage(self.log.read_text(encoding="utf-8"))
             except OSError:
                 usage = {}
-            runs.end(self.id, code, **({"usage": usage} if usage else {}))
+            suggested = self.driver.suggested
+            runs.end(self.id, code, **({"usage": usage} if usage else {}),
+                     **({"suggestions": suggested} if any(suggested.values()) else {}))
 
     def info(self) -> dict:
         before = self._context
@@ -931,7 +1025,7 @@ class Chat:
                 "context_read": fingerprints.read(before, now),
                 "context_auto": fingerprints.auto(auto, auto_now),
                 "subagents_enabled": self.subagents_enabled,
-                "subagents": self.running_subagents(),
+                "subagents": self.running_subagents(), "suggestion": self.suggestion,
                 "capabilities": self.capabilities(), "account": self.driver.account,
                 **self.tools()}
 
@@ -939,6 +1033,7 @@ class Chat:
         """What the chat offers, for apps to show only what works."""
         return {"commands": list(self.commands), "attachments": True,
                 "images": self.driver.images, "subagents": self.harness.name == "tau",
+                "suggestions": self.driver.can_suggest,
                 "thinking": {"label": self.driver.thinking_label, "levels": list(self.levels)}}
 
     def running_subagents(self) -> list[dict]:

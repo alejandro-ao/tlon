@@ -75,6 +75,7 @@
   <text x="644" y="290" class="m">settings</text>
   <text x="644" y="308" class="m">subagents</text>
   <text x="644" y="326" class="m">defaults  scoped</text>
+  <text x="644" y="344" class="m">suggestions</text>
   <text x="644" y="364" class="s">agent.toml, adapters</text>
 
   <!-- helpers -->
