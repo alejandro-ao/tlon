@@ -90,11 +90,11 @@ The objects `tlon status --json` prints: `name` (the id: it never changes), `tit
 Three more keys, which an agent whose `agent.toml` doesn't load (`invalid`) has too:
 
 ```json
-{"look": {"color": "blue", "top": "plain", "eyes": "open", "mouth": "smile", "hands": "wave", "extra": "book"},
+{"look": {"color": "yellow", "shape": "pebble", "top": "party hat", "extra": "book"},
  "look_saved": true, "has_mission": false}
 ```
 
-- `look` is how to draw the agent: always all six [parts](agent-toml.md#look), the saved ones over the ones tlon works out from its name and description. `look_saved` says whether its `agent.toml` has a `[look]` with any part. For an invalid agent, it's the saved look if that can still be read, else the worked-out one. A part can be one your app doesn't know: draw another in its place.
+- `look` is how to draw the agent: always all four [parts](agent-toml.md#look), the saved ones over the ones tlon works out from its name and description. The `eyes`, `mouth` and `hands` of an older look are there too, as saved, if its `agent.toml` has them; don't count on them. `look_saved` says whether its `agent.toml` has a `[look]` with any part. For an invalid agent, it's the saved look if that can still be read, else the worked-out one. A part can be one your app doesn't know: draw another in its place.
 - `has_mission` is `false` while `MISSION.md` is still what `tlon new` writes without a mission (comments and the heading don't count), and `null` when the agent has no `MISSION.md` to read.
 
 ### An agent's Home
@@ -1494,7 +1494,7 @@ From there, bytes go both ways as they are, until either side closes, the app st
 {"name": "reading-buddy", "title": "Reading Buddy", "description": "Keeps my reading list",
  "mission": "Summarise what I saved this week, every Sunday.", "harness": "tau",
  "model": "huggingface/moonshotai/Kimi-K3", "thinking": "high", "dream": true,
- "look": {"color": "teal", "top": "cap", "eyes": "happy", "mouth": "laugh", "hands": "wave", "extra": "book"}}
+ "look": {"color": "teal", "shape": "drop", "top": "cap", "extra": "book"}}
 ```
 
 Only `name` is required: lowercase letters, digits and hyphens. It's the agent's id and folder name, and never changes. The rest:
@@ -1507,7 +1507,7 @@ Only `name` is required: lowercase letters, digits and hyphens. It's the agent's
 | `harness` | config.toml's `[defaults] harness`, or `tau` | `tau`, `pi` or `claude`. [tlon's settings](#tlons-settings) say which is the default. |
 | `model` | config.toml's `[defaults] models`, else the harness's | Its model, in `[models]` for its harness (Tau: `provider/id`, from [Tau's models](#taus-models)). No spaces. |
 | `thinking` | Tau's default for the model | Tau's thinking level, `thinking` in agent.toml (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Tau agents only. |
-| `look` | worked out from the name and description, in a color no other agent has while one is free | How apps draw it: all six [parts](agent-toml.md#look). Written to `[look]` either way. |
+| `look` | worked out from the name and description, in a color no other agent has while one is free | How apps draw it: all four [parts](agent-toml.md#look). Written to `[look]` either way. From an app older than `shape`: `color`, `top`, `eyes`, `mouth`, `hands` and `extra`, saved as sent. |
 | `dream` | `true` | Add the daily `dream` job, at the next free 15-minute slot from 07:00, and install it with the scheduler (launchd or systemd). |
 | `path` | `~/.tlon/agents/<name>` | Create it in this folder instead (absolute, or starting with `~/`), in its own git repository, and list it in config.toml, as `tlon new --path` does. |
 | `push` | `true` | Push the commit, as a save does: only if the branch tracks a remote, without pulling or asking for a password. |
@@ -1552,7 +1552,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
  "skills": {"path": ".agents/skills", "count": 6},
  "workspace_prompt": true, "workspace_prompt_text": "<tlon's note on where files go>",
  "subagents": null, "subagents_depth": null, "subagents_default": true,
- "look": {"color": "orange", "top": "beanie", "eyes": "open", "mouth": "smile", "hands": "hug", "extra": "pencil"},
+ "look": {"color": "pink", "shape": "star", "top": "cap", "extra": "pencil"},
  "private": false,
  "folder": "~/.tlon/agents/content-bot", "in_home": true, "git": true, "toml": "<agent.toml>"}
 ```
@@ -1563,7 +1563,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
 - `context` is the list exactly as `agent.toml` writes it. `context_files` has one entry per item: `link` when some part of the path in the agent's folder is a symlink, `shared` when the real file is outside the agent's real folder (the shared `USER.md`).
 - `skills` is the `skills` key as written and how many skills (folders with a `SKILL.md`) it has; `null` without one.
 - `subagents` is `[subagents] enabled` and `subagents_depth` its `max_depth`; `null` when unset, so the agent follows `subagents_default` (tlon's default) and 1 level.
-- `look` is the saved [`[look]`](agent-toml.md#look), with only the parts the file has, or `null` without one. [The agent's status](#agent-status) has all six parts to draw.
+- `look` is the saved [`[look]`](agent-toml.md#look), with only the parts the file has, or `null` without one. [The agent's status](#agent-status) has all four parts to draw.
 - `private` is whether its data is only [backed up](#backups) encrypted (`private`).
 - `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
@@ -1580,11 +1580,11 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
  "thinking": "high",
  "context": ["MISSION.md", "USER.md", "MEMORY.md"], "workspace_prompt": false,
  "subagents": true, "subagents_depth": 2,
- "look": {"color": "teal", "top": "cap", "eyes": "happy", "mouth": "laugh", "hands": "wave", "extra": "book"},
+ "look": {"color": "teal", "shape": "drop", "top": "cap", "extra": "book"},
  "private": true, "dry_run": false, "push": false}
 ```
 
-tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`title` and `description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `title` is trimmed; `null`, blank or the agent's `name` removes the line, so the title is the name again. Renaming never changes `name` or the folder. `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `private: true` adds `private = true`, and `false` (the default) removes the line. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`. `look` is the whole look: `[look]` ends up with exactly the parts you send, and `null` removes the table (one with comments of its own stays, empty, which counts as no look).
+tlon rewrites only those keys, keeping everything else in the file as written: comments (also a comment at the end of a value it changes), jobs, blank lines, order and line endings (CRLF stays CRLF). A key that isn't there yet goes in its usual place (`title` and `description` after `name`, `context` after `harness`, `workspace_prompt` after the last top-level key, and a new `[models]` table before the first table, such as `[jobs.dream]`). `title` is trimmed; `null`, blank or the agent's `name` removes the line, so the title is the name again. Renaming never changes `name` or the folder. `workspace_prompt: true` (the default) removes the line, and `model: null` removes `tau` from `[models]`, and the table too when nothing else is in it. `thinking` goes after `context`; `null` removes it. `private: true` adds `private = true`, and `false` (the default) removes the line. `subagents` (true, false, or `null` to follow the default) and `subagents_depth` (1 or 2, or `null`) go in a `[subagents]` table the same way, as `enabled` and `max_depth`. `look` is the whole look: `[look]` ends up with exactly the parts you send, except that a look without a `shape` (an older app's) keeps the saved one, and `null` removes the table (one with comments of its own stays, empty, which counts as no look).
 
 Some ways of writing `agent.toml` can't be edited without losing something, so they get a 400 `invalid` asking you to edit the file by hand: a value that spans lines with comments inside it (say a `context` list with a comment per item; `field` is that field), and models set on one line (`models = { tau = "…" }` or `models.tau = "…"`; `field: "model"`), or a look (`field: "look"`).
 

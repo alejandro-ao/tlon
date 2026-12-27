@@ -26,7 +26,7 @@ Create an agent from the template in `~/.tlon/agents/<name>`, commit it to the h
 
 The dream time is the first free 15-minute slot from 07:00, so agents don't dream at the same moment.
 
-The agent also gets a look, the small being tlon-app draws for it: parts worked out from its name and description, in a color your other agents don't have while one is free. They're in [`[look]`](agent-toml.md#look) in its `agent.toml`; change them there or in the app.
+The agent also gets a look, the small being tlon-app draws for it: a shape, a color and what it wears, worked out from its name and description. The color is one your other agents don't have, while one is free. They're in [`[look]`](agent-toml.md#look) in its `agent.toml`; change them there or in the app.
 
 ### `tlon add <folder>`
 
