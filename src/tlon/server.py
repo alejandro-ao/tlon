@@ -1262,7 +1262,7 @@ def create_agent(body: dict) -> dict:
     `description` (one line), `harness` (default: config.toml's,
     or tau), `model` (the harness's; default config.toml's), `thinking` (Tau agents; default
     Tau's), `dream` (default true), `path` (absolute or `~/…`; default the home's agents/
-    folder), `push` (default true) and `look` (all six parts; default: generated) are
+    folder), `push` (default true) and `look` (every part; default: generated) are
     optional. Returns the agent as `GET /agents/<name>`
     does, plus `committed`, `pushed`, `push_error` and, if launchd couldn't take its dream
     job, `warning`."""

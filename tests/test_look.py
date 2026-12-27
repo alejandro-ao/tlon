@@ -85,6 +85,15 @@ def test_manifest_keeps_parts_it_does_not_know(tmp_path):
         manifest.load(folder, text=bad)
 
 
+def test_old_parts_load_and_are_shown_as_saved(tmp_path):
+    folder = make_agent(tmp_path)
+    add_look(folder, 'top = "bow"\neyes = "wink"\nmouth = "cat"\nhands = "hug"')
+    agent = manifest.load(folder)
+    assert agent.look == {"top": "bow", "eyes": "wink", "mouth": "cat", "hands": "hug"}
+    shown = look.shown(agent.name, agent.description, agent.look)
+    assert shown == {**look.generate(agent.name, agent.description), **agent.look}
+
+
 def test_status_shows_saved_parts_over_generated_ones():
     agent, _ = create.create("reading-buddy", dream=False, description="Keeps my reading list")
     file = agent.path / "agent.toml"
@@ -153,6 +162,13 @@ def test_api_creates_with_a_look(call):  # noqa: F811
     assert data["look"]["color"] != "teal"
     _, everyone = call("GET", "/status")
     assert {a["name"]: a["look"] for a in everyone["agents"]}["drawn"] == WHOLE
+
+
+def test_api_creates_with_a_look_from_an_older_app(call):  # noqa: F811
+    code, data = call("POST", "/agents", {"name": "drawn", "look": OLD})
+    assert code == 201, data
+    assert toml("drawn")["look"] == OLD  # no shape written: the one its name gives is shown
+    assert data["look"] == {**OLD, "shape": look.generate("drawn")["shape"]}
 
 
 @pytest.mark.parametrize("value, message", [

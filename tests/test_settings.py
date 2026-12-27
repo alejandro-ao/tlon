@@ -9,12 +9,23 @@ import stat
 import subprocess
 import sys
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from tests.test_cli import make_agent
-from tlon import AgentError, create, harnesses, manifest, paths, registry, server, taumodels
+from tlon import (
+    AgentError,
+    create,
+    harnesses,
+    look,
+    manifest,
+    paths,
+    registry,
+    server,
+    taumodels,
+)
 
 TOKEN = "secret-token"
 
@@ -835,8 +846,10 @@ def test_title_for_any_harness(api, env, tmp_path):
     assert settings(api, "pia")["title"] == "Pi helper"
 
 
-LOOK = {"color": "teal", "top": "beanie", "eyes": "wink", "mouth": "cat", "hands": "wave",
-        "extra": "none"}
+LOOK = {"color": "teal", "shape": "gem", "top": "beanie", "extra": "none"}
+# What an app from before `shape` sends.
+OLD_LOOK = {"color": "pink", "top": "bunny ears", "eyes": "wink", "mouth": "cat",
+            "hands": "wave", "extra": "book"}
 
 
 def test_look_is_added_changed_and_removed(api, env, agent):
@@ -904,6 +917,64 @@ prompt = "Dream"
     assert settings(api, "ext")["look"] is None
 
 
+def test_a_look_from_an_older_app_keeps_the_saved_shape(api, env, agent):
+    file = agent / "agent.toml"
+
+    def save(value):
+        code, data = put(api, {"base": settings(api)["hash"], "look": value})
+        assert code == 200, data
+        return data["changes"]
+
+    assert save(OLD_LOOK) == ["look"]  # no shape saved: none written
+    assert settings(api)["look"] == tomllib.loads(file.read_text())["look"] == OLD_LOOK
+    shown = api("GET", "/api/v1/agents/demo")[1]["look"]
+    assert shown == {**OLD_LOOK, "shape": look.generate("demo")["shape"]}
+    save(LOOK)
+    assert save(OLD_LOOK) == ["look"]
+    assert manifest.load(agent).look == {**OLD_LOOK, "shape": "gem"}
+    assert save(OLD_LOOK) == []  # nothing new, though it was sent without the shape
+    assert save(None) == ["look"] and settings(api)["look"] is None  # the shape goes too
+
+
+def test_a_look_from_a_newer_app_replaces_the_old_parts(api, env, tmp_path):
+    folder = make_agent(tmp_path / "x", """\
+name = "ext"  # mine
+
+[look]
+# picked together
+color = "red"  # my favourite
+top = "bow"
+eyes = "wink"  # winks
+mouth = "cat"
+hands = "wave"
+extra = "none"
+
+# every morning
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream"
+""")
+    registry.add(folder)
+    assert settings(api, "ext")["look"]["top"] == "bow"  # as saved
+    code, data = put(api, {"base": settings(api, "ext")["hash"], "look": LOOK}, "ext")
+    assert code == 200, data
+    assert (folder / "agent.toml").read_text() == """\
+name = "ext"  # mine
+
+[look]
+# picked together
+color = "teal"  # my favourite
+top = "beanie"
+extra = "none"
+shape = "gem"
+
+# every morning
+[jobs.dream]
+schedule = "daily 07:00"
+prompt = "Dream"
+"""
+
+
 def test_look_for_any_harness_and_refusals(api, env, tmp_path):
     pi = make_agent(tmp_path / "pi-agent", 'name = "pia"\nharness = "pi"\n')
     registry.add(pi)
@@ -928,6 +999,6 @@ def test_look_conflicts(api, env, agent):
     code, data = put(api, {"base": base, "look": LOOK})
     assert (code, data["reason"], data["overlap"]) == (409, "changed", False)
     assert put(api, {"base": settings(api)["hash"], "look": LOOK})[0] == 200
-    code, data = put(api, {"base": base, "look": {**LOOK, "eyes": "big"}})
+    code, data = put(api, {"base": base, "look": {**LOOK, "shape": "egg"}})
     assert (code, data["reason"], data["overlap"]) == (409, "changed", True)
     assert manifest.load(agent, text=file.read_text()).look == LOOK
