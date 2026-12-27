@@ -1,9 +1,12 @@
-"""An agent's look: the small being apps draw for it, as six named parts.
+"""An agent's look: the small being apps draw for it, as four named parts.
 
 `[look]` in agent.toml keeps the parts (`check`): their *shape* only, never a list of values,
 so a part a newer app knows can't make an agent invalid. An agent without one is shown with a
 look generated from its name and description (`generate`), always the same one, and nothing is
 written to it. `tlon new` writes a generated look to the new agent's agent.toml.
+
+Looks used to have `eyes`, `mouth` and `hands` too, and no `shape`. Those are still read, saved
+and returned as written (`OLD`), for the files and the apps that have them, never generated.
 
 The generator must match tlon-app's exactly: both are tested against the same cases
 (`tests/fixtures/look-vectors.json`), so never change what it returns for a name.
@@ -16,17 +19,16 @@ from pathlib import Path
 
 from tlon import AgentError
 
-COLORS = ("orange", "pink", "red", "purple", "blue", "teal", "green")
+COLORS = ("orange", "pink", "red", "purple", "blue", "teal", "green", "yellow")
 # What the generator picks from, in its order.
 PARTS = {
     "color": COLORS,
-    "top": ("bear ears", "cat ears", "bunny ears", "beanie", "cap", "party hat", "sprout", "bow",
-            "curl", "plain"),
-    "eyes": ("open", "happy", "big", "wink"),
-    "mouth": ("laugh", "smile", "grin", "tongue", "cat"),
-    "hands": ("hug", "wave", "cheeks", "together"),
+    "shape": ("ball", "cube", "gem", "drop", "star", "wave", "pebble", "egg"),
+    "top": ("plain", "beanie", "cap", "party hat", "sprout", "bow tie", "moustache", "monocle"),
 }
-KEYS = (*PARTS, "extra")
+OLD = ("eyes", "mouth", "hands")
+WHOLE = (*PARTS, "extra")
+KEYS = (*WHOLE, *OLD)
 # What the agent holds or wears, from the first of these its name or description matches.
 JOBS = tuple((re.compile(rf"\b({words})", re.IGNORECASE | re.ASCII), extra) for words, extra in (
     ("financ|budget|bank|invoice|tax|account|ledger", "glasses"),
@@ -51,6 +53,13 @@ def hash32(text: str) -> int:
     return h ^ (h >> 15)
 
 
+def _one_lens(parts: dict[str, str]) -> dict[str, str]:
+    """Glasses leave no room for a generated monocle."""
+    if parts["extra"] == "glasses" and parts["top"] == "monocle":
+        return {**parts, "top": "plain"}
+    return parts
+
+
 def generate(name: str, description: str = "", taken: Iterable[str] = (),
              shuffle: int = 0) -> dict[str, str]:
     """The look of an agent with this name and description: the first one whose colour isn't
@@ -63,7 +72,7 @@ def generate(name: str, description: str = "", taken: Iterable[str] = (),
     def turn(n: int) -> dict[str, str]:
         parts = {part: values[hash32(f"{seed}/{n}/{part}") % len(values)]
                  for part, values in PARTS.items()}
-        return {**parts, "extra": extra}
+        return _one_lens({**parts, "extra": extra})
 
     return next((found for n in range(TURNS) if (found := turn(n))["color"] not in taken),
                 turn(0))
@@ -71,26 +80,29 @@ def generate(name: str, description: str = "", taken: Iterable[str] = (),
 
 def check(value, whole: bool = False) -> dict[str, str]:
     """A look as agent.toml keeps it, in the parts' order; with `whole`, every part must be
-    there. AgentError if it isn't one."""
+    there (or, from an app older than `shape`, all six it knows). AgentError if it isn't one."""
     if not isinstance(value, dict):
         raise AgentError("`look` must be a table of parts")
     unknown = sorted(set(value) - set(KEYS))
     if unknown:
         raise AgentError(f"`look` has unknown keys: {', '.join(unknown)} (its parts are "
-                         f"{', '.join(KEYS)})")
+                         f"{', '.join(WHOLE)})")
     for part in KEYS:
         if part in value and not (isinstance(value[part], str) and VALUE.fullmatch(value[part])):
             raise AgentError(f"`look.{part}` must be a part's name: lowercase letters, digits "
                              "and spaces, 24 characters at most")
-    missing = [part for part in KEYS if part not in value]
+    missing = [part for part in WHOLE if part not in value]
+    if missing == ["shape"] and all(part in value for part in OLD):
+        missing = []
     if whole and missing:
         raise AgentError(f"`look` needs every part; missing: {', '.join(missing)}")
     return {part: value[part] for part in KEYS if part in value}
 
 
 def shown(name: str, description: str, saved: dict[str, str]) -> dict[str, str]:
-    """All six parts apps draw: the saved ones over the generated ones."""
-    return {**generate(name, description), **saved}
+    """The look apps draw: the saved parts (old ones too) over the generated ones."""
+    parts = {**generate(name, description), **saved}
+    return parts if "top" in saved else _one_lens(parts)
 
 
 def of_folder(name: str, folder: Path) -> tuple[dict[str, str], bool]:

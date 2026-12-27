@@ -11,11 +11,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "blue",
-    "top": "plain",
-    "eyes": "open",
-    "mouth": "smile",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "pebble",
+    "top": "party hat",
     "extra": "book"
    }
   },
@@ -25,17 +23,173 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "orange",
-    "top": "bow",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "wave",
+    "color": "pink",
+    "shape": "wave",
+    "top": "monocle",
     "extra": "book"
    }
   },
   {
    "id": "reading-buddy",
    "description": "",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "yellow",
+    "shape": "pebble",
+    "top": "party hat",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "green",
+    "shape": "gem",
+    "top": "cap",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "reading-buddy",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "yellow",
+    "shape": "gem",
+    "top": "bow tie",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Keeps my reading list",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "star",
+    "top": "monocle",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "orange",
+    "shape": "pebble",
+    "top": "moustache",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Keeps my reading list",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "shape": "cube",
+    "top": "bow tie",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "yellow",
+    "shape": "pebble",
+    "top": "party hat",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "yellow",
+    "shape": "wave",
+    "top": "beanie",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Plans trips and calendars",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "pink",
+    "shape": "cube",
+    "top": "sprout",
+    "extra": "magnifier"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Drafts posts",
+   "taken": [],
+   "shuffle": 1,
+   "look": {
+    "color": "yellow",
+    "shape": "drop",
+    "top": "plain",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "news-scout",
+   "description": "Plans trips and calendars",
    "taken": [
     "orange",
     "blue",
@@ -44,188 +198,8 @@
    "shuffle": 0,
    "look": {
     "color": "pink",
-    "top": "bunny ears",
-    "eyes": "happy",
-    "mouth": "tongue",
-    "hands": "together",
-    "extra": "book"
-   }
-  },
-  {
-   "id": "reading-buddy",
-   "description": "Drafts posts",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal"
-   ],
-   "shuffle": 3,
-   "look": {
-    "color": "green",
-    "top": "plain",
-    "eyes": "wink",
-    "mouth": "cat",
-    "hands": "together",
-    "extra": "pencil"
-   }
-  },
-  {
-   "id": "reading-buddy",
-   "description": "Plans trips and calendars",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal",
-    "green"
-   ],
-   "shuffle": 2,
-   "look": {
-    "color": "orange",
-    "top": "cat ears",
-    "eyes": "happy",
-    "mouth": "laugh",
-    "hands": "hug",
-    "extra": "book"
-   }
-  },
-  {
-   "id": "trip-planner",
-   "description": "Keeps my reading list",
-   "taken": [],
-   "shuffle": 0,
-   "look": {
-    "color": "purple",
-    "top": "bow",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "cheeks",
-    "extra": "book"
-   }
-  },
-  {
-   "id": "trip-planner",
-   "description": "Plans trips and calendars",
-   "taken": [],
-   "shuffle": 1,
-   "look": {
-    "color": "green",
-    "top": "bunny ears",
-    "eyes": "big",
-    "mouth": "tongue",
-    "hands": "together",
-    "extra": "calendar"
-   }
-  },
-  {
-   "id": "trip-planner",
-   "description": "Keeps my reading list",
-   "taken": [
-    "orange",
-    "blue",
-    "green"
-   ],
-   "shuffle": 0,
-   "look": {
-    "color": "purple",
-    "top": "bow",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "cheeks",
-    "extra": "book"
-   }
-  },
-  {
-   "id": "trip-planner",
-   "description": "FINANCE helper",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal"
-   ],
-   "shuffle": 3,
-   "look": {
-    "color": "green",
-    "top": "beanie",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "wave",
-    "extra": "glasses"
-   }
-  },
-  {
-   "id": "trip-planner",
-   "description": "Drafts posts",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal",
-    "green"
-   ],
-   "shuffle": 2,
-   "look": {
-    "color": "blue",
-    "top": "bow",
-    "eyes": "wink",
-    "mouth": "laugh",
-    "hands": "together",
-    "extra": "pencil"
-   }
-  },
-  {
-   "id": "news-scout",
-   "description": "Plans trips and calendars",
-   "taken": [],
-   "shuffle": 0,
-   "look": {
-    "color": "green",
+    "shape": "cube",
     "top": "sprout",
-    "eyes": "happy",
-    "mouth": "tongue",
-    "hands": "together",
-    "extra": "magnifier"
-   }
-  },
-  {
-   "id": "news-scout",
-   "description": "Drafts posts",
-   "taken": [],
-   "shuffle": 1,
-   "look": {
-    "color": "orange",
-    "top": "cap",
-    "eyes": "wink",
-    "mouth": "grin",
-    "hands": "together",
-    "extra": "pencil"
-   }
-  },
-  {
-   "id": "news-scout",
-   "description": "Plans trips and calendars",
-   "taken": [
-    "orange",
-    "blue",
-    "green"
-   ],
-   "shuffle": 0,
-   "look": {
-    "color": "red",
-    "top": "beanie",
-    "eyes": "big",
-    "mouth": "laugh",
-    "hands": "hug",
     "extra": "magnifier"
    }
   },
@@ -242,11 +216,9 @@
    ],
    "shuffle": 3,
    "look": {
-    "color": "green",
-    "top": "sprout",
-    "eyes": "wink",
-    "mouth": "cat",
-    "hands": "hug",
+    "color": "yellow",
+    "shape": "wave",
+    "top": "plain",
     "extra": "magnifier"
    }
   },
@@ -264,11 +236,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "teal",
-    "top": "bear ears",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "together",
+    "color": "yellow",
+    "shape": "cube",
+    "top": "beanie",
     "extra": "glasses"
    }
   },
@@ -278,11 +248,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "party hat",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "cheeks",
+    "color": "pink",
+    "shape": "wave",
+    "top": "plain",
     "extra": "glasses"
    }
   },
@@ -293,10 +261,8 @@
    "shuffle": 1,
    "look": {
     "color": "green",
-    "top": "bow",
-    "eyes": "happy",
-    "mouth": "smile",
-    "hands": "cheeks",
+    "shape": "star",
+    "top": "plain",
     "extra": "glasses"
    }
   },
@@ -310,11 +276,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "party hat",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "cheeks",
+    "color": "pink",
+    "shape": "wave",
+    "top": "plain",
     "extra": "glasses"
    }
   },
@@ -331,11 +295,9 @@
    ],
    "shuffle": 3,
    "look": {
-    "color": "green",
-    "top": "bow",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "cheeks",
+    "color": "yellow",
+    "shape": "drop",
+    "top": "beanie",
     "extra": "glasses"
    }
   },
@@ -353,11 +315,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "green",
-    "top": "bunny ears",
-    "eyes": "open",
-    "mouth": "smile",
-    "hands": "cheeks",
+    "color": "yellow",
+    "shape": "pebble",
+    "top": "cap",
     "extra": "glasses"
    }
   },
@@ -367,11 +327,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "teal",
+    "color": "red",
+    "shape": "wave",
     "top": "sprout",
-    "eyes": "open",
-    "mouth": "tongue",
-    "hands": "together",
     "extra": "glasses"
    }
   },
@@ -381,11 +339,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "teal",
-    "top": "bow",
-    "eyes": "happy",
-    "mouth": "tongue",
-    "hands": "wave",
+    "color": "red",
+    "shape": "ball",
+    "top": "beanie",
     "extra": "none"
    }
   },
@@ -399,11 +355,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "teal",
+    "color": "red",
+    "shape": "wave",
     "top": "sprout",
-    "eyes": "open",
-    "mouth": "tongue",
-    "hands": "together",
     "extra": "glasses"
    }
   },
@@ -421,10 +375,8 @@
    "shuffle": 3,
    "look": {
     "color": "green",
-    "top": "plain",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "hug",
+    "shape": "ball",
+    "top": "sprout",
     "extra": "calendar"
    }
   },
@@ -442,11 +394,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "blue",
-    "top": "party hat",
-    "eyes": "open",
-    "mouth": "smile",
-    "hands": "cheeks",
+    "color": "yellow",
+    "shape": "gem",
+    "top": "beanie",
     "extra": "book"
    }
   },
@@ -456,11 +406,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "plain",
-    "eyes": "wink",
-    "mouth": "tongue",
-    "hands": "cheeks",
+    "color": "orange",
+    "shape": "gem",
+    "top": "beanie",
     "extra": "none"
    }
   },
@@ -469,73 +417,65 @@
    "description": "Keeps my reading list",
    "taken": [],
    "shuffle": 1,
-   "look": {
-    "color": "green",
-    "top": "beanie",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "together",
-    "extra": "book"
-   }
-  },
-  {
-   "id": "a",
-   "description": "",
-   "taken": [
-    "orange",
-    "blue",
-    "green"
-   ],
-   "shuffle": 0,
-   "look": {
-    "color": "teal",
-    "top": "plain",
-    "eyes": "wink",
-    "mouth": "tongue",
-    "hands": "cheeks",
-    "extra": "none"
-   }
-  },
-  {
-   "id": "a",
-   "description": "Drafts posts",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal"
-   ],
-   "shuffle": 3,
-   "look": {
-    "color": "green",
-    "top": "cat ears",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "wave",
-    "extra": "pencil"
-   }
-  },
-  {
-   "id": "a",
-   "description": "Plans trips and calendars",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal",
-    "green"
-   ],
-   "shuffle": 2,
    "look": {
     "color": "purple",
-    "top": "bow",
-    "eyes": "happy",
-    "mouth": "tongue",
-    "hands": "together",
+    "shape": "ball",
+    "top": "monocle",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "a",
+   "description": "",
+   "taken": [
+    "orange",
+    "blue",
+    "green"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "yellow",
+    "shape": "gem",
+    "top": "party hat",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "a",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "yellow",
+    "shape": "egg",
+    "top": "beanie",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "a",
+   "description": "Plans trips and calendars",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "yellow",
+    "shape": "ball",
+    "top": "cap",
     "extra": "calendar"
    }
   },
@@ -545,11 +485,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "cap",
-    "eyes": "big",
-    "mouth": "grin",
-    "hands": "together",
+    "color": "purple",
+    "shape": "pebble",
+    "top": "moustache",
     "extra": "book"
    }
   },
@@ -559,11 +497,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "green",
-    "top": "cat ears",
-    "eyes": "wink",
-    "mouth": "cat",
-    "hands": "hug",
+    "color": "pink",
+    "shape": "drop",
+    "top": "party hat",
     "extra": "calendar"
    }
   },
@@ -577,11 +513,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "cap",
-    "eyes": "big",
-    "mouth": "grin",
-    "hands": "together",
+    "color": "purple",
+    "shape": "pebble",
+    "top": "moustache",
     "extra": "book"
    }
   },
@@ -599,10 +533,8 @@
    "shuffle": 3,
    "look": {
     "color": "green",
-    "top": "curl",
-    "eyes": "happy",
-    "mouth": "smile",
-    "hands": "together",
+    "shape": "ball",
+    "top": "beanie",
     "extra": "glasses"
    }
   },
@@ -620,11 +552,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "orange",
-    "top": "party hat",
-    "eyes": "happy",
-    "mouth": "cat",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "wave",
+    "top": "cap",
     "extra": "pencil"
    }
   },
@@ -634,11 +564,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "red",
-    "top": "beanie",
-    "eyes": "big",
-    "mouth": "grin",
-    "hands": "cheeks",
+    "color": "teal",
+    "shape": "gem",
+    "top": "monocle",
     "extra": "calendar"
    }
   },
@@ -648,11 +576,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "orange",
-    "top": "bunny ears",
-    "eyes": "happy",
-    "mouth": "tongue",
-    "hands": "wave",
+    "color": "teal",
+    "shape": "gem",
+    "top": "plain",
     "extra": "pencil"
    }
   },
@@ -666,11 +592,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "red",
-    "top": "beanie",
-    "eyes": "big",
-    "mouth": "grin",
-    "hands": "cheeks",
+    "color": "teal",
+    "shape": "gem",
+    "top": "monocle",
     "extra": "calendar"
    }
   },
@@ -688,10 +612,8 @@
    "shuffle": 3,
    "look": {
     "color": "green",
-    "top": "plain",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "hug",
+    "shape": "ball",
+    "top": "beanie",
     "extra": "calendar"
    }
   },
@@ -709,11 +631,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "purple",
-    "top": "bow",
-    "eyes": "happy",
-    "mouth": "grin",
-    "hands": "cheeks",
+    "color": "yellow",
+    "shape": "cube",
+    "top": "plain",
     "extra": "glasses"
    }
   },
@@ -723,11 +643,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "blue",
+    "color": "pink",
+    "shape": "ball",
     "top": "sprout",
-    "eyes": "happy",
-    "mouth": "smile",
-    "hands": "cheeks",
     "extra": "pencil"
    }
   },
@@ -737,11 +655,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "orange",
-    "top": "cat ears",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "hug",
+    "color": "purple",
+    "shape": "pebble",
+    "top": "beanie",
     "extra": "glasses"
    }
   },
@@ -755,11 +671,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "red",
+    "color": "pink",
+    "shape": "ball",
     "top": "sprout",
-    "eyes": "open",
-    "mouth": "smile",
-    "hands": "cheeks",
     "extra": "pencil"
    }
   },
@@ -776,11 +690,9 @@
    ],
    "shuffle": 3,
    "look": {
-    "color": "green",
-    "top": "cat ears",
-    "eyes": "happy",
-    "mouth": "laugh",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "drop",
+    "top": "monocle",
     "extra": "headphones"
    }
   },
@@ -798,11 +710,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "red",
-    "top": "curl",
-    "eyes": "open",
-    "mouth": "cat",
-    "hands": "hug",
+    "color": "yellow",
+    "shape": "cube",
+    "top": "plain",
     "extra": "headphones"
    }
   },
@@ -812,11 +722,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "red",
-    "top": "curl",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "wave",
+    "color": "orange",
+    "shape": "ball",
+    "top": "sprout",
     "extra": "glasses"
    }
   },
@@ -826,11 +734,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "pink",
+    "color": "teal",
+    "shape": "ball",
     "top": "party hat",
-    "eyes": "wink",
-    "mouth": "smile",
-    "hands": "hug",
     "extra": "glasses"
    }
   },
@@ -844,11 +750,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "red",
-    "top": "curl",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "wave",
+    "color": "teal",
+    "shape": "pebble",
+    "top": "plain",
     "extra": "glasses"
    }
   },
@@ -865,11 +769,9 @@
    ],
    "shuffle": 3,
    "look": {
-    "color": "green",
-    "top": "bear ears",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "together",
+    "color": "yellow",
+    "shape": "star",
+    "top": "beanie",
     "extra": "glasses"
    }
   },
@@ -887,11 +789,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "blue",
-    "top": "sprout",
-    "eyes": "wink",
-    "mouth": "laugh",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "egg",
+    "top": "cap",
     "extra": "glasses"
    }
   },
@@ -901,11 +801,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "sprout",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "wave",
+    "color": "orange",
+    "shape": "egg",
+    "top": "moustache",
     "extra": "none"
    }
   },
@@ -915,11 +813,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "pink",
-    "top": "beanie",
-    "eyes": "wink",
-    "mouth": "cat",
-    "hands": "hug",
+    "color": "orange",
+    "shape": "gem",
+    "top": "party hat",
     "extra": "book"
    }
   },
@@ -933,11 +829,9 @@
    ],
    "shuffle": 0,
    "look": {
-    "color": "teal",
-    "top": "sprout",
-    "eyes": "big",
-    "mouth": "cat",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "wave",
+    "top": "cap",
     "extra": "none"
    }
   },
@@ -955,10 +849,8 @@
    "shuffle": 3,
    "look": {
     "color": "green",
-    "top": "beanie",
-    "eyes": "big",
-    "mouth": "grin",
-    "hands": "together",
+    "shape": "gem",
+    "top": "monocle",
     "extra": "pencil"
    }
   },
@@ -976,11 +868,9 @@
    ],
    "shuffle": 2,
    "look": {
-    "color": "red",
-    "top": "beanie",
-    "eyes": "happy",
-    "mouth": "smile",
-    "hands": "wave",
+    "color": "yellow",
+    "shape": "pebble",
+    "top": "bow tie",
     "extra": "calendar"
    }
   },
@@ -990,11 +880,9 @@
    "taken": [],
    "shuffle": 0,
    "look": {
-    "color": "blue",
-    "top": "bunny ears",
-    "eyes": "big",
-    "mouth": "smile",
-    "hands": "together",
+    "color": "green",
+    "shape": "drop",
+    "top": "sprout",
     "extra": "book"
    }
   },
@@ -1004,11 +892,9 @@
    "taken": [],
    "shuffle": 1,
    "look": {
-    "color": "red",
-    "top": "plain",
-    "eyes": "open",
-    "mouth": "smile",
-    "hands": "wave",
+    "color": "green",
+    "shape": "ball",
+    "top": "beanie",
     "extra": "calendar"
    }
   },
@@ -1020,40 +906,164 @@
     "blue",
     "green"
    ],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "shape": "gem",
+    "top": "monocle",
+    "extra": "book"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "FINANCE helper",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal"
+   ],
+   "shuffle": 3,
+   "look": {
+    "color": "yellow",
+    "shape": "drop",
+    "top": "plain",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "Drafts posts",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green"
+   ],
+   "shuffle": 2,
+   "look": {
+    "color": "yellow",
+    "shape": "star",
+    "top": "sprout",
+    "extra": "pencil"
+   }
+  },
+  {
+   "id": "home-lab",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "ball",
+    "top": "plain",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "chef",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "yellow",
+    "shape": "cube",
+    "top": "monocle",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "garden",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "red",
+    "shape": "gem",
+    "top": "plain",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "my-agent-42",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "drop",
+    "top": "sprout",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "coach",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "star",
+    "top": "bow tie",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "weather",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "pink",
+    "shape": "wave",
+    "top": "sprout",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "code-reviewer",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "teal",
+    "shape": "pebble",
+    "top": "moustache",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "tutor",
+   "description": "",
+   "taken": [],
    "shuffle": 0,
    "look": {
     "color": "purple",
-    "top": "cap",
-    "eyes": "open",
-    "mouth": "grin",
-    "hands": "hug",
-    "extra": "book"
+    "shape": "egg",
+    "top": "sprout",
+    "extra": "none"
    }
   },
   {
-   "id": "my-agent-42",
-   "description": "FINANCE helper",
-   "taken": [
-    "orange",
-    "pink",
-    "red",
-    "purple",
-    "blue",
-    "teal"
-   ],
-   "shuffle": 3,
+   "id": "shop-list",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
    "look": {
-    "color": "green",
-    "top": "curl",
-    "eyes": "wink",
-    "mouth": "grin",
-    "hands": "hug",
-    "extra": "glasses"
+    "color": "blue",
+    "shape": "egg",
+    "top": "moustache",
+    "extra": "none"
    }
   },
   {
-   "id": "my-agent-42",
-   "description": "Drafts posts",
+   "id": "chef",
+   "description": "",
    "taken": [
     "orange",
     "pink",
@@ -1063,14 +1073,95 @@
     "teal",
     "green"
    ],
-   "shuffle": 2,
+   "shuffle": 0,
    "look": {
-    "color": "blue",
-    "top": "party hat",
-    "eyes": "happy",
-    "mouth": "laugh",
-    "hands": "together",
-    "extra": "pencil"
+    "color": "yellow",
+    "shape": "cube",
+    "top": "monocle",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "chef",
+   "description": "",
+   "taken": [
+    "orange",
+    "pink",
+    "red",
+    "purple",
+    "blue",
+    "teal",
+    "green",
+    "yellow"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "yellow",
+    "shape": "cube",
+    "top": "monocle",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "chef",
+   "description": "",
+   "taken": [
+    "yellow"
+   ],
+   "shuffle": 0,
+   "look": {
+    "color": "orange",
+    "shape": "pebble",
+    "top": "bow tie",
+    "extra": "none"
+   }
+  },
+  {
+   "id": "ledger",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "pink",
+    "shape": "wave",
+    "top": "plain",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "star",
+    "top": "monocle",
+    "extra": "calendar"
+   }
+  },
+  {
+   "id": "trip-planner",
+   "description": "Keeps the budget",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "green",
+    "shape": "star",
+    "top": "plain",
+    "extra": "glasses"
+   }
+  },
+  {
+   "id": "chef",
+   "description": "Bank statements",
+   "taken": [],
+   "shuffle": 0,
+   "look": {
+    "color": "yellow",
+    "shape": "cube",
+    "top": "plain",
+    "extra": "glasses"
    }
   }
  ]
