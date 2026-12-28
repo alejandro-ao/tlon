@@ -798,6 +798,21 @@ class Claude:
 ADAPTERS: dict[str, Harness] = {"tau": Tau(), "pi": Pi(), "claude": Claude()}
 
 
+_FOUND: dict[tuple[str, str], Path] = {}  # session files, by harness and session id
+
+
+def saved_session(name: str | None, session_id: str) -> Path | None:
+    """The session's file (`session_file`), remembered while it's there: finding it looks in
+    every folder the harness has, too much for lists asked for every few seconds."""
+    file = _FOUND.get((name or "", session_id))
+    if file is None or not file.exists():
+        adapter = ADAPTERS.get(name or "")
+        file = adapter.session_file(session_id) if adapter else None
+        if file is not None:
+            _FOUND[name, session_id] = file
+    return file
+
+
 def get(name: str) -> Harness:
     if name not in NAMES:
         raise AgentError(f"unknown harness {name!r} (known: {', '.join(NAMES)})")

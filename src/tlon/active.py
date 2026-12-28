@@ -297,7 +297,7 @@ def _words(message: dict) -> str:
     return "".join(p["text"] or "" for p in message["parts"] if p["type"] == "text")
 
 
-_SCANS: dict[tuple[str, str], tuple[Path, _Scan]] = {}
+_SCANS: dict[Path, _Scan] = {}
 _SCANS_LOCK = threading.Lock()
 
 
@@ -305,24 +305,20 @@ def forget() -> None:
     """Drop what was read of session files (tests, whose homes come and go)."""
     with _SCANS_LOCK:
         _SCANS.clear()
+        harnesses._FOUND.clear()
 
 
 def _scan(harness: str | None, session_id: str, before: float = 0.0) -> _Scan | bool | None:
     """The conversation's session file, read as far as it goes now; None if there's none, and
     False (without reading it) if it hasn't changed since `before`."""
-    adapter = harnesses.ADAPTERS.get(harness or "")
-    if adapter is None:
+    file = harnesses.saved_session(harness, session_id)
+    if file is None:
         return None
     with _SCANS_LOCK:
         try:
-            file, scan = _SCANS.get((harness, session_id), (None, None))
-            if file is None or not file.exists():
-                file, scan = adapter.session_file(session_id), _Scan(harness)
-                if file is None:
-                    return None
-                _SCANS[harness, session_id] = file, scan
             if file.stat().st_mtime <= before:
                 return False
+            scan = _SCANS.setdefault(file, _Scan(harness))
             scan.update(file)
             return copy.copy(scan)  # another request may read on meanwhile
         except OSError:
@@ -414,7 +410,7 @@ def _delegated(run: dict, start: float, now: float) -> float | None:
     """Since when subagents work in the background of a terminal's Tau conversation."""
     if run.get("harness") != "tau":
         return None
-    file = _SCANS.get(("tau", run["session_id"]), (None,))[0]
+    file = harnesses.saved_session("tau", run["session_id"])
     going = [at for s in subagents.listing(file) if s["status"] in subagents.ACTIVE
              and (at := threads.seconds(s["created_at"])) and at >= start
              and now - at < RUN_LIMIT]

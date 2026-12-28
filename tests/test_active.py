@@ -462,7 +462,7 @@ def test_a_long_session_is_read_from_its_end(demo, monkeypatch):
     chat.says("There.", at=-30)
     run(start=-901)
     assert row()["last"]["text"] == "There."
-    scan = active._SCANS["tau", "s1"][1]
+    scan = active._SCANS[chat.file]
     assert 1 < len(scan.sent) < 100 and abs(scan.began - (time.time() - 90)) < 2
 
 

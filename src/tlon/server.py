@@ -233,14 +233,20 @@ def _states(chats: Chats | None):
     folders left out of its texts, as in an agent's ideas."""
     said = active.load()
     held = {c.session_id: c for c in chats.all()} if chats else {}
-    folders = functools.cache(_folder_of)
+    folders = functools.cache(lambda name: tuple(_folder_of(name)))
 
     def state(group: list[dict]) -> dict:
         name = group[0].get("agent")
         return active.view(group, said, held.get(group[0]["session_id"]), _why_failed,
-                           lambda text: scrub(text, *folders(name), others=False))
+                           lambda text: _shown(text, folders(name), paths.home()))
 
     return state
+
+
+@functools.lru_cache(maxsize=512)
+def _shown(text: str, folders: tuple, home: Path) -> str:
+    """A text `scrub`bed of folders only, kept for the next time the list is asked for."""
+    return scrub(text, *folders, others=False)
 
 
 def _title(custom: dict, first: dict, session_id: str) -> dict:
@@ -257,8 +263,7 @@ def _auto_title(first: dict, session_id: str) -> tuple[str, str]:
     name in the harness's index and its first message are read only when needed."""
     named = opening = ""
     if titles.needs_name(first) or titles.needs_opening(first):
-        harness = harnesses.ADAPTERS.get(first.get("harness") or "")
-        file = harness.session_file(session_id) if harness else None
+        file = harnesses.saved_session(first.get("harness"), session_id)
         named = titles.saved_name(first, session_id, file) if file else ""
         if titles.needs_opening(first, named):
             opening = _opening(first.get("harness"), session_id, file)
