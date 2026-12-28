@@ -476,9 +476,10 @@ def _last(group: list[dict], scan: _Scan | None, newest: float, why) -> dict:
         run = next((r for r in reversed(group) if _typed(r) is not False), group[-1])
         last = {"kind": "reply", "text": "", "at": (threads.seconds(run.get("ended_at"))
                                                     or _start(run))}
-    run = next((r for r in reversed(group) if _headless(r)), None)
-    if run and run.get("exit_code") not in (None, 0, 130) and newest <= (_end(run) or 0.0) \
-            and last["at"] <= (_end(run) or 0.0) and last["kind"] != "failed":
+    # (Runs are kept to the second, so one you wrote in after it has the last word.)
+    run = next((r for r in reversed(group) if _headless(r) or _typed(r)), None)
+    if run and _headless(run) and run.get("exit_code") not in (None, 0, 130) \
+            and max(newest, last["at"]) <= (_end(run) or 0.0) and last["kind"] != "failed":
         last = {"kind": "failed", "at": max(last["at"], threads.seconds(run["ended_at"])),
                 "text": why(run) if why else f"exit {run['exit_code']}"}
     return last

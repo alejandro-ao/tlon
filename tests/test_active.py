@@ -189,6 +189,13 @@ def test_a_failed_message_from_the_terminal_says_why(demo, tmp_path):
     assert abs(secs(found["state_at"]) - (time.time() - 5)) < 2
 
 
+def test_a_message_right_after_a_failure_isnt_that_failure(demo):
+    Session("tau").you(at=-9).says(at=-8).you("again", at=-0.2)
+    run("r1", start=-10, end=-1, code=1, mode="resume", prompt="go on")
+    run("r2", start=-1, end=0, via="api", sent=True)
+    assert row()["last"]["kind"] == "stopped"
+
+
 # What changes nothing
 
 
