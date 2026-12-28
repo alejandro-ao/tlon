@@ -41,7 +41,7 @@
   <rect x="50" y="242" width="460" height="94" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
   <text x="64" y="264" class="h" style="font-size:13px">Next to it, ignored by git</text>
   <text x="64" y="288" class="m">runs.jsonl   logs/   paused.json</text>
-  <text x="64" y="308" class="m">titles.json  .cache/</text>
+  <text x="64" y="308" class="m">titles.json  active.json  .cache/</text>
   <text x="64" y="327" class="s">run history, logs and caches: machine-local</text>
 
   <!-- external agent -->

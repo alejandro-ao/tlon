@@ -136,6 +136,8 @@ tlon resume 7d0e4b11     # reopen that conversation in the harness
 tlon resume last -p "…"  # or add a message to it headless
 ```
 
+In the apps, a conversation you wrote in stays **active** until you mark it done. When the agent finishes a reply, it's your turn; reading it changes nothing. Write in a done conversation, from an app or the terminal, and it's active again. Jobs' conversations aren't counted unless you write in them or keep them as active.
+
 A session belongs to the harness that started it, so resuming always uses the same harness.
 
 Headless runs save the harness's complete output (every message and tool call) as a log file, so you can see what an unattended run did.
