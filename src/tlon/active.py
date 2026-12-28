@@ -1,4 +1,5 @@
-"""Which conversations still expect something from you: `working`, your `turn`, or `done`.
+"""Which conversations still expect something from you (`working`, your `turn`, or `done`), and
+which of those you haven't read.
 
 A conversation you wrote in is your turn from the end of the agent's last turn until you say
 it's done; a message you send makes it active again. What you said is kept in `active.json` in
@@ -11,6 +12,12 @@ its process is gone.
 `active.json` is `{"since", "chats": {session id: {"done": bool, "at"}}}`. `since` is a day
 before the file was made, and never moves: a conversation that ended before it counts as done.
 `done: false` is one you moved back to active, or a job's you kept.
+
+Your turn is also `unread` until an app says you've read it. That's another file, `read.json`,
+`{"since", "chats": {session id: {"unread": bool, "at"}}}`: you read the conversation up to
+`at`, or, with `unread: true`, marked it as unread then. `since` is when the file was made:
+what ended before it counts as read. (It isn't in `active.json`, because an older tlon still
+running, in a terminal say, would write that one back without it.)
 
 A session file can be huge (hundreds of MB) and lists are asked for every few seconds, so
 `_Scan` starts from the file's end and then reads only what was added.
@@ -37,17 +44,21 @@ CHECK = 64  # bytes before where the last read stopped, to tell an added-to file
 RUN_LIMIT = 12 * 3600  # seconds a headless run counts as going, as `status.RUNNING_LIMIT`
 QUIET = 30 * 60  # … and a terminal's turn whose session file says nothing new
 PAUSE = 2 * 60  # … and one whose last entry doesn't say whether more comes
-NONE = {"state": None, "state_at": None, "last": None}
+NONE = {"state": None, "state_at": None, "last": None, "unread": False}
+
+# The files, each with what it keeps about a conversation, and how long before it's made its
+# `since` is
+FILES = {"active": ("done", FIRST), "read": ("unread", timedelta())}
 
 # Control characters, line separators, text direction overrides, half characters
 BAD = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
-# What you said (`active.json`)
+# What you said (`active.json`) and read (`read.json`)
 
 
-def _file() -> Path:
-    return paths.home() / "active.json"
+def _file(name: str) -> Path:
+    return paths.home() / f"{name}.json"
 
 
 def _stamp(at: float) -> str:
@@ -58,65 +69,84 @@ def _iso(at: float) -> str:
     return datetime.fromtimestamp(at, UTC).isoformat(timespec="milliseconds")
 
 
-def _read() -> dict:
-    """`{"since": seconds, "chats": {session id: (done, seconds)}}`. ValueError if the file
+def _read(name: str) -> dict:
+    """`{"since": seconds, "chats": {session id: (flag, seconds)}}`. ValueError if the file
     isn't one of ours."""
-    data = json.loads(_file().read_text(encoding="utf-8"))
+    data = json.loads(_file(name).read_text(encoding="utf-8"))
     since = threads.seconds(data.get("since")) if isinstance(data, dict) else None
     chats = data.get("chats") if since is not None else None
     if not isinstance(chats, dict):
-        raise ValueError("not a list of active chats")
+        raise ValueError("not a list of chats")
+    flag = FILES[name][0]
     return {"since": since, "chats": {
-        sid: (m["done"], threads.seconds(m.get("at")) or 0.0) for sid, m in chats.items()
-        if isinstance(m, dict) and isinstance(m.get("done"), bool)}}
+        sid: (m[flag], threads.seconds(m.get("at")) or 0.0) for sid, m in chats.items()
+        if isinstance(m, dict) and isinstance(m.get(flag), bool)}}
 
 
-def _write(data: dict) -> None:
+def _write(name: str, data: dict) -> None:
     """Holding the lock: replace the file, so readers never see half of one."""
-    file = _file()
-    temp = file.with_name(f".active.{os.getpid()}.{threading.get_ident()}.tmp")
+    file, flag = _file(name), FILES[name][0]
+    temp = file.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
     temp.write_text(json.dumps({"since": _stamp(data["since"]), "chats": {
-        sid: {"done": done, "at": _stamp(at)} for sid, (done, at) in data["chats"].items()}},
+        sid: {flag: value, "at": _stamp(at)} for sid, (value, at) in data["chats"].items()}},
         indent=2) + "\n", encoding="utf-8")
     os.replace(temp, file)
 
 
-def _read_or_make(now: float) -> dict:
+def _new(name: str, now: float) -> dict:
+    return {"since": now - FILES[name][1].total_seconds(), "chats": {}}
+
+
+def _read_or_make(name: str, now: float) -> dict:
     """Holding the lock: the file, made if there's none (one that can't be read as ours is put
     aside)."""
     try:
-        return _read()
+        return _read(name)
     except FileNotFoundError:
         pass
     except ValueError:
-        os.replace(_file(), _file().with_name("active.json.bad"))
-    data = {"since": now - FIRST.total_seconds(), "chats": {}}
-    _write(data)
+        os.replace(_file(name), _file(name).with_name(f"{name}.json.bad"))
+    data = _new(name, now)
+    _write(name, data)
     return data
 
 
-def load() -> dict:
-    """What you said about each conversation. The first time, this fixes `since`."""
+def load(name: str = "active") -> dict:
+    """What you said about each conversation, or, of `read`, how far you read it. The first
+    time, this fixes `since`."""
     now = datetime.now(UTC).timestamp()
     try:
         try:
-            return _read()
+            return _read(name)
         except (FileNotFoundError, ValueError):
-            with jobs._locked("active"):
-                return _read_or_make(now)
+            with jobs._locked(name):
+                return _read_or_make(name, now)
     except OSError:  # a home that can't be written now: say it without keeping it
-        return {"since": now - FIRST.total_seconds(), "chats": {}}
+        return _new(name, now)
 
 
 def mark(session_id: str, done: bool | None, at: float) -> None:
     """Keep what you said at that time; None forgets it. Other processes may be writing too."""
     with jobs._locked("active"):
-        data = _read_or_make(at)
+        data = _read_or_make("active", at)
         if done is None:
             data["chats"].pop(session_id, None)
         else:
             data["chats"][session_id] = (done, at)
-        _write(data)
+        _write("active", data)
+
+
+def read(session_id: str, unread: bool, at: float) -> None:
+    """Keep that you read the conversation up to then (never less far than before), or marked
+    it as unread then."""
+    with jobs._locked("read"):
+        data = _read_or_make("read", at)
+        was = data["chats"].get(session_id)
+        if not unread and was and not was[0]:
+            at = max(at, was[1])
+        if was != (unread, at):
+            data["chats"][session_id] = (unread, at)
+            _write("read", data)
 
 
 def sent(session_id: str) -> None:
@@ -417,11 +447,24 @@ def _delegated(run: dict, start: float, now: float) -> float | None:
     return min(going, default=None)
 
 
+def _unread(group: list[dict], seen: dict, at: float) -> bool:
+    """Whether you haven't read the turn that ended `at`. In a terminal you saw it, if you left
+    after it."""
+    unread, upto = seen["chats"].get(group[0]["session_id"], (False, 0.0))
+    if not unread and _iso(at) <= _iso(max(upto, seen["since"])):  # as apps are told it
+        return False
+    left = [end for r in group if r.get("via") != "api" and not _headless(r)
+            and r.get("exit_code") in (0, 130) and _start(r) <= at + 1
+            and (end := _end(r)) is not None and end >= at]
+    return not left or (unread and max(left) <= upto)
+
+
 def view(group: list[dict], said: dict, chat=None, why: Callable[[dict], str] | None = None,
-         show: Callable[[str], str] | None = None) -> dict:
-    """`state`, `state_at` and `last` of a conversation (its runs, oldest first). `said` is
-    `load()`'s, `chat` the open chat this server holds on it, if any. `why` says why a run
-    failed, and `show` takes what mustn't be shown out of a text."""
+         show: Callable[[str], str] | None = None, seen: dict | None = None) -> dict:
+    """`state`, `state_at`, `last` and `unread` of a conversation (its runs, oldest first).
+    `said` is `load()`'s and `seen` `load("read")`'s, `chat` the open chat this server holds on
+    it, if any. `why` says why a run failed, and `show` takes what mustn't be shown out of a
+    text."""
     session_id = group[0]["session_id"]
     done, marked = said["chats"].get(session_id, (None, 0.0))
     typed = [_typed(r) for r in group]
@@ -445,7 +488,7 @@ def view(group: list[dict], said: dict, chat=None, why: Callable[[dict], str] | 
     now = datetime.now(UTC).timestamp()
     since = _working(group, scan, now, chat)
     if since is not None:
-        return {"state": "working", "state_at": _iso(since), "last": None}
+        return {**NONE, "state": "working", "state_at": _iso(since)}
     if done and (newest or 0.0) <= marked:
         return _done(group, done, until)
     last = _last(group, scan, newest or 0.0, why)
@@ -454,7 +497,8 @@ def view(group: list[dict], said: dict, chat=None, why: Callable[[dict], str] | 
     text = plain(last["text"])
     at = _iso(last["at"])
     return {"state": "turn", "state_at": at, "last": {
-        "kind": last["kind"], "text": cut(show(text) if show else text), "at": at}}
+        "kind": last["kind"], "text": cut(show(text) if show else text), "at": at},
+        "unread": _unread(group, seen or load("read"), last["at"])}
 
 
 def _done(group: list[dict], done: bool | None, until: float) -> dict:
@@ -464,7 +508,7 @@ def _done(group: list[dict], done: bool | None, until: float) -> dict:
         times = [t for r in group for t in (_start(r), threads.seconds(r.get("ended_at")))
                  if t is not None and t <= until]
         until = max(times, default=until)
-    return {"state": "done", "state_at": _iso(until), "last": None}
+    return {**NONE, "state": "done", "state_at": _iso(until)}
 
 
 def _last(group: list[dict], scan: _Scan | None, newest: float, why) -> dict:

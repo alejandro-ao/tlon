@@ -10,11 +10,12 @@ from pathlib import Path
 from tlon import paths
 
 GITIGNORE = """\
-# Written by tlon: machine-local run history, titles, active chats, backup settings and logs.
+# Written by tlon: machine-local run history, titles, active and read chats, backups and logs.
 runs.jsonl
 paused.json
 titles.json
 active.json
+read.json
 backups.json
 logs/
 .cache/

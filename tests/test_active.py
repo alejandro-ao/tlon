@@ -523,13 +523,15 @@ def test_odd_markdown_is_quick():
 
 
 def test_it_stays_out_of_git():
-    assert "active.json" in (paths.home() / ".gitignore").read_text().splitlines()
-    assert "active.json" in home.GITIGNORE
+    for name in ("active.json", "read.json"):
+        assert name in (paths.home() / ".gitignore").read_text().splitlines()
+        assert name in home.GITIGNORE.splitlines()
 
 
 def _mark_many(first: int) -> None:
     for n in range(first, first + 20):
         active.mark(f"s{n}", True, time.time())
+        active.read(f"s{n}", False, time.time())
 
 
 def test_processes_that_write_at_once_lose_nothing():
@@ -540,8 +542,9 @@ def test_processes_that_write_at_once_lose_nothing():
         w.start()
     for w in [*writers, *threads]:
         w.join()
-    assert len(active.load()["chats"]) == 7 * 20
-    assert not list(paths.home().glob(".active.*"))
+    for name in ("active", "read"):
+        assert len(active.load(name)["chats"]) == 7 * 20
+        assert not list(paths.home().glob(f".{name}.*"))
 
 
 def test_a_broken_file_is_put_aside(demo):
@@ -693,7 +696,139 @@ def test_claude_code_from_an_app(tmp_path, monkeypatch, api):  # noqa: F811
     wait(lambda: listed(api, sid)["state"] != "working")
 
 
+# Unread
+
+
+def unread(session_id="s1", chats=None) -> bool:
+    return next(t for t in server.agent_threads("demo", chats)
+                if t["session_id"] == session_id)["unread"]
+
+
+def edit(session_id="s1", **body) -> dict:
+    return server.edit_thread(session_id, body)
+
+
+@pytest.fixture
+def seen(demo):
+    """A `read.json` made long ago: what ends from then on is unread until it's read."""
+    active._write("read", {"since": time.time() - DAY, "chats": {}})
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_reply_is_unread_until_you_read_it(seen, harness):
+    chat = Session(harness).you(at=-60).says("One", at=-50)
+    run(harness=harness, end=None, via="api", sent=True)
+    found = row()
+    assert found["state"] == "turn" and unread()
+    read = edit(unread=False, until=found["state_at"])
+    assert read["state"] == "turn" and read["unread"] is False  # active, still
+    assert row() == found and not unread()
+    # What you write, and what it says next: unread again, and reading the first isn't enough.
+    chat.you("more", at=-40).says("Two", at=-30)
+    assert unread()
+    assert edit(unread=False, until=found["state_at"])["unread"]
+    assert not edit(unread=False)["unread"]
+    # Reading less far than before changes nothing.
+    assert not edit(unread=False, until=found["state_at"])["unread"]
+
+
+def test_a_failure_and_a_stop_are_unread_too(seen):
+    Session("tau").you().fails()
+    run(via="api", sent=True)
+    Session("tau", "s2").you().stops()
+    run("r2", "s2", via="api", sent=True)
+    assert unread() and unread("s2")
+
+
+def test_marked_as_unread_until_its_read_again(seen):
+    Session("tau").you().says()
+    run(via="api", sent=True)
+    edit(unread=False)
+    assert edit(unread=True)["unread"] and edit(unread=True)["unread"] and unread()
+    assert state() == "turn"
+    assert not edit(unread=False, until=row()["state_at"])["unread"] and not unread()
+
+
+def test_done_reads_it_and_undo_can_put_it_back(seen):
+    Session("tau").you().says()
+    run(via="api", sent=True)
+    assert unread()
+    assert edit(done=True)["unread"] is False
+    assert edit(unread=True)["unread"] is False  # it isn't your turn: nothing to read
+    back = edit(done=False)
+    assert back["state"] == "turn" and not back["unread"]
+    edit(done=True)
+    back = edit(done=False, unread=True)
+    assert back["state"] == "turn" and back["unread"] and unread()
+    # Saying again that it's active reads nothing.
+    assert edit(done=False)["unread"]
+
+
+def test_only_your_turn_can_be_unread(seen, other):
+    Session("tau").you(at=-60).says(at=-50).you("more", at=-10)
+    run(end=None, **other[0])
+    assert state() == "working" and not unread()
+    assert edit(unread=True)["unread"] is False
+    run("j1", "s2", mode="run", job="daily")
+    Session("tau", "s2").you(at=-55).says(at=-50)
+    assert state("s2") is None and not unread("s2")
+    assert not edit("s2", done=False)["unread"]  # kept as active: you've just looked at it
+    assert state("s2") == "turn"
+
+
+def test_a_reply_in_a_terminal_you_left_is_read(seen, other):
+    Session("tau").you(at=-60).says(at=-50)
+    run(end=None, **other[0])
+    assert unread()  # still open: maybe you're elsewhere
+    runs._append({"event": "end", "run_id": "r1", "ended_at": iso(time.time() - 40),
+                  "exit_code": 0})
+    assert not unread()
+    assert edit(unread=True)["unread"]
+    assert not edit(unread=False)["unread"]
+    # One that was cut short (its window closed), or a message sent without staying.
+    Session("tau", "s2").you(at=-60).says(at=-50)
+    run("r2", "s2", code=-1)
+    Session("tau", "s3").you(at=-60).says(at=-50)
+    run("r3", "s3", mode="resume", prompt="go on")
+    assert unread("s2") and unread("s3")
+
+
+def test_the_first_time_everything_is_read(demo):
+    Session("tau").you(at=-60).says(at=-50)
+    run(via="api", sent=True)
+    assert state() == "turn" and not unread()
+    kept = (paths.home() / "read.json").read_text()
+    time.sleep(0.01)
+    Session("tau", "s2").you(at=0.02).says(at=0.03)
+    run("r2", "s2", start=0, end=1, via="api", sent=True)
+    assert unread("s2") and not unread()
+    assert (paths.home() / "read.json").read_text() == kept
+
+
+def test_reading_twice_writes_once(seen, monkeypatch):
+    Session("tau").you().says()
+    run(via="api", sent=True)
+    until, writes, write = row()["state_at"], [], active._write
+    monkeypatch.setattr(active, "_write", lambda *a: (writes.append(a), write(*a)))
+    for _ in range(3):
+        edit(unread=False, until=until)
+    assert len(writes) == 1
+
+
+def test_an_older_tlons_marks_leave_what_you_read(seen):
+    """One still running keeps `active.json` its own way: `read.json` isn't its."""
+    Session("tau").you().says()
+    run(via="api", sent=True)
+    edit(unread=False)
+    assert "unread" not in (paths.home() / "active.json").read_text()
+    (paths.home() / "read.json").write_text("{")
+    assert not unread() and (paths.home() / "read.json.bad").exists()
+
+
 @pytest.mark.parametrize("body, code", [
+    ({"unread": None}, 400), ({"unread": 1}, 400), ({"unread": False, "until": 5}, 400),
+    ({"unread": False, "until": "soon"}, 400), ({"unread": True, "until": iso(0)}, 400),
+    ({"until": iso(0)}, 400), ({"done": True, "until": iso(0)}, 400),
     ({}, 400), ({"done": None}, 400), ({"done": "yes"}, 400), ({"done": 1}, 400),
     ({"done": True, "title": 5}, 400), ({"done": True, "title": "x" * 201}, 400)])
 def test_what_patch_refuses(api, demo, body, code):  # noqa: F811
