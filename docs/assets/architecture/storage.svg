@@ -49,7 +49,7 @@
   <text x="446" y="154" class="m">titles.json</text>
   <text x="560" y="154" class="s">titles you set</text>
   <text x="446" y="178" class="m">active.json</text>
-  <text x="560" y="178" class="s">the chats you're done with</text>
+  <text x="560" y="178" class="s">chats done; read.json: chats read</text>
   <text x="446" y="202" class="m">backups.json</text>
   <text x="560" y="202" class="s">where backups go, last results</text>
   <text x="446" y="226" class="m">logs/&lt;agent&gt;/</text>

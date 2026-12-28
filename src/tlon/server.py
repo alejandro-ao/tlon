@@ -229,16 +229,16 @@ def agent_threads(name: str, chats: Chats | None = None) -> list[dict]:
 
 
 def _states(chats: Chats | None):
-    """A function from a conversation's runs to its `state`, `state_at` and `last`, with the
-    folders left out of its texts, as in an agent's ideas."""
-    said = active.load()
+    """A function from a conversation's runs to its `state`, `state_at`, `last` and `unread`,
+    with the folders left out of its texts, as in an agent's ideas."""
+    said, seen = active.load(), active.load("read")
     held = {c.session_id: c for c in chats.all()} if chats else {}
     folders = functools.cache(lambda name: tuple(_folder_of(name)))
 
     def state(group: list[dict]) -> dict:
         name = group[0].get("agent")
         return active.view(group, said, held.get(group[0]["session_id"]), _why_failed,
-                           lambda text: _shown(text, folders(name), paths.home()))
+                           lambda text: _shown(text, folders(name), paths.home()), seen)
 
     return state
 
@@ -733,21 +733,27 @@ def thread_undo(session_id: str, body: dict) -> dict:
 
 def edit_thread(session_id: str, body: dict, chats: Chats | None = None) -> dict:
     """PATCH /threads/<session_id>: its `title` (empty or null goes back to the automatic one),
-    whether you're `done` with it, or both: then neither changes if one can't."""
+    whether you're `done` with it, whether it's `unread` (and `until` when you read it), or
+    several: then none changes if one can't."""
     now = _now().timestamp()  # a message sent from here on counts as newer
     group = [r for r in runs.history() if r.get("session_id") == session_id]
     if not group:
         raise NotFound(f"no run recorded session {session_id!r}")
-    if "title" not in body and "done" not in body:
-        raise BadRequest("send `title`: the new title, or \"\" for the automatic one; or `done`: "
-                         "true or false")
-    if "done" in body and not isinstance(body["done"], bool):
-        raise BadRequest("`done` must be true or false")
+    if not body.keys() & {"title", "done", "unread"}:
+        raise BadRequest("send `title`: the new title, or \"\" for the automatic one; or `done` "
+                         "or `unread`: true or false")
+    for flag in ("done", "unread"):
+        if flag in body and not isinstance(body[flag], bool):
+            raise BadRequest(f"`{flag}` must be true or false")
+    until = _until(body, now)
     try:
         if "title" in body:
             titles.clean(body["title"])
         if "done" in body:
             _set_done(group, body["done"], now, chats)
+        if "unread" in body and (not body["unread"]
+                                 or _states(chats)(group)["state"] == "turn"):
+            active.read(session_id, body["unread"], until)
         if "title" in body:
             titles.rename(session_id, body["title"])
             search.changed()  # its title piece is out of date
@@ -757,18 +763,31 @@ def edit_thread(session_id: str, body: dict, chats: Chats | None = None) -> dict
             **_title(titles.custom(), group[0], session_id), **_states(chats)(group)}
 
 
+def _until(body: dict, now: float) -> float:
+    """Up to when you've read a conversation: its `state_at` as the app showed it, or now."""
+    if "until" not in body:
+        return now
+    until = threads.seconds(body["until"]) if isinstance(body["until"], str) else None
+    if until is None or body.get("unread") is not False:
+        raise BadRequest("`until` goes with `unread`: false, and is a time, as in `state_at`")
+    return min(max(until, 0.0), now)
+
+
 def _set_done(group: list[dict], done: bool, now: float, chats: Chats | None) -> None:
     """Keep that you're done with a conversation, or that it's still active, if that changes
-    anything. A job's that you kept and never wrote in goes back to no state."""
+    anything. A job's that you kept and never wrote in goes back to no state. You've read it,
+    then."""
     session_id, state = group[0]["session_id"], _states(chats)(group)["state"]
     if done and state == "working":
         raise Conflict("the agent is still working in this conversation", reason="busy")
     if done and state == "turn":
         active.mark(session_id, True if active.wrote(group) else None, now)
+        active.read(session_id, False, now)
     elif not done and not runs.unsent(group) and (state in ("done", None)
                                                   or active.load()["chats"].get(session_id,
                                                                                 (False,))[0]):
         active.mark(session_id, False, now)
+        active.read(session_id, False, now)
 
 
 def search_route(query: dict) -> dict:

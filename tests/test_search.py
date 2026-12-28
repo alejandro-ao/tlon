@@ -301,7 +301,7 @@ def test_rename_round_trip(api):
     assert code == 200 and data == {"session_id": "s1", "agent": "demo",
                                     "title": "Caching thread", "title_is_custom": True,
                                     "title_source": "custom",
-                                    **{k: data[k] for k in ("state", "state_at", "last")}}
+                                    **{k: data[k] for k in ("state", "state_at", "last", "unread")}}
     code, listed = api("GET", "/api/v1/agents/demo/threads")
     assert {t["session_id"]: (t["title"], t["title_is_custom"]) for t in listed} == {
         "s1": ("Caching thread", True), "s2": ("write the newsletter", False)}

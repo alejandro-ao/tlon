@@ -204,7 +204,13 @@ Every conversation in the run history is listed, however old, except a chat from
 - If the harness or tlon stops in the middle of a reply, it's your turn, with `kind: "stopped"`. A terminal's reply counts as `working` while its process runs and its session file has changed in the last 30 minutes.
 - The first time (there's no `active.json` yet), conversations that ended more than 24 hours ago count as done, the others as active. That's decided once: they don't become done with time.
 
-An older tlon has no `state`.
+`unread` says whether you've yet to read how that turn ended. It's `true` or `false`, and only a `turn` can be `true`: an active conversation you've read stays active.
+
+- An app says [when you've read a conversation](#mark-a-conversation-read-or-unread). Saying you're done reads it too.
+- In a terminal (`tlon chat`, `tlon resume`), you've read a reply once you leave after it.
+- The first time (there's no `read.json` yet), everything that has ended counts as read.
+
+An older tlon has no `state`, or no `unread`.
 
 `/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
 
@@ -602,7 +608,7 @@ Indexed: your messages (and the names of files you attached), the agent's notes 
  "title_is_custom": true, "title_source": "custom"}
 ```
 
-The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false` and its `title_source`). A title you set always wins over an [automatic one](#automatic-titles), also one that arrives later. The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. The response also has the conversation's `state`, `state_at` and `last`. 404 if no tlon run recorded that session.
+The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false` and its `title_source`). A title you set always wins over an [automatic one](#automatic-titles), also one that arrives later. The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. The response also has the conversation's `state`, `state_at`, `last` and `unread`. 404 if no tlon run recorded that session.
 
 ## Mark a conversation done
 
@@ -615,13 +621,27 @@ The same route, `PATCH /api/v1/threads/<session_id>`, says whether you're done w
 ```json
 {"session_id": "e7bedbcc…", "agent": "content-bot", "title": "Post ideas for today",
  "title_is_custom": false, "title_source": "model",
- "state": "done", "state_at": "2026-12-28T10:05:00.000+00:00", "last": null}
+ "state": "done", "state_at": "2026-12-28T10:05:00.000+00:00", "last": null, "unread": false}
 ```
 
 - `true`: you're done, until you [write in it again](#working-your-turn-done). While the agent works it's a 409 with `"reason": "busy"`.
 - `false`: back to active. On a job's conversation, it keeps it as active: `state` becomes `turn`. `true` then puts it back to `null` if you never wrote in it, to `done` if you did.
 
 Saying the same twice changes nothing. On a conversation without a state, `true` does nothing. `done` and `title` can come together: if one is refused, neither changes. Anything but `true` or `false` is a 400, and 404 is as for titles. It's kept in `~/.tlon/active.json`, on this machine, and [paired phones](../guides/remote.md) can do it too.
+
+## Mark a conversation read or unread
+
+The same route again. When you show a conversation, say up to where: `until` is the `state_at` you showed.
+
+```json
+{"unread": false, "until": "2026-12-28T09:36:12.480+00:00"}
+```
+
+The response is as for `done`. A reply that ended after `until` stays unread; without `until`, it's now. Reading less far than before changes nothing.
+
+`{"unread": true}` marks it as unread, until it's read again. It does nothing to a conversation that isn't your `turn`.
+
+`unread` can come with `done` and `title`. `{"done": false}` leaves a conversation read, so to undo a `done` on one that was unread, send `{"done": false, "unread": true}`. Anything but `true` or `false`, or an `until` that isn't a time or comes without `"unread": false`, is a 400. It's kept in `~/.tlon/read.json`, on this machine, so every app that shows it agrees.
 
 ## Chat
 

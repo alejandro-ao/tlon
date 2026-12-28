@@ -35,7 +35,7 @@ An **agent** is a folder, usually in git. `agent.toml` is the only file tlon its
 
 ### The tlon home
 
-![The tlon home, ~/.tlon: one git repository with USER.md and shared skills, config.toml, and an agents folder holding content-bot and reading-buddy. Next to them, ignored by git: runs.jsonl, logs, paused.json, titles.json, active.json and .cache. An agent kept elsewhere, in its own repository, is listed in config.toml.](assets/architecture/tlon-home.svg)
+![The tlon home, ~/.tlon: one git repository with USER.md and shared skills, config.toml, and an agents folder holding content-bot and reading-buddy. Next to them, ignored by git: runs.jsonl, logs, paused.json, titles.json, active.json, read.json and .cache. An agent kept elsewhere, in its own repository, is listed in config.toml.](assets/architecture/tlon-home.svg)
 
 The **tlon home** is `~/.tlon`, or wherever `TLON_HOME` points (`paths.home`). It's one git repository: every agent under `agents/` commits only its own folder, with its name as the message prefix. Run history, logs and caches sit next to the agents, but `.gitignore` leaves them out: they're machine-local. An agent can also live in its own repository elsewhere; `config.toml`'s `[agents]` table lists it. `registry` knows both kinds. See [The tlon home](concepts.md#the-tlon-home).
 
@@ -291,7 +291,7 @@ One row per module: what it owns, then what it uses from tlon (`manifest` is lef
 | `status` | What `tlon status` and the dashboard show: `run_summary` (status `running`, `lost`, `ok`, `failed` or `stopped`, plus `retrying`), health, jobs, git, skills (with `shared_by`), look, `backup`. Uses `backups`, `registry`, `runs`, `home`, `look`, `jobs`, `scheduler`, `harnesses`, `schedule`, `skills`. |
 | `threads` | Harness session files as plain messages (`pi_messages`, `claude_messages`), then as `steps` and `turns`; tool call titles and diffs. No tlon imports. |
 | `changes` | Files a conversation wrote or edited, reconstructed per turn or per chat (`files_of`, `scope`), what a turn learned, and undoing a turn's change to a context file. Uses `threads`, `context`, `attachments`. |
-| `active` | Whether a conversation is `working`, your `turn` or `done` (`view`), from its session file's newest messages, its runs and what you said (`active.json`, `mark`); a reply as one plain line (`plain`). Uses `threads`, `runs`, `harnesses`, `subagents`, `jobs`, `paths`. |
+| `active` | Whether a conversation is `working`, your `turn` or `done` (`view`), from its session file's newest messages, its runs and what you said (`active.json`, `mark`), and whether it's unread (`read.json`, `read`); a reply as one plain line (`plain`). Uses `threads`, `runs`, `harnesses`, `subagents`, `jobs`, `paths`. |
 | `titles` | Automatic titles (`automatic`, `source`; Tau's name as `model_title`, `decline`) and the ones you set (`titles.json`). Uses `paths`, `threads`, `runs`, `harnesses`. |
 | `search` | The SQLite FTS5 index (`.cache/search.db`) over every recorded session, its sync, query parsing and ranking. Uses `runs`, `threads`, `titles`, `status`, `harnesses`, `registry`, `paths`. |
 | `agenthome` | An agent's Home, `/agents/<name>/home`: what it `did` (from the run history), `made` (the files the ends of its newest sessions wrote, scanned by line and cached per file version; its apps) and `learned` (git). Each part goes through `_part`, so one that fails is empty. Adds `ideas.view`. Uses `ideas`, `runs`, `status`, `titles`, `threads`, `harnesses`, `changes`, `context`, `attachments`, `apps`, `registry`. |
@@ -340,7 +340,7 @@ About `templates/`: `tlon new` (`create.create`) writes an agent's `AGENTS.md` (
 
 **Why this exists.** tlon has no database: its state is files. Some of it belongs in git so it travels with your agents (their folders, your profile, the shared skills). Some of it only makes sense on this machine (which runs happened, their logs, caches), so `.gitignore` keeps it out. And some lives outside the home altogether: launchd or systemd entries, and the harnesses' own session files. Knowing which is which tells you where a new file should go.
 
-![The tlon home's files. In git: .gitignore, config.toml, USER.md, shared/skills/dreaming, and agents/content-bot with agent.toml, the Markdown files, .agents/skills and apps; its outputs and attachments ignore themselves, and its data folder of databases is in its .gitignore. Machine-local, in .gitignore: runs.jsonl, paused.json, titles.json, active.json, backups.json, logs per agent, and .cache with serve.json, search.db, schedules.json, lock files and Claude plugin folders. Outside the home: plists in ~/Library/LaunchAgents or systemd units in ~/.config/systemd/user, harness sessions in ~/.tau/sessions, ~/.pi/agent/sessions and ~/.claude/projects, scratch Tau homes in $TMPDIR, and chat exports in ~/Downloads.](assets/architecture/storage.svg)
+![The tlon home's files. In git: .gitignore, config.toml, USER.md, shared/skills/dreaming, and agents/content-bot with agent.toml, the Markdown files, .agents/skills and apps; its outputs and attachments ignore themselves, and its data folder of databases is in its .gitignore. Machine-local, in .gitignore: runs.jsonl, paused.json, titles.json, active.json, read.json, backups.json, logs per agent, and .cache with serve.json, search.db, schedules.json, lock files and Claude plugin folders. Outside the home: plists in ~/Library/LaunchAgents or systemd units in ~/.config/systemd/user, harness sessions in ~/.tau/sessions, ~/.pi/agent/sessions and ~/.claude/projects, scratch Tau homes in $TMPDIR, and chat exports in ~/Downloads.](assets/architecture/storage.svg)
 
 [Where files live](reference/files.md) lists the user-visible files. In addition:
 
@@ -441,7 +441,7 @@ On this path every git command runs with `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_
 | `Chat._gate` | condition | The chat gate: `_holder` (a command holding the chat), `_users` (requests in flight), `_waiting`. |
 | `Chat._cond` | condition | Events, replies, the current process and its generation, `closed`. |
 | `Chat._write` | thread lock | Writes to the harness's stdin. |
-| `jobs._locked("active")` | `flock` on `.cache/active.lock` | Read-modify-write of `active.json`, from any tlon process. `active._SCANS_LOCK` (a thread lock) guards what was read of session files. |
+| `jobs._locked("active")` | `flock` on `.cache/active.lock` | Read-modify-write of `active.json`, from any tlon process; `jobs._locked("read")` the same for `read.json`. `active._SCANS_LOCK` (a thread lock) guards what was read of session files. |
 | `titles._LOCK` | thread lock | Read-modify-write of `titles.json` (only the server writes it). |
 | `settings._SEEN_LOCK` | thread lock | The `agent.toml` texts kept by hash, to tell what changed since a `base`. |
 | `connections._SAVING` | thread lock | Connecting, changing or disconnecting a database: its addresses and its lines in `agent.toml` change together. Taken before `WRITING`. `connections._STATES_LOCK` guards what the last look at each found; never held while asking a server. |
