@@ -200,7 +200,7 @@ $ tlon run content-bot --ideas
 - Plan next week's posts (Nothing is scheduled after Thursday.)
 ```
 
-It uses the agent's own model, on Tau with `--thinking low`. It isn't a conversation: `tlon runs` lists it as `ideas`, but `tlon resume`, `tlon search` and `tlon status` don't know it, except that its tokens count in the week's. It fails if the agent leaves no ideas to read, if one is going already, or with `ideas = false` in its `agent.toml`.
+It uses the agent's own model, on Tau with `--thinking low` if the model has thinking levels. It isn't a conversation: `tlon runs` lists it as `ideas`, but `tlon resume`, `tlon search` and `tlon status` don't know it, except that its tokens count in the week's. It fails if the agent leaves no ideas to read, if one is going already, or with `ideas = false` in its `agent.toml`.
 
 | Option | |
 | --- | --- |

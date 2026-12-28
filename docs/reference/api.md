@@ -129,7 +129,7 @@ A part that can't be worked out is `[]` (or `null`), never an error; so are `mad
 
 - `on` is the agent's switch, [`ideas`](agent-toml.md#top-level-keys) in `agent.toml`. When it's `false`, `items` is empty: hide the whole section.
 - `items` has 0 to 3, best first. `prompt` is one line of at most 120 characters, worded as you asking the agent. `reason` is one line of at most 140, and may be `""`. Both are the agent's own words: show them as plain text, never as Markdown.
-- `source` is `agent`, or `ready` for ready-made ones, which tlon works out from facts (no mission yet, a failed job, changes not in git, …) while the agent has none to show. `at` is when the agent wrote them, `null` for ready-made ones. The agent's are shown for 7 days.
+- `source` is `agent`, or `ready` for ready-made ones, which tlon works out from facts (no mission yet, a failed job, changes not in git, …) while the agent has none to show; there's nearly always at least one. `at` is when the agent wrote them, `null` for ready-made ones. The agent's are shown for 7 days.
 - `making` is `true` while a "New ideas" run is going. `error` says in one line why the last one failed; it's `null` again once a later one works or a job leaves ideas.
 
 | Request | What it does |

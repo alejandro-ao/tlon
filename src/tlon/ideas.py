@@ -233,8 +233,7 @@ def view(agent: Agent, now: datetime | None = None) -> dict:
         if items:
             return {**result, "source": "agent", "at": entry["at"], "items": items}
     work = [r for r in history if r.get("mode") != MODE]
-    items = [i for i in ready(agent, work, now) if i["id"] not in entry["used"]][:SHOWN]
-    return {**result, "items": items}
+    return {**result, "items": ready(agent, work, now, entry["used"])[:SHOWN]}
 
 
 def busy(name: str) -> dict | None:
@@ -261,10 +260,11 @@ def _day(stamp: str) -> str:
 # Ready-made ones
 
 
-def ready(agent: Agent, history: list[dict], now: datetime) -> list[dict]:
+def ready(agent: Agent, history: list[dict], now: datetime, used: list[str]) -> list[dict]:
     """Ideas from what tlon knows about the agent (`history`: its runs, oldest first), best
-    first."""
-    if home.has_mission(agent.path) is False:
+    first, without those already `used`. When nothing is left to say, one that always holds."""
+    mission, last = home.has_mission(agent.path), []
+    if mission is False:
         found = [("Interview me about what you should do",
                   "Five short questions, then I write my mission."),
                  ("Suggest three things you could take care of for me",
@@ -274,8 +274,14 @@ def ready(agent: Agent, history: list[dict], now: datetime) -> list[dict]:
     else:
         found = [*_failed(agent, history, now), *_loose(agent), *_finished(agent, history, now),
                  *_no_jobs(agent), *_skill(agent)]
-    checked = (_check({"prompt": prompt, "reason": reason}) for prompt, reason in found)
-    return [idea for idea in checked if idea]
+        last = [("Suggest three things you could do for me this week",
+                 f"Based on {'my mission and ' if mission else ''}what I know so far.")]
+
+    def left(pairs) -> list[dict]:
+        checked = (_check({"prompt": prompt, "reason": reason}) for prompt, reason in pairs)
+        return [idea for idea in checked if idea and idea["id"] not in used]
+
+    return left(found) or left(last)
 
 
 def _failed(agent: Agent, history: list[dict], now: datetime):

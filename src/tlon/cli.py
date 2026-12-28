@@ -45,6 +45,8 @@ from tlon import (
 from tlon.manifest import THINKING_LEVELS, Agent
 
 RETRY_DELAY_SECONDS = 30
+USAGE_ERROR = 2  # how a harness says it won't start with these options
+BOX = "│"  # the sides of the box Tau draws around an error
 STOP_SECONDS = 5  # for a run that took too long to end by itself
 PROMPT_LIMIT = 4000  # characters of a headless run's prompt kept in runs.jsonl
 RETRY_PROMPT = (
@@ -149,8 +151,19 @@ def _new_ideas(agent: Agent, harness: harnesses.Harness, run_id: str, extra: lis
     code, error = 1, "It stopped before it was done."
     try:
         with log.open("wb") as out, tempfile.TemporaryFile() as err:
-            code = _limited(cmd, ideas.TIMEOUT, cwd=agent.path, stdout=out, stderr=err,
-                            env=subagents.environ(agent, harness.name, connections.environ(agent)))
+            options = {"cwd": agent.path, "stdout": out, "stderr": err, "env": subagents.environ(
+                agent, harness.name, connections.environ(agent))}
+            deadline = time.monotonic() + ideas.TIMEOUT
+            code = _limited(cmd, ideas.TIMEOUT, **options)
+            if code == USAGE_ERROR and harness.name == "tau" and not log.stat().st_size:
+                # Tau refuses to start with `--thinking` on a model that has no such level, but
+                # has made the session by then: the second try needs one of its own.
+                err.seek(0)
+                err.truncate()
+                session_id = runs.new_id()
+                runs.note(run_id, session_id=session_id)
+                cmd = harness.run(replace(agent, thinking=None), session_id, prompt, extra)
+                code = _limited(cmd, max(0, deadline - time.monotonic()), **options)
             err.seek(0)
             words = err.read().decode("utf-8", "replace")
         print(words, end="", file=sys.stderr)
@@ -212,11 +225,20 @@ def _read_log(log) -> str:
 
 
 def _why(harness: harnesses.Harness, log, words: str) -> str:
-    """Why a run failed, in one line: its last error, else the last line on its stderr."""
+    """Why a run failed, in one line: its last error, else what its stderr says last: a line, or
+    the text of a box drawn around it, as Tau does."""
     errors = [s["text"] for s in harness.transcript(_read_log(log)) if s["kind"] == "error"]
-    lines = (errors[-1].strip().splitlines()[:1] if errors else
-             [line for line in words.splitlines() if line.strip()][-1:])
-    return " ".join(ideas.BAD.sub(" ", lines[0]).split()) if lines else ""
+    if errors:
+        found = errors[-1].strip().splitlines()[:1]
+    else:
+        lines = [line.strip() for line in words.splitlines()]
+        while lines and not any(c.isalnum() for c in lines[-1]):  # blank, or a box's border
+            lines.pop()
+        found = lines[-1:]
+        while lines and lines.pop().startswith(BOX) and lines and lines[-1].startswith(BOX):
+            found.insert(0, lines[-1])
+        found = [line.strip(BOX + " ") for line in found]
+    return " ".join(ideas.BAD.sub(" ", " ".join(found)).split())
 
 
 def _show(cmd: list[str]) -> int:

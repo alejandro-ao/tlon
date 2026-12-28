@@ -433,6 +433,72 @@ def test_why_it_failed(world, capfd):
     assert new() == 0 and error() is None
 
 
+def box(*lines: str) -> str:
+    """A usage error as Tau 0.5 prints it."""
+    return "\n".join(["Usage: tau [OPTIONS] [prompt_args]... COMMAND [ARGS]...",
+                      "Try 'tau --help' for help.", "╭─ Error " + "─" * 69 + "╮",
+                      *(f"│ {line:<76} │" for line in lines), "╰" + "─" * 78 + "╯", ""])
+
+
+def refuses(world, wanted: str, *lines: str) -> None:
+    """Tau stops at once, before any output, when its arguments have `wanted`; its session is
+    made by then, and Tau takes each session id once."""
+    script = world.bin / "tau"
+    (world.bin / "box").write_text(box(*lines))
+    head, rest = script.read_text().split('cat "$bin/tau.jsonl"\n')
+    head += ('id=$(printf "%s\\n" "$@" | grep -A1 "^--session-id$" | tail -1)\n'
+             'if [ -e "$bin/$id" ]; then echo "Session already exists" >&2; exit 2; fi\n'
+             'touch "$bin/$id"\n')
+    script.write_text(f'{head}case " $* " in *" {wanted} "*) cat "$bin/box" >&2; exit 2 ;; esac\n'
+                      f'cat "$bin/tau.jsonl"\n{rest}')
+
+
+def test_a_model_without_thinking_levels(world, capfd):
+    world.toml(top='thinking = "high"\n')
+    refuses(world, "--thinking", "Invalid value: Thinking modes are unavailable for mock:m1")
+    world.writes(GOOD)
+    assert new() == 0 and world.view()["source"] == "agent"
+    first, second = world.argv()
+    at = first.index("--thinking")
+    run, = runs.history(ideas=True)  # one run, with nothing of the first try in it
+    assert run["session_id"] != run["run_id"] and first[at + 1] == "low"
+    assert second == [run["session_id"] if a == run["run_id"] else a
+                      for a in first[:at] + first[at + 2:]]
+    assert run["exit_code"] == 0 and run["usage"]["tokens"] == 1500 and "error" not in run
+    assert "unavailable" not in capfd.readouterr().err
+
+
+def test_an_error_in_a_box_reads_as_its_sentence(world, capfd):
+    refuses(world, "-p", "Invalid value: Unknown provider mock: add it in Tau's settings, or pick",
+            "another one")
+    assert new() == 2 and len(world.argv()) == 2  # tried once more, not forever
+    assert world.view()["error"] == ("Invalid value: Unknown provider mock: add it in Tau's "
+                                     "settings, or pick another one")
+    world.does('printf "╰──╯\\n\\n" >&2; exit 4')  # nothing to read in it
+    script = world.bin / "tau"
+    script.write_text(script.read_text().replace("exit 2", ":"))
+    (world.bin / "box").write_text("")
+    assert new() == 4 and world.view()["error"] == "tau exited with 4"
+
+
+def test_only_a_refusal_to_start_is_tried_again(world, capfd):
+    world.does("exit 2")  # after some output: it did start
+    assert new() == 2 and len(world.argv()) == 1
+
+
+def test_both_tries_share_the_five_minutes(world, monkeypatch, capfd):
+    limits = []
+
+    def limited(cmd, limit, **options):
+        limits.append(limit)
+        time.sleep(0.2)
+        return 2 if "--thinking" in cmd else None
+
+    monkeypatch.setattr(cli, "_limited", limited)
+    assert new() == 124 and "so it was stopped" in world.view()["error"]
+    assert limits[0] == 300 and 290 < limits[1] <= 299.8
+
+
 def test_a_job_that_leaves_ideas_makes_up_for_a_failed_run(world, capfd):
     world.does("exit 4")
     new()
@@ -449,7 +515,7 @@ def test_a_harness_that_is_not_there(world, capfd):
 
 
 def test_it_is_stopped_with_everything_it_started(world, monkeypatch, capfd):
-    monkeypatch.setattr(ideas, "TIMEOUT", 0.5)
+    monkeypatch.setattr(ideas, "TIMEOUT", 3)
     monkeypatch.setattr(cli, "STOP_SECONDS", 0.5)
     world.does('trap "" TERM\nsleep 60 & echo $! > "$bin/child"\n'
                'echo $$ > "$bin/self"\nwhile :; do sleep 0.1; done')
@@ -569,7 +635,11 @@ def test_a_new_agent_offers_an_interview(world, capfd):
 
 
 def test_ready_made_ones_come_from_facts(world, capfd):
-    assert world.prompts() == []  # a job that never ran, all in git, no skills: nothing to say
+    # A job that never ran, all in git, no skills: only the one that always holds.
+    always, = world.view()["items"]
+    assert (always["prompt"], always["reason"]) == (
+        "Suggest three things you could do for me this week",
+        "Based on my mission and what I know so far.")
     world.does("exit 3")
     job("--retries", "0")
     (world.root / "draft.md").write_text("x")
@@ -594,10 +664,22 @@ def test_ready_made_ones_come_from_facts(world, capfd):
                                "Show me what your charts skill is good for"]
 
 
+def test_the_one_that_always_holds_can_be_used_too(world):
+    ideas.use("demo", world.view()["items"][0]["id"])
+    assert world.prompts() == []
+    (world.root / "MISSION.md").unlink()
+    git(paths.home(), "commit", "-q", "-a", "-m", "demo: no mission file")
+    paths.cache_dir().joinpath("ideas.json").unlink()
+    file = world.root / "agent.toml"
+    file.write_text(file.read_text().replace('"MISSION.md", ', ""))
+    git(paths.home(), "commit", "-q", "-a", "-m", "demo: context")
+    assert world.view()["items"][0]["reason"] == "Based on what I know so far."
+
+
 def test_every_ready_made_one_can_be_shown(world, monkeypatch):
     seen = []
     monkeypatch.setattr(ideas, "_check", lambda entry: seen.append(entry))
-    ideas.ready(world.agent, [], datetime.now(UTC))
+    ideas.ready(world.agent, [], datetime.now(UTC), [])
     monkeypatch.undo()
     assert all(ideas._check(entry) for entry in seen)
 
