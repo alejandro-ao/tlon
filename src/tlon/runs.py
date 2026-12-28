@@ -10,6 +10,8 @@ from pathlib import Path
 
 from tlon import AgentError, paths
 
+IDEAS = "ideas"  # the `mode` of a run that only asks for ideas (`ideas`)
+
 
 def _file() -> Path:
     return paths.runs_file()
@@ -92,8 +94,10 @@ def end(run_id: str, exit_code: int, **fields) -> None:
              **fields})
 
 
-def history() -> list[dict]:
-    """Runs merged from their events, oldest first."""
+def history(ideas: bool = False) -> list[dict]:
+    """Runs merged from their events, oldest first. Those that only asked for ideas are left
+    out unless you ask: they're no conversation and none of the agent's work, so nothing that
+    lists, searches or judges runs should see them."""
     file = _file()
     if not file.exists():
         return []
@@ -105,7 +109,8 @@ def history() -> list[dict]:
             continue
         run = merged.setdefault(event.get("run_id", ""), {})
         run.update({k: v for k, v in event.items() if k != "event"})
-    return sorted((r for r in merged.values() if "started_at" in r), key=lambda r: r["started_at"])
+    return sorted((r for r in merged.values() if "started_at" in r
+                   and (ideas or r.get("mode") != IDEAS)), key=lambda r: r["started_at"])
 
 
 def unsent(group: list[dict]) -> bool:
@@ -125,6 +130,8 @@ def find(ref: str, agent: str | None = None) -> dict:
         return runs[-1]
     matches = [r for r in runs if r["run_id"].startswith(ref)]
     if not matches:
+        if any(r["run_id"].startswith(ref) for r in history(ideas=True)):
+            raise AgentError(f"run {ref[:8]} only asked for ideas: there's nothing to continue")
         raise AgentError(f"no run matches {ref!r}")
     if len(matches) > 1:
         raise AgentError(f"{ref!r} matches {len(matches)} runs; use more characters")

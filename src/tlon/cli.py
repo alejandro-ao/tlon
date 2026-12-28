@@ -9,9 +9,11 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from tlon import (
@@ -23,6 +25,7 @@ from tlon import (
     create,
     harnesses,
     home,
+    ideas,
     jobs,
     paths,
     recovery,
@@ -42,6 +45,9 @@ from tlon import (
 from tlon.manifest import THINKING_LEVELS, Agent
 
 RETRY_DELAY_SECONDS = 30
+USAGE_ERROR = 2  # how a harness says it won't start with these options
+BOX = "│"  # the sides of the box Tau draws around an error
+STOP_SECONDS = 5  # for a run that took too long to end by itself
 PROMPT_LIMIT = 4000  # characters of a headless run's prompt kept in runs.jsonl
 RETRY_PROMPT = (
     "Your previous attempt stopped with an error before it finished ({harness} exited with "
@@ -80,12 +86,15 @@ def _interactive(agent: Agent, harness_name: str, run_id: str, session_id: str |
 
 
 def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id: str,
-              cmd: list[str], as_json: bool, **record) -> int:
+              cmd: list[str], as_json: bool, asks: bool = False, **record) -> int:
+    """`asks`: the agent was told to leave ideas (`ideas`), so they're collected at the end."""
     log = runs.log_path(agent.name, run_id)
     log.parent.mkdir(parents=True, exist_ok=True)
     if record.get("prompt"):
         record["prompt"] = record["prompt"][:PROMPT_LIMIT]
     harnesses.prepare(agent)
+    if asks:
+        ideas.prepare(agent)
     runs.start(run_id, agent=agent.name, harness=harness.name, session_id=session_id,
                log=str(log), **record)
     print(f"{agent.name}: run {run_id[:8]} started; log: {log}", file=sys.stderr)
@@ -107,6 +116,8 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
         code = 130
     finally:
         usage = harness.usage("".join(output))
+        if asks:  # before its end is recorded: apps look again then
+            ideas.collect(agent, code == 0)
         runs.end(run_id, code, **({"usage": usage} if usage else {}))
     text = harness.final_text("".join(output))
     if as_json:
@@ -117,6 +128,117 @@ def _headless(agent: Agent, harness: harnesses.Harness, run_id: str, session_id:
     if code and not as_json:
         print(f"{agent.name}: {harness.name} exited with {code}; see {log}", file=sys.stderr)
     return code
+
+
+def _new_ideas(agent: Agent, harness: harnesses.Harness, run_id: str, extra: list[str],
+               as_json: bool, dry_run: bool) -> int:
+    """A run that only writes ideas for what to ask the agent next: short, and not one of its
+    conversations (`runs.history` leaves it out). It fails if it leaves none to read."""
+    if not agent.ideas:
+        raise AgentError(f"{agent.name}'s ideas are off: `ideas = false` in its agent.toml")
+    prompt = ideas.run_prompt()
+    cmd = harness.run(replace(agent, thinking="low"), run_id, prompt, extra)  # (Tau's alone)
+    if dry_run:
+        return _show(cmd)
+    if ideas.busy(agent.name):
+        raise AgentError(f"{agent.name} is already looking for ideas")
+    log = runs.log_path(agent.name, run_id)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    harnesses.prepare(agent)
+    ideas.prepare(agent)
+    runs.start(run_id, agent=agent.name, harness=harness.name, session_id=run_id, log=str(log),
+               mode=ideas.MODE, prompt=prompt[:PROMPT_LIMIT])
+    code, error = 1, "It stopped before it was done."
+    try:
+        with log.open("wb") as out, tempfile.TemporaryFile() as err:
+            options = {"cwd": agent.path, "stdout": out, "stderr": err, "env": subagents.environ(
+                agent, harness.name, connections.environ(agent))}
+            deadline = time.monotonic() + ideas.TIMEOUT
+            code = _limited(cmd, ideas.TIMEOUT, **options)
+            if code == USAGE_ERROR and harness.name == "tau" and not log.stat().st_size:
+                # Tau refuses to start with `--thinking` on a model that has no such level, but
+                # has made the session by then: the second try needs one of its own.
+                err.seek(0)
+                err.truncate()
+                session_id = runs.new_id()
+                runs.note(run_id, session_id=session_id)
+                cmd = harness.run(replace(agent, thinking=None), session_id, prompt, extra)
+                code = _limited(cmd, max(0, deadline - time.monotonic()), **options)
+            err.seek(0)
+            words = err.read().decode("utf-8", "replace")
+        print(words, end="", file=sys.stderr)
+        if code is None:
+            minutes = ideas.TIMEOUT // 60
+            code, error = 124, f"It took more than {minutes} minutes, so it was stopped."
+        elif code:
+            error = _why(harness, log, words) or f"{harness.name} exited with {code}"
+    except FileNotFoundError:
+        code, error = 127, f"{cmd[0]} not found on PATH"
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        if not ideas.collect(agent, code == 0) and code == 0:
+            code, error = 1, "It ended without leaving any ideas that can be shown."
+        usage = harness.usage(_read_log(log))
+        runs.end(run_id, code, **({"usage": usage} if usage else {}),
+                 **({"error": error[:ideas.ERROR_LIMIT]} if code else {}))
+    if as_json:
+        print(json.dumps({"run_id": run_id, "agent": agent.name, "harness": harness.name,
+                          "exit_code": code, "ideas": ideas.view(agent)}))
+    elif code:
+        print(f"{agent.name}: {error}", file=sys.stderr)
+    else:
+        for idea in ideas.view(agent)["items"]:
+            print(f"- {idea['prompt']}" + (f" ({idea['reason']})" if idea["reason"] else ""))
+    return code
+
+
+def _limited(cmd: list[str], limit: float, **options) -> int | None:
+    """Run a command in a process group of its own, which ends with it: its exit code, or None
+    if it took longer than `limit` seconds and was stopped."""
+    def stop(signum, frame):  # the server stopping a run that's late: as Ctrl-C, end it too
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True, **options)
+        try:
+            return proc.wait(limit)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            for sign in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sign)
+                    proc.wait(STOP_SECONDS)
+                except (OSError, subprocess.TimeoutExpired):  # it's over, or won't listen
+                    pass
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def _read_log(log) -> str:
+    try:
+        return log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _why(harness: harnesses.Harness, log, words: str) -> str:
+    """Why a run failed, in one line: its last error, else what its stderr says last: a line, or
+    the text of a box drawn around it, as Tau does."""
+    errors = [s["text"] for s in harness.transcript(_read_log(log)) if s["kind"] == "error"]
+    if errors:
+        found = errors[-1].strip().splitlines()[:1]
+    else:
+        lines = [line.strip() for line in words.splitlines()]
+        while lines and not any(c.isalnum() for c in lines[-1]):  # blank, or a box's border
+            lines.pop()
+        found = lines[-1:]
+        while lines and lines.pop().startswith(BOX) and lines and lines[-1].startswith(BOX):
+            found.insert(0, lines[-1])
+        found = [line.strip(BOX + " ") for line in found]
+    return " ".join(ideas.BAD.sub(" ", " ".join(found)).split())
 
 
 def _show(cmd: list[str]) -> int:
@@ -168,6 +290,7 @@ def cmd_remove(args, extra) -> int:
     secrets = connections.secrets_in(root) if root else set()
     if folder is None:
         registry.remove(args.name)
+        ideas.forget(args.name)
         print(f"removed {args.name} (its folder is untouched)")
         _forget_addresses(args.name, secrets)
         _sync_jobs()
@@ -185,6 +308,7 @@ def cmd_remove(args, extra) -> int:
             print("nothing removed")
             return 1
     commit = registry.delete(args.name, force=args.force)
+    ideas.forget(args.name)
     print(f"deleted {args.name} in {commit}; to bring it back: "
           f"`git -C {paths.home()} revert {commit}`")
     _forget_addresses(args.name, secrets)
@@ -232,7 +356,9 @@ def cmd_chat(args, extra) -> int:
     before = set(harness.sessions(agent))
 
     def discover() -> str | None:
-        return next((s for s in harness.sessions(agent) if s not in before), None)
+        # Not one a run made meanwhile: a job's, or a "New ideas" run's from the app.
+        others = before | {r.get("session_id") for r in runs.history(ideas=True)}
+        return next((s for s in harness.sessions(agent) if s not in others), None)
 
     return _interactive(agent, harness.name, run_id, None, cmd, discover, mode="chat")
 
@@ -240,6 +366,13 @@ def cmd_chat(args, extra) -> int:
 def cmd_run(args, extra) -> int:
     agent = registry.get(args.name)
     record = {}
+    if args.ideas:
+        if args.prompt is not None or args.job or args.scheduled or args.retries is not None:
+            raise AgentError("--ideas is a run of its own: leave out -p, --job, --scheduled and "
+                             "--retries")
+        harness = harnesses.get(args.harness or agent.harness)
+        return _new_ideas(agent, harness, args.run_id or runs.new_id(), extra, args.json,
+                          args.dry_run)
     if args.scheduled:
         if not args.job:
             raise AgentError("--scheduled needs --job")
@@ -264,18 +397,20 @@ def cmd_run(args, extra) -> int:
         prompt = agent.jobs[args.job]["prompt"]
     harness = harnesses.get(args.harness or agent.harness)
     return _run(agent, harness, args.run_id or runs.new_id(), prompt, args.job, args.retries,
-                extra, args.json, args.dry_run, **record)
+                extra, args.json, args.dry_run, own_job=args.prompt is None, **record)
 
 
 def _run(agent: Agent, harness: harnesses.Harness, run_id: str, prompt: str, job: str | None,
          retries: int | None, extra: list[str], as_json: bool, dry_run: bool,
-         **record) -> int:
+         own_job: bool = False, **record) -> int:
     """A headless run, resumed up to `retries` times if it fails (default: the job's
-    `retries`, else none)."""
-    cmd = harness.run(agent, run_id, prompt, extra)
+    `retries`, else none). `own_job`: it's one of the agent's jobs with the job's own prompt,
+    so it's asked to leave ideas at the end (`ideas`), and so are its retries."""
+    asks = own_job and agent.ideas
+    cmd = harness.run(agent, run_id, prompt, extra, ideas=asks)
     if dry_run:
         return _show(cmd)
-    code = _headless(agent, harness, run_id, run_id, cmd, as_json, mode="run", job=job,
+    code = _headless(agent, harness, run_id, run_id, cmd, as_json, asks, mode="run", job=job,
                      prompt=prompt, **record)
     if retries is None:
         retries = agent.jobs.get(job, {}).get("retries", 1) if job else 0
@@ -295,8 +430,8 @@ def _run(agent: Agent, harness: harnesses.Harness, run_id: str, prompt: str, job
         retry_id = runs.new_id()
         runs.note(previous, retried_by=retry_id)
         retry_prompt = RETRY_PROMPT.format(harness=harness.name, code=code)
-        cmd = harness.resume(agent, run_id, retry_prompt, extra)
-        code = _headless(agent, harness, retry_id, run_id, cmd, as_json, mode="resume",
+        cmd = harness.resume(agent, run_id, retry_prompt, extra, ideas=asks)
+        code = _headless(agent, harness, retry_id, run_id, cmd, as_json, asks, mode="resume",
                          job=job, resumed_from=previous, retry=True, prompt=retry_prompt)
         previous = retry_id
     return code
@@ -367,7 +502,7 @@ def cmd_retry(args, extra) -> int:
     if job:  # the job as agent.toml defines it now, with its own retries
         harness = harnesses.get(first.get("harness") or agent.harness)
         return _run(agent, harness, run_id, agent.jobs[job]["prompt"], job, None, extra,
-                    args.json, args.dry_run, **record)
+                    args.json, args.dry_run, own_job=True, **record)
     if first.get("mode") == "resume":  # a follow-up failed: send it again in that session
         return _resume(first, first["prompt"], extra, args.json, args.dry_run, run_id, **record)
     harness = harnesses.get(first.get("harness") or agent.harness)
@@ -400,7 +535,7 @@ def _local(stamp: str | None) -> str:
 
 
 def cmd_runs(args, extra) -> int:
-    history = [r for r in runs.history() if not args.name or r.get("agent") == args.name]
+    history = [r for r in runs.history(ideas=True) if not args.name or r.get("agent") == args.name]
     history = history[-args.limit:]
     if args.json:
         for run in history:
@@ -1115,6 +1250,9 @@ def parser() -> argparse.ArgumentParser:
                    help="the task, or - to read stdin (default with --job: the job's prompt)")
     s.add_argument("--harness", choices=harnesses.NAMES)
     s.add_argument("--job", help="run this job of the agent, or record the run under this name")
+    s.add_argument("--ideas", action="store_true",
+                   help="only look for up to three ideas for what to ask it next, to show on "
+                        "its page (it changes nothing else, and stops after 5 minutes)")
     s.add_argument("--scheduled", action="store_true",
                    help="run only if the job is due: not paused, and not run since its last "
                         "time (scheduled jobs pass this)")

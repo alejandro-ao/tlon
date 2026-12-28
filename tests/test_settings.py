@@ -389,6 +389,7 @@ def test_read_settings(api, env, agent):
         "workspace_prompt": True, "workspace_prompt_text": data["workspace_prompt_text"],
         "subagents": None, "subagents_depth": None, "subagents_default": True, "look": None,
         "private": False,
+        "ideas": True,
         "folder": data["folder"], "in_home": True,
         "git": True, "toml": toml}
     assert data["hash"] == hashlib.sha256(toml.encode()).hexdigest()

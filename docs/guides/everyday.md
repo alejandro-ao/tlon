@@ -35,6 +35,28 @@ For long instructions, pipe them in with `-p -`:
 tlon run content-bot -p - < brief.md
 ```
 
+## Let an agent suggest what to ask
+
+An agent's page in the apps shows up to three ideas for what to ask it next, such as "Plan next week's posts", each with the reason behind it. Picking one only puts it in the message box, so you can change it or leave it: nothing is sent until you send it.
+
+The agent writes them itself, at the end of each of its [jobs](jobs.md). For new ones now, ask in the terminal, or with "New ideas" in the app:
+
+```bash
+tlon run content-bot --ideas
+```
+
+```console
+- Plan next week's posts (Nothing is scheduled after Thursday.)
+```
+
+Ideas go away after a week, or once you use them. While an agent has none, you see ready-made ones, such as finding out why a job failed.
+
+To turn them off for one agent, add this near the top of its `agent.toml`, before the first `[table]`:
+
+```toml
+ideas = false
+```
+
 ## Continue a conversation
 
 ```bash

@@ -26,7 +26,7 @@ Skills
 | `AGENTS.md` | The agent's folder. Always read, so you don't list it. |
 | Context files | The `context` list in `agent.toml`: `MISSION.md`, `USER.md` and `MEMORY.md` for a new agent. |
 | Skills | The `skills` folder in `agent.toml`: `.agents/skills`. Only each `SKILL.md` counts at start; the skill's other files are read when the agent uses it. |
-| tlon's note | Added by tlon: where to put files, and how to make apps and databases. |
+| tlon's note | Added by tlon: where to put files, and how to make apps and databases. Jobs get one more, to leave [ideas](everyday.md#let-an-agent-suggest-what-to-ask) for what to ask next. |
 | Your global files | Added by the harness. See below. |
 
 ### Added automatically
@@ -38,6 +38,8 @@ The last two rows aren't in the agent's folder or its `agent.toml`, so they're e
 ```toml
 workspace_prompt = false
 ```
+
+The note about ideas is left out with `ideas = false`.
 
 **Your global files** depend on the harness:
 

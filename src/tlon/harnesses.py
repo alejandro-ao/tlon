@@ -35,11 +35,13 @@ class Harness(Protocol):
         """The agent's session ids, newest first; used to find the session a chat created."""
         ...
 
-    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]: ...
+    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str],
+            ideas: bool = False) -> list[str]:
+        """`ideas`: with tlon's instruction to leave some at the end (`notes`), for a job."""
+        ...
 
-    def resume(
-        self, agent: Agent, session_id: str, prompt: str | None, extra: list[str]
-    ) -> list[str]: ...
+    def resume(self, agent: Agent, session_id: str, prompt: str | None, extra: list[str],
+               ideas: bool = False) -> list[str]: ...
 
     def final_text(self, output: str) -> str: ...
 
@@ -355,6 +357,20 @@ def workspace_prompt(agent: Agent) -> Path | None:
     return WORKSPACE_PROMPT if agent.workspace_prompt and WORKSPACE_PROMPT.is_file() else None
 
 
+IDEAS_PROMPT = Path(__file__).parent / "prompts" / "ideas.md"
+
+
+def notes(agent: Agent, ideas: bool = False) -> list[Path]:
+    """tlon's own instructions for a session, after the agent's context files: where files go,
+    and with `ideas` (a job's run and its retries) to leave ideas for what to ask it next,
+    unless its `agent.toml` turns either off. Every other session must start exactly as it did
+    before: a changed system prompt breaks the prompt's caching."""
+    found = [workspace_prompt(agent)]
+    if ideas and agent.ideas and IDEAS_PROMPT.is_file():
+        found.append(IDEAS_PROMPT)
+    return [file for file in found if file]
+
+
 OUTPUTS = "outputs"
 
 
@@ -431,7 +447,7 @@ class Tau:
         # Tau's `set_model` saves the model as the default in its provider settings.
         return [tau_home() / "providers.json"]
 
-    def _base(self, agent: Agent) -> list[str]:
+    def _base(self, agent: Agent, ideas: bool = False) -> list[str]:
         cmd = ["tau", "--cwd", str(agent.path)]
         model = agent.models.get(self.name)
         if model:
@@ -439,9 +455,8 @@ class Tau:
             cmd += ["--provider", provider, "--model", name] if name else ["--model", provider]
         if agent.thinking:  # for this process only; Tau's remembered default stays
             cmd += ["--thinking", agent.thinking]
-        for file in (*agent.context, workspace_prompt(agent)):
-            if file:
-                cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, *notes(agent, ideas)):
+            cmd += ["--append-system-prompt", str(file)]
         return cmd
 
     def chat(self, agent: Agent, session_id: str, extra: list[str]) -> list[str]:
@@ -462,15 +477,16 @@ class Tau:
                 ids.append(fields[0])
         return ids
 
-    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
+    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str],
+            ideas: bool = False) -> list[str]:
         return [
-            *self._base(agent), "-p", "--mode", "json", "--session-id", session_id, *extra, prompt
+            *self._base(agent, ideas), "-p", "--mode", "json", "--session-id", session_id,
+            *extra, prompt
         ]
 
-    def resume(
-        self, agent: Agent, session_id: str, prompt: str | None, extra: list[str]
-    ) -> list[str]:
-        cmd = [*self._base(agent), "--session", session_id]
+    def resume(self, agent: Agent, session_id: str, prompt: str | None, extra: list[str],
+               ideas: bool = False) -> list[str]:
+        cmd = [*self._base(agent, ideas), "--session", session_id]
         if prompt is None:
             return [*cmd, *extra]
         return [*cmd, "-p", "--mode", "json", *extra, prompt]
@@ -523,14 +539,13 @@ class Pi:
     def session_name(self, session_id: str, file: Path | None = None) -> str | None:
         return None
 
-    def _base(self, agent: Agent) -> list[str]:
+    def _base(self, agent: Agent, ideas: bool = False) -> list[str]:
         cmd = ["pi"]
         model = agent.models.get(self.name)
         if model:
             cmd += ["--model", model]
-        for file in (*agent.context, workspace_prompt(agent)):
-            if file:
-                cmd += ["--append-system-prompt", str(file)]
+        for file in (*agent.context, *notes(agent, ideas)):
+            cmd += ["--append-system-prompt", str(file)]
         if agent.skills and agent.skills.is_dir():
             cmd += ["--skill", str(agent.skills)]
         return cmd
@@ -547,14 +562,14 @@ class Pi:
     def rpc_events(self, event: dict, root: Path | None = None) -> list[dict]:
         return []
 
-    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
-        return [*self._base(agent), "-p", "--mode", "json", "--session-id", session_id, *extra,
-                "--", prompt]
+    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str],
+            ideas: bool = False) -> list[str]:
+        return [*self._base(agent, ideas), "-p", "--mode", "json", "--session-id", session_id,
+                *extra, "--", prompt]
 
-    def resume(
-        self, agent: Agent, session_id: str, prompt: str | None, extra: list[str]
-    ) -> list[str]:
-        cmd = [*self._base(agent), "--session-id", session_id]
+    def resume(self, agent: Agent, session_id: str, prompt: str | None, extra: list[str],
+               ideas: bool = False) -> list[str]:
+        cmd = [*self._base(agent, ideas), "--session-id", session_id]
         if prompt is None:
             return [*cmd, *extra]
         return [*cmd, "-p", "--mode", "json", *extra, "--", prompt]
@@ -620,15 +635,13 @@ class Claude:
     def model_settings(self) -> list[Path]:
         return []  # a chat's model switch stays in its process
 
-    def _context(self, agent: Agent) -> str:
+    def _context(self, agent: Agent, ideas: bool = False) -> str:
         files = list(agent.context)
         agents_md = agent.path / "AGENTS.md"
         if agents_md.is_file() and not (agent.path / "CLAUDE.md").exists():
             files.insert(0, agents_md)
         parts = [f"# {f.name}\n\n{f.read_text(encoding='utf-8').strip()}" for f in files]
-        workspace = workspace_prompt(agent)
-        if workspace:
-            parts.append(workspace.read_text(encoding="utf-8").strip())
+        parts += [f.read_text(encoding="utf-8").strip() for f in notes(agent, ideas)]
         return "\n\n".join(parts)
 
     def _plugin(self, agent: Agent) -> Path | None:
@@ -647,12 +660,12 @@ class Claude:
             link.symlink_to(agent.skills, target_is_directory=True)
         return folder
 
-    def _base(self, agent: Agent) -> list[str]:
+    def _base(self, agent: Agent, ideas: bool = False) -> list[str]:
         cmd = ["claude", "--permission-mode", self.permission_mode]
         model = agent.models.get(self.name)
         if model:  # (a model picked in a chat is `anthropic/<id>`)
             cmd += ["--model", model.removeprefix("anthropic/")]
-        context = self._context(agent)
+        context = self._context(agent, ideas)
         if context:
             cmd += ["--append-system-prompt", context]
         plugin = self._plugin(agent)
@@ -681,14 +694,14 @@ class Claude:
     def _print(self) -> list[str]:
         return ["-p", "--output-format", "stream-json", "--verbose"]
 
-    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str]) -> list[str]:
-        return [*self._base(agent), *self._print(), "--session-id", session_id, *extra,
+    def run(self, agent: Agent, session_id: str, prompt: str, extra: list[str],
+            ideas: bool = False) -> list[str]:
+        return [*self._base(agent, ideas), *self._print(), "--session-id", session_id, *extra,
                 "--", prompt]
 
-    def resume(
-        self, agent: Agent, session_id: str, prompt: str | None, extra: list[str]
-    ) -> list[str]:
-        cmd = [*self._base(agent), "--resume", session_id]
+    def resume(self, agent: Agent, session_id: str, prompt: str | None, extra: list[str],
+               ideas: bool = False) -> list[str]:
+        cmd = [*self._base(agent, ideas), "--resume", session_id]
         if prompt is None:
             return [*cmd, *extra]
         return [*cmd, *self._print(), *extra, "--", prompt]

@@ -276,7 +276,7 @@ def _archive(place: Place, name: str, machine: str, stamp: str, into: Path):
 def _idle(name: str) -> None:
     """Busy while the agent runs or chats, whoever started it."""
     now = datetime.now(UTC)
-    for run in runs.history():
+    for run in runs.history(ideas=True):  # one that only asks for ideas may read them too
         if run.get("agent") != name:
             continue
         summary = status.run_summary(run, now, read_log=False)

@@ -20,9 +20,12 @@ summary. `steps` is the older flat list, kept for existing clients.
 
 import difflib
 import json
+import posixpath
 import re
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+
+from tlon import paths
 
 TEXT_LIMIT = 4000  # characters of a step, a reply's thinking, or a tool's output
 HEAD = 1000  # a cut output keeps its start and its end, where errors usually are
@@ -796,7 +799,8 @@ def turns(messages: list[dict], root: Path | None = None, live: bool = False,
                     change = call.get("change") or (
                         "edited" if call["kind"] == "edit" or path in seen_paths else "new")
                     call["change"] = change
-                    if path not in {f["path"] for f in turn["files"]}:
+                    own = posixpath.normpath(path).startswith(f"{paths.OWN}/")  # (`ideas`)
+                    if not own and path not in {f["path"] for f in turn["files"]}:
                         turn["files"].append({"path": path, "change": change})
                 seen_paths.add(path)
         elif role == "error":

@@ -52,6 +52,7 @@ from tlon import (
     folders,
     gateway,
     harnesses,
+    ideas,
     images,
     jobs,
     manifest,
@@ -152,7 +153,40 @@ def agent_home(name: str, query: dict) -> dict:
         except ValueError:
             raise BadRequest("`since` must be an ISO 8601 time, such as "
                              "2026-12-01T09:00:00Z") from None
-    return agenthome.page(name, folder, since)
+    page = agenthome.page(name, folder, since)
+    return {**page, "ideas": _scrub_ideas(page["ideas"], name)}
+
+
+# Ideas for what to ask an agent next (`ideas`)
+
+
+def _scrub_ideas(found: dict | None, name: str) -> dict | None:
+    """The harness's own words may name folders, or hold `/command`s: folders only."""
+    if found and found["error"]:
+        found = {**found, "error": scrub(found["error"], *_folder_of(name), others=False)}
+    return found
+
+
+def new_ideas(name: str) -> dict:
+    """POST /agents/<name>/ideas: start the short run that only writes ideas. It never waits
+    for the agent's jobs and chats, nor they for it."""
+    if not _agent(name).ideas:
+        raise HTTPError(409, f"{name}'s ideas are off: `ideas = false` in its agent.toml",
+                        reason="off")
+
+    def check() -> None:
+        if ("ideas", name) in _CLAIMS or ideas.busy(name):
+            raise HTTPError(409, f"{name} is already looking for ideas", reason="busy")
+
+    start_run(name, ["run", name, "--ideas"], check=check, claims=[("ideas", name)])
+    return {**ideas.view(_agent(name)), "making": True, "error": None}
+
+
+def use_idea(name: str, idea: str) -> dict:
+    """POST /agents/<name>/ideas/<id>/used: a message that began from it was sent."""
+    agent = _agent(name)
+    ideas.use(name, idea)
+    return _scrub_ideas(ideas.view(agent), name)
 
 
 def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
@@ -1108,7 +1142,8 @@ def _started(agent: str, proc: subprocess.Popen, run_id: str, err: Path, stdin: 
     deadline = time.monotonic() + timeout
     while True:
         ended = proc.poll() is not None
-        run = next((r for r in reversed(runs.history()) if r["run_id"] == run_id), None)
+        run = next((r for r in reversed(runs.history(ideas=True)) if r["run_id"] == run_id),
+                   None)
         if run:
             detail = status.run_summary(run, _now(), read_log=False)
             detail.update(agent=run.get("agent"), session_id=run.get("session_id"))
@@ -1341,6 +1376,10 @@ def post(chats: Chats, parts: list[str], body: dict, query: dict | None = None,
             return open_chat(chats, name, body)
         case ["agents", name, "runs"]:
             return run_prompt(name, body)
+        case ["agents", name, "ideas"]:
+            return new_ideas(name)
+        case ["agents", name, "ideas", idea, "used"]:
+            return use_idea(name, idea)
         case ["agents", name, ("pause" | "resume") as action]:
             return pause(name, None, action == "pause")
         case ["agents", name, "jobs", job, "run"]:
@@ -1501,7 +1540,7 @@ def post_status(parts: list[str]) -> int:
         case ["agents"] | ["agents", _, "chats"] | ["agents", _, "data"]:
             return 201
         case ["agents", _, "runs"] | ["agents", _, "jobs", _, "run"] | ["runs", _, "retry"] \
-                | ["runs", _, "resume"] | ["backups", "run"]:
+                | ["runs", _, "resume"] | ["backups", "run"] | ["agents", _, "ideas"]:
             return 202
     return 200
 

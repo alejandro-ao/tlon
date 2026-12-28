@@ -26,7 +26,7 @@ prompt = "Dream: follow the dreaming skill."
 
 ## Top-level keys
 
-tlon-app can rename any agent (`title`) and edit its `description`, `private` and [`[look]`](#look); for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
+tlon-app can rename any agent (`title`) and edit its `description`, `private`, `ideas` and [`[look]`](#look); for Tau agents its Settings tab can also edit `context`, `workspace_prompt`, `[models] tau`, `thinking` and `[subagents]`; it rewrites only those lines and commits `agent.toml` (see the [API](api.md#agent-settings)).
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -45,6 +45,7 @@ tlon-app can rename any agent (`title`) and edit its `description`, `private` an
 | `look` | table | no | How the small being apps draw for the agent looks. See [below](#look). |
 | `subagents` | table | no | Whether the agent may hand tasks to subagents, and how deep. See below. |
 | `workspace_prompt` | bool | no | Default `true`: tlon adds a short instruction after the context files, telling the agent to make its files inside its own folder (next to the work they belong to, else in `outputs/`) and to link them with paths relative to it. That lets tlon-app preview and list them. When a session starts and the folder has no `outputs/` yet, tlon makes it with a `.gitignore` of `*`, so what lands there stays out of git; an `outputs/` that's already there is left alone (delete its `.gitignore` to commit its files). Set `false` to leave it out, for example to give your own rule in `AGENTS.md`. |
+| `ideas` | bool | no | Default `true`: at the end of each job, the agent leaves up to three [ideas](../guides/everyday.md#let-an-agent-suggest-what-to-ask) for what to ask it next, on its page in the apps. tlon adds a short instruction for that to the system prompt of its jobs' runs only, and reads `.tlon/ideas.json` in the agent's folder afterwards. With `false`, nothing is added and the apps hide the ideas. |
 
 The app's scoped models (a short list of Tau models) are one list for every agent, `scoped_models` in config.toml's `[defaults]`: an `agent.toml` with `scoped_models` doesn't load.
 
