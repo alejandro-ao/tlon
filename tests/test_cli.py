@@ -292,6 +292,16 @@ def test_workspace_prompt_tells_agents_to_keep_files_in_their_folder():
     assert "inside it" in text and "outputs/" in text and "relative to your folder" in text
 
 
+def test_workspace_job_example_previews_without_installing(tmp_path, capsys, isolated):
+    text = harnesses.WORKSPACE_PROMPT.read_text()
+    example = text.split("```toml\n", 1)[1].split("```", 1)[0]
+    registry.add(make_agent(tmp_path / "a", 'name = "demo"\n' + example))
+    assert "tlon schedule --dry-run" in text and "all agents" in text
+    assert cli.main(["schedule", "--dry-run"]) == 0
+    assert "add: demo digest (daily 08:00)" in capsys.readouterr().out
+    assert not isolated  # no launchctl calls
+
+
 def test_workspace_prompt_can_be_turned_off(tmp_path):
     folder = make_agent(tmp_path / "a")
     toml = folder / "agent.toml"

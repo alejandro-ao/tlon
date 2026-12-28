@@ -1296,7 +1296,22 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("jobs", nargs="*", metavar="job")
     s.set_defaults(func=cmd_unpause)
 
-    s = sub.add_parser("schedule", help="install, update or remove scheduled jobs from manifests")
+    s = sub.add_parser(
+        "schedule", help="install, update or remove scheduled jobs for all agents",
+        description="Sync jobs for all agents. Preview with `tlon schedule --dry-run` first.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Add a job in agent.toml, for example:
+
+  [jobs.digest]
+  schedule = "weekdays 08:00"
+  prompt = "Summarize yesterday's work in outputs/digest.md."
+
+Use local time on this machine (24-hour HH:MM). Choose daily, weekdays,
+weekends or days from mon to sun, e.g. "mon,thu 18:00".
+
+After adding, removing or rescheduling a job, check the preview for
+unrelated changes. Run `tlon schedule` to apply and `tlon jobs` to verify.
+Changes to just the prompt or retries take effect on the next run.""")
     s.add_argument("--dry-run", action="store_true", help="show changes without making them")
     s.set_defaults(func=cmd_schedule)
 

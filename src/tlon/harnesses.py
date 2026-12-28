@@ -350,8 +350,8 @@ WORKSPACE_PROMPT = Path(__file__).parent / "prompts" / "workspace.md"
 
 
 def workspace_prompt(agent: Agent) -> Path | None:
-    """tlon's instruction on where the agent puts the files it makes, unless its
-    `agent.toml` turns it off. Passed like a context file; never written to the agent's folder."""
+    """tlon's guide to the workspace, unless `agent.toml` turns it off.
+    Passed like a context file; never written to the agent's folder."""
     # Tau and pi read a value that isn't a file as the prompt's text: a missing file (a
     # moved install, a checkout without it) would give the agent a bare path. Leave it out.
     return WORKSPACE_PROMPT if agent.workspace_prompt and WORKSPACE_PROMPT.is_file() else None
@@ -361,7 +361,7 @@ IDEAS_PROMPT = Path(__file__).parent / "prompts" / "ideas.md"
 
 
 def notes(agent: Agent, ideas: bool = False) -> list[Path]:
-    """tlon's own instructions for a session, after the agent's context files: where files go,
+    """tlon's own instructions after the agent's context files: the workspace guide,
     and with `ideas` (a job's run and its retries) to leave ideas for what to ask it next,
     unless its `agent.toml` turns either off. Every other session must start exactly as it did
     before: a changed system prompt breaks the prompt's caching."""
