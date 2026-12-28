@@ -78,7 +78,7 @@ def alive(pid, pid_start: str | None = None) -> bool:
     except OSError:  # it exists but isn't ours (EPERM), or the check failed
         pass
     if isinstance(pid_start, str) and pid_start:
-        now_start = process_start(pid)
+        now_start = _own_start() if pid == os.getpid() else process_start(pid)
         if now_start is not None and now_start != pid_start:
             return False
     return True
