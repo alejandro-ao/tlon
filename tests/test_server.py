@@ -83,7 +83,7 @@ def test_routes(tmp_path, monkeypatch, api):
                      "title_is_custom": False, "title_source": "prompt",
                      "kinds": ["run"], "runs": 1,
                      "started_at": data[0]["started_at"], "last_at": data[0]["last_at"],
-                     "last_status": "ok"}]
+                     "last_status": "ok", "state": None, "state_at": None, "last": None}]
 
     # A chat has no prompt: its title is its first message.
     runs.start("chat-1", agent="demo", harness="tau", session_id="sess-chat", mode="chat")
