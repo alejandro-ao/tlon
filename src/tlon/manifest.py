@@ -42,7 +42,7 @@ class Agent:
     skills: Path | None = None
     models: dict[str, str] = field(default_factory=dict)
     jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # tlon's own instruction on where to put files (prompts/workspace.md), added after the
+    # tlon's workspace guide (prompts/workspace.md), added after the
     # context files unless `workspace_prompt = false`.
     workspace_prompt: bool = True
     # `[subagents]`: whether the harness may hand tasks to subagents, and how deep they

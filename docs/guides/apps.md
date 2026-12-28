@@ -8,7 +8,7 @@ The quickest way to get one is to ask:
 tlon chat reading-buddy -- "Make me a small dashboard of my reading list, as an app"
 ```
 
-tlon tells every agent how apps work (in its [note on where files go](context.md#what-an-agent-reads-at-start)), so it knows where to put the code and how to declare it. The rest of this page is what it does, so you can do it yourself or fix it.
+By default, tlon's [workspace guide](context.md#what-an-agent-reads-at-start) tells agents where to put app code and how to declare an app. Here's how to do it yourself.
 
 ## Page or server?
 

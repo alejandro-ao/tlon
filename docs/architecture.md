@@ -323,7 +323,7 @@ One row per module: what it owns, then what it uses from tlon (`manifest` is lef
 | `suggestions` | The switch for suggested next messages, `suggestions` in config.toml's `[defaults]` (`enabled`, `set_enabled`), and what counts as one (`plain`). Uses `defaults`, `registry`. |
 | **Helpers and data** | |
 | `paths` | Every path in the tlon home, from `TLON_HOME`. No tlon imports. |
-| `prompts/workspace.md` | The note on where agents put the files they make, passed to the harness like a context file unless `workspace_prompt = false` (`harnesses.workspace_prompt`). Never copied into an agent's folder. |
+| `prompts/workspace.md` | The shared guide to agent settings, commands, scheduled jobs, files, apps and data. Passed to the harness like a context file unless `workspace_prompt = false` (`harnesses.workspace_prompt`). Never copied into an agent's folder. |
 | `prompts/ideas.md` | The instruction to leave ideas as a job's last step. In the system prompt of jobs' runs and their retries only (`harnesses.notes`), so chats, `tlon run -p` and `tlon resume` start exactly as they would without it, which keeps their prompt cached; also the end of the "New ideas" run's prompt (`ideas.run_prompt`). |
 | `templates/` | The files `tlon new` starts an agent from (below). |
 

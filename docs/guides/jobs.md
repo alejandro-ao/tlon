@@ -16,11 +16,11 @@ schedule = "daily 07:00"
 prompt = "Dream: follow the dreaming skill. You are running unattended, so don't ask questions."
 ```
 
-Then sync the scheduler with your manifests (launchd on macOS, systemd on Linux):
+`tlon schedule --help` shows an example in your terminal. `tlon schedule` updates jobs for **all agents** (launchd on macOS, systemd on Linux). Check the preview for unrelated changes before applying it:
 
 ```bash
-tlon schedule --dry-run   # optional: see what would change
-tlon schedule
+tlon schedule --dry-run   # see what would change
+tlon schedule             # apply only if the preview matches what you intended
 ```
 
 ```console

@@ -284,7 +284,9 @@ Run paused jobs (all of the agent's, or the ones named) on schedule again, from 
 
 ### `tlon schedule`
 
-Make the scheduler match the manifests: add new jobs, update changed ones, and remove jobs that no longer exist. Each change is printed, and nothing is printed for jobs that are already up to date. On macOS jobs are launchd agents; on Linux, systemd user timers (see [Scheduled jobs](../guides/jobs.md#on-linux)). On Linux it adds a `note:` line when lingering is off, since jobs then stop when you log out.
+Make the scheduler match `agent.toml` for **all agents**: add new jobs, update changed ones, and remove jobs that no longer exist. Check `tlon schedule --dry-run` first for changes you didn't intend. `tlon schedule --help` shows an example job and the schedule format.
+
+Each change is printed, and nothing is printed for jobs that are already up to date. On macOS jobs are launchd agents; on Linux, systemd user timers (see [Scheduled jobs](../guides/jobs.md#on-linux)). On Linux it adds a `note:` line when lingering is off, since jobs then stop when you log out.
 
 | Option | |
 | --- | --- |

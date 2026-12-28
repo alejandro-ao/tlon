@@ -26,14 +26,16 @@ Skills
 | `AGENTS.md` | The agent's folder. Always read, so you don't list it. |
 | Context files | The `context` list in `agent.toml`: `MISSION.md`, `USER.md` and `MEMORY.md` for a new agent. |
 | Skills | The `skills` folder in `agent.toml`: `.agents/skills`. Only each `SKILL.md` counts at start; the skill's other files are read when the agent uses it. |
-| tlon's note | Added by tlon: where to put files, and how to make apps and databases. Jobs get one more, to leave [ideas](everyday.md#let-an-agent-suggest-what-to-ask) for what to ask next. |
+| tlon's workspace guide | Added by tlon after the context files: how to find the agent's settings, jobs and conversations, schedule work, and use files, apps and databases. Jobs get one more note, to leave [ideas](everyday.md#let-an-agent-suggest-what-to-ask) for what to ask next. |
 | Your global files | Added by the harness. See below. |
 
 ### Added automatically
 
-The last two rows aren't in the agent's folder or its `agent.toml`, so they're easy to forget when an agent does something you didn't ask for.
+You won't find the last two rows in the agent's `context` list.
 
-**tlon's note** is the same for every agent. To leave it out, and say yourself where files go:
+**The workspace guide** (`workspace.md`) comes with tlon. For example, ask an agent “How would you schedule a weekday report? Don't change anything.” It has a job example and knows how to preview changes. It can look up its own settings in `agent.toml` and check `tlon status` with its name. You don't need to copy these instructions into `AGENTS.md`.
+
+To leave out the whole guide and stop tlon from creating `outputs/`, set this at the top of `agent.toml`:
 
 ```toml
 workspace_prompt = false
@@ -49,7 +51,7 @@ The note about ideas is left out with `ideas = false`.
 | Claude Code | Your own Claude setup: `~/.claude/CLAUDE.md`, plugins and hooks |
 | pi | Its own global setup; see [pi's site](https://pi.dev) |
 
-So a rule in `~/.agents/AGENTS.md` reaches every Tau agent. Use it for rules that are really about you, and keep the rest in one agent. In a chat with a Tau agent, tlon-app lists these files beside the conversation. For the other harnesses it lists only tlon's note.
+So a rule in `~/.agents/AGENTS.md` reaches every Tau agent. Use it for rules that are really about you, and keep the rest in one agent. In a chat with a Tau agent, tlon-app lists these files beside the conversation. For the other harnesses it lists only the workspace guide.
 
 ## Change what it reads
 
@@ -115,7 +117,7 @@ A Claude Code conversation is different: it keeps its first instructions even wh
 
 ## When it seems to ignore a file
 
-- **Is it loaded?** `tlon chat reading-buddy --dry-run` prints the command tlon would run. Tau and pi get one `--append-system-prompt` for each context file, then tlon's note. `AGENTS.md` isn't there, since they read it themselves.
+- **Is it loaded?** `tlon chat reading-buddy --dry-run` prints the command tlon would run. Tau and pi get one `--append-system-prompt` for each context file, then the workspace guide by default. `AGENTS.md` isn't there, since they read it themselves.
 - **Does Tau trust the folder?** If not, it skips the folder's `AGENTS.md` and skills. See [Troubleshooting](../troubleshooting.md#the-agent-ignores-its-skills-or-agentsmd).
 - **Is there a `CLAUDE.md`?** Then Claude Code reads that, and tlon doesn't add `AGENTS.md`.
 - **Do two files disagree?** Check the global ones too. The daily [dream](../concepts.md#dreaming) tidies the agent's own files, never yours.

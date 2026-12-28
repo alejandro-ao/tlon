@@ -75,7 +75,7 @@ Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent
 
 ### Agent status
 
-The objects `tlon status --json` prints: `name` (the id: it never changes), `title` (the name to show: `title` in agent.toml, else `name`; see [renaming](#save-the-settings)), `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [note on where files go](agent-toml.md); it isn't in `context`) and `skills`: `{"name": "dreaming", "link": "../../../../shared/skills/dreaming", "shared_by": ["reading-buddy"]}` for each, where `link` is where a linked skill's folder points (`null` if it isn't a link) and `shared_by` names the other agents whose skill is the same folder, so an editor can warn that a change reaches them too ([a skill's files](#a-skills-files)). See [`tlon status`](cli.md#tlon-status-name) for what health means.
+The objects `tlon status --json` prints: `name` (the id: it never changes), `title` (the name to show: `title` in agent.toml, else `name`; see [renaming](#save-the-settings)), `path`, `description`, `harness`, `chat` (whether apps can [chat](#chat) with it: `true` for Tau and Claude Code agents), `model`, `last_model`, `health` (`invalid`, `running`, `failing`, `attention`, `new` or `ok`), `problems`, `last_run`, `recent_runs`, `week` (`runs`, `failed`, `tokens`, `cost_usd`), `jobs`, `paused`, `git`, `context`, `workspace_prompt` (whether tlon adds its [workspace guide](../guides/context.md#added-automatically); it isn't in `context`) and `skills`: `{"name": "dreaming", "link": "../../../../shared/skills/dreaming", "shared_by": ["reading-buddy"]}` for each, where `link` is where a linked skill's folder points (`null` if it isn't a link) and `shared_by` names the other agents whose skill is the same folder, so an editor can warn that a change reaches them too ([a skill's files](#a-skills-files)). See [`tlon status`](cli.md#tlon-status-name) for what health means.
 
 `paused` is `true` when the agent has jobs and every one is [paused](#pause-and-resume-jobs). Each job:
 
@@ -1598,7 +1598,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
                    {"path": "USER.md", "link": true, "shared": true},
                    {"path": "MEMORY.md", "link": false, "shared": false}],
  "skills": {"path": ".agents/skills", "count": 6},
- "workspace_prompt": true, "workspace_prompt_text": "<tlon's note on where files go>",
+ "workspace_prompt": true, "workspace_prompt_text": "<tlon's workspace guide>",
  "subagents": null, "subagents_depth": null, "subagents_default": true,
  "look": {"color": "pink", "shape": "star", "top": "cap", "extra": "pencil"},
  "private": false, "ideas": true,
@@ -1614,7 +1614,7 @@ The Settings tab of tlon-app edits a few keys of an agent's `agent.toml`: `title
 - `look` is the saved [`[look]`](agent-toml.md#look), with only the parts the file has, or `null` without one. [The agent's status](#agent-status) has all four parts to draw.
 - `private` is whether its data is only [backed up](#backups) encrypted (`private`).
 - `ideas` is whether its jobs leave [ideas](#ideas) for what to ask it next.
-- `workspace_prompt_text` is the note tlon adds after the context files (`prompts/workspace.md`), `null` if this install has none.
+- `workspace_prompt_text` is the workspace guide (`prompts/workspace.md`), even when turned off. It's `null` if this install has none.
 - `folder` starts with `~` under your home folder; `in_home` is true for agents in the tlon home's `agents/`; `git` is true when the folder is in a git repository.
 - `editable` is false for agents that don't run on Tau, and when `agent.toml` doesn't load, is missing (then `hash` is `null` and `toml` is empty) or is a symlink. In those last cases `error` has tlon's message, with the agent's folder shown as its name and other paths shortened (`~/…`) or hidden.
 
@@ -1943,7 +1943,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 What's listed, by `source`:
 
-- `tlon`: `workspace.md`, tlon's note on where files go, unless `agent.toml` has `workspace_prompt = false`. Every harness gets it.
+- `tlon`: `workspace.md`, tlon's [workspace guide](../guides/context.md#added-automatically), unless `agent.toml` has `workspace_prompt = false`. Every harness gets it.
 - `global`: what Tau loads by itself, so only for Tau agents (an agent on Claude Code or pi lists just the note):
     - `AGENTS.md` in `~/.agents` and in Tau's folder (`~/.tau`, or `$TAU_HOME`), and Tau's `SYSTEM.md` and `APPEND_SYSTEM.md`.
     - `AGENTS.md` in the folders above the agent's, from the project's root down (the nearest folder with a `.git`, `pyproject.toml`, `uv.lock`, `setup.py` or `package.json`).
