@@ -12,6 +12,7 @@ Everything lives in the tlon home, `~/.tlon`. Set `TLON_HOME` to use another fol
 | `paused.json` | Paused jobs, by agent (`tlon pause`) | No |
 | `backups.json` | Where [backups](../guides/backups.md) go, which agents are on, and how each one's last backup went (only you can read it; no keys) | No |
 | `titles.json` | Conversation titles you set from an app, by session id ([rename](api.md#rename-a-conversation)). The names Tau gives new chats are kept in `runs.jsonl`, as `model_title` on the conversation's first run | No |
+| `active.json` | The conversations you marked done or moved back to active, by session id ([done](api.md#mark-a-conversation-done)), and `since`: conversations that ended before then count as done. Deleting it starts over: what ended in the last 24 hours is active, the rest done | No |
 | `logs/<agent>/<run_id>.jsonl` | Full transcript of each headless run | No |
 | `logs/<agent>/<job>.out.log`, `.err.log` | Output of the `tlon` command when the scheduler runs a job | No |
 | `logs/<agent>/<run_id>.err.log` | Output of the `tlon` command for a run an app started (run now, retry, resume) | No |

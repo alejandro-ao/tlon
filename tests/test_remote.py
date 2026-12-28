@@ -23,7 +23,7 @@ import pytest
 from tests.test_chat import fake_rpc_tau
 from tests.test_cli import make_agent
 from tests.test_databases import database
-from tlon import apps, cli, gateway, registry, remote, server
+from tlon import apps, cli, gateway, registry, remote, runs, server
 from tlon.chat import Chats
 
 TOKEN = "loopback-token"
@@ -551,6 +551,23 @@ def test_a_phone_uses_databases_even_one_called_test(on, tmp_path):
         assert ask("POST", f"//{name}/query/", {"sql": "SELECT n FROM t"})[0] == 200
         # Allowed too: it gets as far as finding out that this one is a file.
         assert ask("POST", f"/{name}/check", {})[1]["reason"] == "not_remote"
+
+
+def test_a_phone_marks_a_conversation_done(on, tmp_path):
+    _, token = on.pair()
+    registry.add(make_agent(tmp_path / "demo", 'name = "demo"\n'))
+    runs.start("r1", agent="demo", harness="tau", session_id="s1", mode="chat", via="api",
+               sent=True)
+    runs.end("r1", 0)
+
+    def ask(method, path, body=None):
+        return send(on.port, method, f"/api/v1{path}", token, body)[:2]
+
+    assert ask("GET", "/agents/demo/threads")[1][0]["state"] == "turn"
+    status, data = ask("PATCH", "/threads/s1", {"done": True})
+    assert (status, data["state"]) == (200, "done")
+    assert ask("GET", "/agents/demo/threads")[1][0]["state"] == "done"
+    assert ask("PATCH", "/threads/s1", {"done": False})[1]["state"] == "turn"
 
 
 def test_wrong_tokens_wait_longer_each_time(monkeypatch):

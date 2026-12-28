@@ -45,7 +45,7 @@
   <rect x="174" y="188" width="140" height="188" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/>
   <text x="188" y="212" class="h">Runs, threads</text>
   <text x="188" y="236" class="m">runs  status</text>
-  <text x="188" y="254" class="m">threads</text>
+  <text x="188" y="254" class="m">threads  active</text>
   <text x="188" y="272" class="m">changes  titles</text>
   <text x="188" y="290" class="m">search</text>
   <text x="188" y="308" class="m">agenthome</text>

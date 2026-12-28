@@ -25,6 +25,7 @@ from pathlib import Path
 
 from tlon import (
     AgentError,
+    active,
     connections,
     context,
     drivers,
@@ -48,6 +49,7 @@ IDLE_LIMIT = 30 * 60  # an idle chat's process stops after this long (0: never);
 MAX_EVENTS = 5000  # events kept for clients that reconnect; older ones are dropped
 NAME_WAIT = 10  # seconds after the first reply to wait for the harness to name the session
 NAME_EVERY = 1  # seconds between asks (`get_state`) meanwhile
+TAKEN = 10  # seconds a message sent counts as the agent's turn before the harness says so
 
 # Threads waiting for a session's name (tests wait for them before their homes go away).
 _NAMING: list[threading.Thread] = []
@@ -201,6 +203,8 @@ class Chat:
         self.session_id: str | None = preset
         self.busy = False
         self.closed = False
+        self._turn_at = _now()  # when the agent's turn began (`replying`)
+        self._asked: float | None = None  # a message was sent, and it hasn't begun on it yet
         self.activity = time.monotonic()
         self.events: list[dict] = []  # {"seq": n, "type": ..., ...}
         self.model: dict | None = None
@@ -510,6 +514,23 @@ class Chat:
         outlives the turn that started it: the chat isn't idle)."""
         return self.busy or self._holder is not None or bool(self.running_subagents())
 
+    def _on_turn(self) -> bool:
+        asked = self._asked
+        return not self.closed and (
+            self.busy or self.driver.delegating or bool(self.running_subagents())
+            or (asked is not None and time.monotonic() - asked < TAKEN))
+
+    @property
+    def replying(self) -> str | None:
+        """Since when the agent has been on its turn, its subagents' work included; None while
+        it's yours. A command (`/compact`, a model switch) is no turn."""
+        return self._turn_at if self._on_turn() else None
+
+    def _begin_turn(self) -> None:
+        with self._cond:
+            if not self._on_turn():
+                self._turn_at = _now()
+
     def request(self, kind: str, timeout: float = REPLY_TIMEOUT, **fields) -> dict:
         """Send a command and wait for its response; returns the response's `data`."""
         with self._shared(timeout):
@@ -554,13 +575,21 @@ class Chat:
         self.activity = time.monotonic()
         with self._shared(REPLY_TIMEOUT):
             self._unsuggest()
-            kind = self.driver.say(text, images or [])
+            self._begin_turn()
+            self._asked = time.monotonic()
+            try:
+                kind = self.driver.say(text, images or [])
+            except BaseException:
+                self._asked = None
+                raise
         with self._cond:
             first, self._untitled = self._untitled, False
             unsent, self._sent = not self._sent, True
         if unsent:  # it holds a message now: lists and search show the conversation
             runs.note(self.id, sent=True)
             search.changed()
+        if self.session_id:
+            active.sent(self.session_id)
         if first and self.session_id and self.driver.names_sessions:
             if not auto_title:
                 titles.decline(self.session_id)
@@ -847,7 +876,7 @@ class Chat:
             self._replies.clear()
             self._calls.clear()
             ended = [s for s in self.subagents.values() if s["status"] in subagents.ACTIVE]
-        self.busy = False
+        self.busy, self._asked = False, None
         for summary in ended:  # they ended with the process
             self._emit(self._track({"type": "subagent",
                                     "subagent": {**summary, "status": "stopped"}}))
@@ -891,7 +920,9 @@ class Chat:
             if gen is not None and not self._current(gen):
                 return False
             if out["type"] == "busy":
-                self.busy = out["busy"]
+                if out["busy"]:
+                    self._begin_turn()
+                self.busy, self._asked = out["busy"], None
                 if self.busy:
                     self._unsuggest()
                     self._clean = True

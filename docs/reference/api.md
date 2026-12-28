@@ -35,7 +35,7 @@ Errors are JSON: `{"error": "…"}`, with status 400 (bad parameter or body), 40
 
 ## Routes
 
-Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, [Context files](#context-files) `POST` and `PUT` routes, [Databases](#databases) a `POST` for queries, [Backups](#backups) `PUT`, `POST` and `DELETE` routes, and [Remote access](#remote-access) all four. Times are ISO 8601 in UTC.
+Routes live under `/api/v1`; these are `GET`. [Create an agent](#create-an-agent) adds a `POST`, [Chat](#chat) adds `POST` and `DELETE` routes, [undoing what a chat changed](#undo-what-a-chat-changed) a `POST`, [Attachments](#attachments) a `POST` for uploads, [Actions](#actions) `POST` and `PATCH` routes, [Apps](#apps) `POST` routes, [renaming](#rename-a-conversation) a conversation or [marking it done](#mark-a-conversation-done) a `PATCH`, [Agent settings](#agent-settings) a `PUT` (or `PATCH`), [tlon's settings](#tlons-settings) a `PUT`, [Context files](#context-files) `POST` and `PUT` routes, [Databases](#databases) a `POST` for queries, [Backups](#backups) `PUT`, `POST` and `DELETE` routes, and [Remote access](#remote-access) all four. Times are ISO 8601 in UTC.
 
 | Route | Returns |
 | --- | --- |
@@ -170,7 +170,10 @@ A thread is one harness session. A run, its automatic retries and any later `tlo
 ```json
 [{"session_id": "e7bedbcc…", "harness": "tau", "title": "Post ideas for today",
   "title_is_custom": false, "title_source": "model", "kinds": ["chat"], "runs": 1,
-  "started_at": "…", "last_at": "…", "last_status": "ok"}]
+  "started_at": "…", "last_at": "…", "last_status": "ok",
+  "state": "turn", "state_at": "2026-12-28T10:00:00.000+00:00",
+  "last": {"kind": "reply", "text": "Two drafts, one for each…",
+           "at": "2026-12-28T10:00:00.000+00:00"}}]
 ```
 
 Every conversation in the run history is listed, however old, except a chat from an app that hasn't sent a message yet: opening a chat, or switching its model, doesn't make a conversation. It's listed (and searched) from its first message on; until then, and if it's left before that, it isn't. `title` is the one you [set](#rename-a-conversation) (`title_is_custom: true`), else its automatic title. `title_source` says where the title came from:
@@ -182,6 +185,26 @@ Every conversation in the run history is listed, however old, except a chat from
 | `prompt` | The first line of the first run's prompt |
 | `message` | The first line of its first message (a chat has no prompt), or its first attachment's name. A Claude Code model switch saved as `/model <id>` isn't a message here. |
 | `job` | The job's name, else the mode (`chat`, `run`): there's nothing else yet |
+
+#### Working, your turn, done
+
+`state` says whether a conversation still expects something from you:
+
+| `state` | Meaning | `state_at` |
+| --- | --- | --- |
+| `working` | The agent is replying, or its subagents are still at work | When this turn began |
+| `turn` | Your turn: the agent's last turn ended, and you haven't said you're done | When it ended |
+| `done` | You [said you're done](#mark-a-conversation-done) | When you said so |
+| `null` | You never wrote in it: a job, a one-off run or their retries | `null` |
+
+`last` is how the agent's last turn ended, for `turn` only (`null` otherwise): `kind` is `reply`, `failed` or `stopped`, and `text` the start of its last words (or why it failed), up to 140 characters on one line, without Markdown or your folders' paths. It can be `""`.
+
+- Sending a message makes a done conversation active again, from an app or a terminal (`tlon chat`, `tlon resume`), in any harness. Nothing else does: not opening or reading it, leaving it, switching its model, `/compact`, `/reload` or renaming it. So don't work it out from `last_at`, which those can move.
+- A job's conversation counts once you write in it, or keep it as active.
+- If the harness or tlon stops in the middle of a reply, it's your turn, with `kind: "stopped"`. A terminal's reply counts as `working` while its process runs and its session file has changed in the last 30 minutes.
+- The first time (there's no `active.json` yet), conversations that ended more than 24 hours ago count as done, the others as active. That's decided once: they don't become done with time.
+
+An older tlon has no `state`.
 
 `/threads/<session_id>` returns the conversation, read from the harness's own session file, grouped into turns:
 
@@ -579,7 +602,26 @@ Indexed: your messages (and the names of files you attached), the agent's notes 
  "title_is_custom": true, "title_source": "custom"}
 ```
 
-The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false` and its `title_source`). A title you set always wins over an [automatic one](#automatic-titles), also one that arrives later. The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. 404 if no tlon run recorded that session.
+The title is trimmed and kept on one line (line breaks become spaces); over 200 characters is a 400. `""` or `null` goes back to the automatic title (the response has it, with `title_is_custom: false` and its `title_source`). A title you set always wins over an [automatic one](#automatic-titles), also one that arrives later. The thread list, the thread and search all use the new title, and search finds conversations by it. Titles are kept in `~/.tlon/titles.json`. The response also has the conversation's `state`, `state_at` and `last`. 404 if no tlon run recorded that session.
+
+## Mark a conversation done
+
+The same route, `PATCH /api/v1/threads/<session_id>`, says whether you're done with a conversation:
+
+```json
+{"done": true}
+```
+
+```json
+{"session_id": "e7bedbcc…", "agent": "content-bot", "title": "Post ideas for today",
+ "title_is_custom": false, "title_source": "model",
+ "state": "done", "state_at": "2026-12-28T10:05:00.000+00:00", "last": null}
+```
+
+- `true`: you're done, until you [write in it again](#working-your-turn-done). While the agent works it's a 409 with `"reason": "busy"`.
+- `false`: back to active. On a job's conversation, it keeps it as active: `state` becomes `turn`. `true` then puts it back to `null` if you never wrote in it, to `done` if you did.
+
+Saying the same twice changes nothing. On a conversation without a state, `true` does nothing. `done` and `title` can come together: if one is refused, neither changes. Anything but `true` or `false` is a 400, and 404 is as for titles. It's kept in `~/.tlon/active.json`, on this machine, and [paired phones](../guides/remote.md) can do it too.
 
 ## Chat
 

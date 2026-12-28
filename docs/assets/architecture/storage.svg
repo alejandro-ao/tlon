@@ -40,28 +40,30 @@
   <!-- local -->
   <rect x="410" y="54" width="360" height="320" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="426" y="78" class="h">Machine-local: in .gitignore</text>
-  <path class="tree" d="M432,90 V222"/>
-  <path class="tree" d="M432,102 H442 M432,126 H442 M432,150 H442 M432,174 H442 M432,222 H442"/>
+  <path class="tree" d="M432,90 V246"/>
+  <path class="tree" d="M432,102 H442 M432,126 H442 M432,150 H442 M432,174 H442 M432,198 H442 M432,222 H442 M432,246 H442"/>
   <text x="446" y="106" class="m">runs.jsonl</text>
   <text x="560" y="106" class="s">every run's start, notes, end</text>
   <text x="446" y="130" class="m">paused.json</text>
   <text x="560" y="130" class="s">paused jobs</text>
   <text x="446" y="154" class="m">titles.json</text>
   <text x="560" y="154" class="s">titles you set</text>
-  <text x="446" y="178" class="m">backups.json</text>
-  <text x="560" y="178" class="s">where backups go, last results</text>
-  <text x="446" y="202" class="m">logs/&lt;agent&gt;/</text>
-  <text x="560" y="202" class="s">runs, chats, jobs, apps</text>
-  <text x="446" y="226" class="m">.cache/</text>
-  <text x="510" y="226" class="s">rebuildable</text>
-  <path class="tree" d="M460,232 V318 M460,246 H470 M460,270 H470 M460,294 H470 M460,318 H470"/>
-  <text x="474" y="250" class="m">serve.json</text>
-  <text x="600" y="250" class="s">API URL and token, 0600</text>
-  <text x="474" y="274" class="m">search.db</text>
-  <text x="600" y="274" class="s">search index</text>
-  <text x="474" y="298" class="m">schedules.json</text>
-  <text x="600" y="298" class="s">jobs' last times</text>
-  <text x="474" y="322" class="m">*.lock, claude-plugins/</text>
+  <text x="446" y="178" class="m">active.json</text>
+  <text x="560" y="178" class="s">the chats you're done with</text>
+  <text x="446" y="202" class="m">backups.json</text>
+  <text x="560" y="202" class="s">where backups go, last results</text>
+  <text x="446" y="226" class="m">logs/&lt;agent&gt;/</text>
+  <text x="560" y="226" class="s">runs, chats, jobs, apps</text>
+  <text x="446" y="250" class="m">.cache/</text>
+  <text x="510" y="250" class="s">rebuildable</text>
+  <path class="tree" d="M460,256 V342 M460,270 H470 M460,294 H470 M460,318 H470 M460,342 H470"/>
+  <text x="474" y="274" class="m">serve.json</text>
+  <text x="600" y="274" class="s">API URL and token, 0600</text>
+  <text x="474" y="298" class="m">search.db</text>
+  <text x="600" y="298" class="s">search index</text>
+  <text x="474" y="322" class="m">schedules.json</text>
+  <text x="600" y="322" class="s">jobs' last times</text>
+  <text x="474" y="346" class="m">*.lock, claude-plugins/</text>
 
   <!-- outside -->
   <rect x="30" y="394" width="740" height="226" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>

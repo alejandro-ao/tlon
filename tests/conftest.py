@@ -8,7 +8,7 @@ import pytest
 
 from tests import fakepg
 from tests.pg import cluster, pg  # noqa: F401  (fixtures)
-from tlon import catchup, chat, connections, home, launchd, postgres, runs
+from tlon import active, catchup, chat, connections, home, launchd, postgres, runs
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -58,6 +58,7 @@ def isolated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(launchd, "_launchctl", fake_launchctl)
     connections._STATES.clear()
+    active.forget()
     home.ensure()
     yield calls
     chat.wait_for_names()  # chats waiting for a session's name end while its homes exist

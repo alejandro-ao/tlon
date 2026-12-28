@@ -37,6 +37,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from tlon import (
     AgentError,
     __version__,
+    active,
     agenthome,
     apps,
     attachments,
@@ -196,17 +197,18 @@ def agent_runs(name: str, limit: int = RUNS_LIMIT) -> list[dict]:
     return [status.run_summary(r, now) for r in reversed(mine[-limit:])]
 
 
-def agent_threads(name: str) -> list[dict]:
+def agent_threads(name: str, chats: Chats | None = None) -> list[dict]:
     """The agent's conversations: runs grouped by harness session, newest first. A run, its
     retries and later resumes share one session, so they are one thread. Every recorded run
-    counts, however old, except chats that never sent a message (`runs.unsent`)."""
+    counts, however old, except chats that never sent a message (`runs.unsent`). Each says
+    whether it still expects something from you (`active`)."""
     _known(name)
     now = _now()
     groups: dict[str, list[dict]] = {}
     for run in runs.history():
         if run.get("agent") == name and run.get("session_id"):
             groups.setdefault(run["session_id"], []).append(run)
-    custom = titles.custom()
+    custom, state = titles.custom(), _states(chats)
     threads = []
     for session_id, group in groups.items():
         if runs.unsent(group):
@@ -221,8 +223,30 @@ def agent_threads(name: str) -> list[dict]:
             "started_at": first["started_at"],
             "last_at": last["ended_at"] or last["started_at"],
             "last_status": last["status"],
+            **state(group),
         })
     return sorted(threads, key=lambda t: t["last_at"], reverse=True)
+
+
+def _states(chats: Chats | None):
+    """A function from a conversation's runs to its `state`, `state_at` and `last`, with the
+    folders left out of its texts, as in an agent's ideas."""
+    said = active.load()
+    held = {c.session_id: c for c in chats.all()} if chats else {}
+    folders = functools.cache(lambda name: tuple(_folder_of(name)))
+
+    def state(group: list[dict]) -> dict:
+        name = group[0].get("agent")
+        return active.view(group, said, held.get(group[0]["session_id"]), _why_failed,
+                           lambda text: _shown(text, folders(name), paths.home()))
+
+    return state
+
+
+@functools.lru_cache(maxsize=512)
+def _shown(text: str, folders: tuple, home: Path) -> str:
+    """A text `scrub`bed of folders only, kept for the next time the list is asked for."""
+    return scrub(text, *folders, others=False)
 
 
 def _title(custom: dict, first: dict, session_id: str) -> dict:
@@ -239,8 +263,7 @@ def _auto_title(first: dict, session_id: str) -> tuple[str, str]:
     name in the harness's index and its first message are read only when needed."""
     named = opening = ""
     if titles.needs_name(first) or titles.needs_opening(first):
-        harness = harnesses.ADAPTERS.get(first.get("harness") or "")
-        file = harness.session_file(session_id) if harness else None
+        file = harnesses.saved_session(first.get("harness"), session_id)
         named = titles.saved_name(first, session_id, file) if file else ""
         if titles.needs_opening(first, named):
             opening = _opening(first.get("harness"), session_id, file)
@@ -708,20 +731,44 @@ def thread_undo(session_id: str, body: dict) -> dict:
                     body)
 
 
-def rename_thread(session_id: str, body: dict) -> dict:
-    """Set a conversation's title; an empty or null `title` goes back to the automatic one."""
+def edit_thread(session_id: str, body: dict, chats: Chats | None = None) -> dict:
+    """PATCH /threads/<session_id>: its `title` (empty or null goes back to the automatic one),
+    whether you're `done` with it, or both: then neither changes if one can't."""
+    now = _now().timestamp()  # a message sent from here on counts as newer
     group = [r for r in runs.history() if r.get("session_id") == session_id]
     if not group:
         raise NotFound(f"no run recorded session {session_id!r}")
-    if "title" not in body:
-        raise BadRequest("send `title`: the new title, or \"\" for the automatic one")
+    if "title" not in body and "done" not in body:
+        raise BadRequest("send `title`: the new title, or \"\" for the automatic one; or `done`: "
+                         "true or false")
+    if "done" in body and not isinstance(body["done"], bool):
+        raise BadRequest("`done` must be true or false")
     try:
-        title = titles.rename(session_id, body["title"])
+        if "title" in body:
+            titles.clean(body["title"])
+        if "done" in body:
+            _set_done(group, body["done"], now, chats)
+        if "title" in body:
+            titles.rename(session_id, body["title"])
+            search.changed()  # its title piece is out of date
     except ValueError as exc:
         raise BadRequest(str(exc)) from None
-    search.changed()  # its title piece is out of date
     return {"session_id": session_id, "agent": group[0].get("agent"),
-            **_title({session_id: title} if title else {}, group[0], session_id)}
+            **_title(titles.custom(), group[0], session_id), **_states(chats)(group)}
+
+
+def _set_done(group: list[dict], done: bool, now: float, chats: Chats | None) -> None:
+    """Keep that you're done with a conversation, or that it's still active, if that changes
+    anything. A job's that you kept and never wrote in goes back to no state."""
+    session_id, state = group[0]["session_id"], _states(chats)(group)["state"]
+    if done and state == "working":
+        raise Conflict("the agent is still working in this conversation", reason="busy")
+    if done and state == "turn":
+        active.mark(session_id, True if active.wrote(group) else None, now)
+    elif not done and not runs.unsent(group) and (state in ("done", None)
+                                                  or active.load()["chats"].get(session_id,
+                                                                                (False,))[0]):
+        active.mark(session_id, False, now)
 
 
 def search_route(query: dict) -> dict:
@@ -832,6 +879,25 @@ def _section(text: str, agent: str, run_id: str, owner: bool) -> str:
     after = -1 if found is None else found
     end = next((i for i in range(after + 1, len(lines)) if other.match(lines[i])), len(lines))
     return "\n".join(lines[0 if owner else found:end])
+
+
+def _why_failed(run: dict) -> str:
+    """`_error_line` of a failed run that's over."""
+    return _why_failed_of(run["run_id"], run.get("log") or "")
+
+
+@functools.lru_cache(maxsize=256)
+def _why_failed_of(run_id: str, log: str) -> str:
+    """Kept by run: it's over, so its log and stderr stay as they are."""
+    history = runs.history()
+    run = next(r for r in history if r["run_id"] == run_id)
+    harness = harnesses.ADAPTERS.get(run.get("harness", ""))
+    try:
+        steps = harness.transcript(Path(log).read_text(encoding="utf-8", errors="replace"))
+    except (AttributeError, OSError):  # no such harness, or no log
+        steps = []
+    return _error_line({"agent": run.get("agent") or "", "transcript": steps,
+                        "stderr": _stderr_tail(run, history), "exit_code": run["exit_code"]})
 
 
 def _error_line(detail: dict) -> str:
@@ -1613,7 +1679,7 @@ def app_settings() -> dict:
             "harnesses": list(harnesses.NAMES)}
 
 
-def patch(parts: list[str], body: dict):
+def patch(parts: list[str], body: dict, chats: Chats | None = None):
     """The JSON for a PATCH under /api/v1."""
     match parts:
         case ["agents", name, "settings"]:  # the same as PUT: only the fields sent change
@@ -1621,7 +1687,7 @@ def patch(parts: list[str], body: dict):
         case ["agents", name, "jobs", job]:
             return edit_job(name, job, body)
         case ["threads", session_id]:
-            return rename_thread(session_id, body)
+            return edit_thread(session_id, body, chats)
     raise NotFound("not found")
 
 
@@ -1669,7 +1735,7 @@ def route(parts: list[str], query: dict, chats: Chats | None = None,
         case ["agents", name, "runs"]:
             return agent_runs(name, _int(query, "limit", RUNS_LIMIT, 1, 1000))
         case ["agents", name, "threads"]:
-            return agent_threads(name)
+            return agent_threads(name, chats)
         case ["agents", name, "files"]:
             return agent_file(name, _path(query))
         case ["agents", name, "settings"]:
@@ -1964,7 +2030,7 @@ class Handler(BaseHTTPRequestHandler):
         started = self._start()
         if not started:
             return
-        self._answer(200, lambda: patch(started[0], self._body(started[0])))
+        self._answer(200, lambda: patch(started[0], self._body(started[0]), self.chats))
 
     def _upload(self, agent: str, name: str) -> dict:
         """Save the raw request body as one of the agent's attachments."""
